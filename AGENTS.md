@@ -173,9 +173,9 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SeekSpec`, `ChaptersSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -249,13 +249,25 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   with an equal `Dns`, so never set one on a stream client. The check's guard against this device's own addresses is in `StreamDns` and,
   for connections the player already has, `localGuard`. A short answer is read to its end, for 150 ms at most:
   `call.cancel()` closes the connection.
+- **Slow connections** (`SlowStartSpec.lean`): the numbers and rules are in `VeraSlowStart.kt`, `PlaybackHealthEngine` measures and
+  asks them, `VeraLoadControl.kt` waits by them (it wraps Media3's own: forward every method, a test checks). The page
+  sends `veraLighter` (`veraLighterStreams`): lighter copies in the picker's order, each lighter than all before it, so the
+  first that fits is the best that fits. `qualities` stays one row a resolution. The loading screen's switch is *lent*
+  (`veraLast.lend`): not kept, nobody blamed, and the next episode goes by `lentFrom`. An offer's switch carries its
+  bitrate cap (`veraSwitchMaxMbps`), a pick from Quality has none.
+- **The loading screen's button** (`PreparedSwitchSpec.lean`; the phone only): `VeraSlowStart.classifyStartup` says why a start is
+  slow, and no button shows before a copy answered. `phone.veraPrepareSwitch` asks them one by one with `veraLink` (`route-health.js`:
+  3 for a button, 6 for a playback; asking a copy that isn't ready can start a download, so those never are) and `stillSo` looks
+  again when the answer comes. The tap plays that very copy (`exact`), never a stand-in. *Try another source* is offered once:
+  `veraSourceTries` goes along with whatever replaces a playback, except a pick from Quality. A saved speed counts as this
+  network's only when it was measured in this run on this Wi-Fi or cable (`measuredOn`), else for half an hour.
 - **Many subtitle lines at once:** Media3's renderer reads one line each time it draws, too few after a jump into a scene
   with a sign per frame. `DelayedText.kt` reads on until it's in time, 64 lines at most while it plays (`SubtitleReadSpec.lean`).
 - **Tracks that don't play aren't loaded** (`setLoadOnlySelectedTracks` in `VeraPlayback.kt`), so Media3 has nothing of an
   unselected track for the part that is loaded. `VeraOwnText.kt` therefore serves both the video's own embedded subtitles
   (`VeraTextTracks.kt`, `SubtitleKeptSpec.lean`) and its own progressive audio tracks (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`,
   tapped alongside `SubtitleSync` in `VeraSoundTap.kt`) directly from bounded memory caps without cancelling the HTTP connection
-  or flushing buffered video: inactive audio tracks trim to 2 s behind playback under a 32 MiB phone / 12 MiB non-low-RAM TV cap,
+  or flushing buffered video: inactive audio tracks trim to 2 s behind playback under a cap of 64 MiB on a phone (32 when the app gets less than 480 MiB) / 12 MiB on a non-low-RAM TV, the one left last dropped last,
   and the active audio track pauses `continueLoading` once ahead (unread) bytes reach 24 MiB phone / 16 MiB TV with ≥10 s ahead
   (single-audio TV files pass through to Media3 directly). Only when a track was evicted over its cap (or an in-buffer seek lands
   outside retained audio) does the video reload (`onReload()`). Reload-free standby track slots (`VeraStandbySlots.kt` +
@@ -308,17 +320,83 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   The TV player draws its open menu again after each pick and each change of tracks (`redrawTracks`), and finds the remote's row by its key.
   The iPhone has the same rules in Swift (`ios/Dxbi/Player/LanguageMenu.swift`, `LanguageMenuTests.swift`): change both.
   A part of the sheet that reads the player and is given nothing that changes has to read `changes` itself, or Compose leaves it as it was (the subtitle switch stayed off).
-- **Audio from another copy** (phone only, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
-  `BorrowedAudio.kt` decides, `BorrowRules.kt` has the pure rules, `BorrowTrack.kt` loads. Every request goes through
-  `BorrowPace`: TorBox locks the address out at about 300 a minute, so try changes on a local server, not on real links.
+- **Sound that changes its channels on the way** (`VeraSoundShape.kt`, `SoundShapeSpec.lean`): Media3's FFmpeg decoder sets itself up
+  for the first sound only, and with fewer or more channels later it reads from nowhere: a native crash (`swri_audio_convert`), also in Media3's newest.
+  Two things keep it out. `cpp/veraffmpeg.c` takes the place of that step for every such decoder (`VeraFfmpeg.ready`, asked before the first one is
+  made): it looks at each piece FFmpeg decoded and makes the same channels of it as before. And where the samples say it themselves,
+  `VeraShapedRenderer` and `CastFfmpegDecoder` go on with a new decoder, so a film that turns to 5.1 plays as 5.1. The headers in `cpp/ffmpeg`
+  are of the FFmpeg inside Jellyfin's `media3-ffmpeg-decoder`: when that moves on, change them and `VeraFfmpeg.VERSION` with it.
+- **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
+  `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side (on a small TV two are held at a time, and a bad one makes room for the next), `BorrowRules.kt` has the pure rules (which one
+  plays, which is the spare), `BorrowTrack.kt` loads. On Android TV `VeraMediaCodecAudioRenderer` (`VeraStandbySlots.kt`) keeps
+  `BORROW_FF_IDS` off `MediaCodecAudioRenderer` so HDMI passthrough never steals a standby slot, while the TV's own tracks stay untouched.
+  It takes the place of Media3's as that is made (`VeraAudioRenderers`): each audio renderer makes itself the sound output's listener, and the
+  last one made stays it, so one made after FFmpeg's would silence that.
+  What a TV may hold is `BorrowLimits` (`tvLimits`, `tvHeld`), added up in the proof: anything new that keeps bytes needs its place there.
+  `DevicePlatform.stremio()` returns `VeraSaved.stremio` on phone and `Phone.stremio` on native TV (`null` on web TV).
+  `DevicePlatform.indexBorrowSubtitles(...)` stays phone-only so `BorrowSubtitles.kt` remains in `src/mobile/`.
+  `PlayerControls.kt` draws `TvAudioMenu` again only when what it shows changed. A row's key must stay the same while its sound is looked for,
+  comes and goes (`versionId`), or the ring jumps to the top. A copy that isn't the winner is closed at once; of the spare only the index
+  is kept, with the file's length, since its link can lead to another file by then. When the sound is lost, what's loaded plays on
+  (`stop`, not `close`) while the spare gets ready, once, after 18+, the viewer and the place it led to are asked again. When the player
+  itself fails while a borrowed sound plays, `BorrowedAudio.failed` goes on with the video's own (`itsFault`); after a crash of the app
+  (`VeraExit.crashedSince`) it doesn't come back by itself (`comesBack`).
+  The player only sees a stand-in's format when it picks a borrowed sound, so whether this phone can play the real one is asked before, in
+  `BorrowedAudio.plays` (`BorrowRules.opens`): a new kind of sound needs its decoder and what that reads from the header there.
+  A host that is gone never says so: `BorrowRules.givenUp` goes by the clock, not by the player, which says READY and BUFFERING in turns while its sound has run out.
+  `VeraMediaGuard`'s `stillAllowed` is asked at every hop; only what's borrowed passes one. `BorrowLog.kt` writes numbers to logcat's
+  `VeraBorrow`: never a connection's own message, which names the host. Every request goes through
+  `BorrowPace` (one for all names of a service), including redirects and reopened responses. Use a local Range server for measurements.
+  The loader reads the current picture position and buffered video duration through `follow`. Only initial loading calls
+  `prime`, and Media3 discontinuities call `seek` only for real seeks, seek adjustments, or moves of at least 500 ms.
+  MKV cluster lengths can create parallel walks. A later walk's samples wait for the preceding walk to reach that boundary.
+  When the host has request allowance (`left >= RESERVE`), the reader hops from the start so it does not compete with the film
+  for half the line. Whole-file streaming is only for low request allowance (`left < RESERVE`), and when the film has less
+  than 10 s buffered a stream stops at 5.5 s ahead or 8 s elapsed, and opens again below 3.5 s;
+  an open one goes on until 40 requests are left again. A buffered tail that arrived with EOF is drained once
+  before refusing. A round takes only places up to `window` past the last sound (8 s at first), so the first sound comes with
+  little else; with 15 s there, or 5.5 s when the film is about to stop, a film with little buffered has the line to itself
+  (`restAt`). A film that isn't loading (`isLoading`) needs no line. The loader releases any open stream after a seek, track change, hopping fallback, or enough sound.
+  A host that sends one piece at a time (`BorrowSinglePiece`; a 429, 403, 503 or 200 isn't that) lends only the sound of an MKV of at
+  most 5 Mb/s, read whole by `BorrowSeqReader`. It ranks below every copy that sends pieces, and one doesn't end the wait for those
+  (`BorrowPool`). The line has to have room for both when it's chosen (`hasSequentialHeadroom`), and `BorrowFilmWatch` gives it up
+  when the film has under 10 s loaded and gains nothing for 6 s. It stops at 30 s of sound and goes on below 15 s; beside a film with
+  little loaded that's 5.5 and 3.5 s. Keep those gaps: each time it goes on is a request. `BorrowTrack` keeps heard sound by size, 64
+  bytes counted extra for each piece of it: change `behindBytes` wherever `at` moves (`BorrowBehindSpec.lean`). While it plays, the video's own track left for it (`home` in
+  `VeraAudioTracks`) is never dropped from memory and has the playing track's limit, so going back needs no reload.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
 - **Subtitles on jump back** (`ReplaySubtitles.kt`, `PlayerTrackController.replayJump`, `ReplaySubtitlesSpec.lean`): only the ±10 s
   step starts one, and it ends at a place in the video. Nothing in it may save a choice or load the video again
   (`mayReloadText`). `subtitleFileOn` leaves a replay's file out, so sync and casting don't take it for the viewer's
   choice. A file that comes late asks `canShowReplay` before it shows.
+- **Subtitles from another copy** (phone only, `BorrowSubtitleSpec.lean`): `BorrowedSubtitles.kt` says when a copy is asked: only with the
+  Subtitles menu open, at most two copies nobody opened yet, and never while the film buffers or borrowed sound gets ready
+  (`BorrowPatience` stops a request halfway and sends it again). It reads the player on the main thread only. Its tracks have the
+  address `borrow-sub://<copy>/<track>`: no host or file name in it, and only one the viewer picked is ever fetched.
+  `BorrowSubtitles.kt` reads the MKV. Every size and count a file gives has its cap before memory is taken, summed too: a new
+  field that's read needs one. `BorrowSubtitlesMkvTest` compares its text with ffmpeg's of the same file (`testMobile/resources/borrow`).
+- **Seek previews (phone only, `SeekPreviewSpec.lean`, `SeekPreview*.kt`, `vera/playback/seek-preview.js`, how it works in
+  [tv/README.md](tv/README.md)):** single keyframes of a small copy of the same length (or the film itself), read over `BorrowLink` and decoded in software.
+  `SeekPreviewRules.envBlockReason` says when nothing may be read, also while a read is under way (`guardRead`). Only a copy that says it's cached
+  is opened, since nobody asked for it. No picture and none coming means the plain time, never an empty box (`mayWait`).
+  The saved pictures show what someone watched: `SeekPreviewCache.clearAll` and `clearViewer` go with every way to delete data.
+  **Its − and +** (`BorrowSyncSpec.lean`): `BorrowTrack` has what the viewer wants (`wantUs`) and what is in the times the player is told
+  (`usedUs`, set only in `go`); `BorrowShift`, an audio processor before `SoundMode`, does the rest on decoded sound. Never turn to another standby
+  slot for a small step: Media3 buffers until the new decoder gives sound, and the picture stops. `turn` tells the processor that `go` ran, so
+  nothing is moved twice. The player resets its line of sound after `BorrowSource` said which sound it reads, and flushes it whenever its clock begins
+  again: `onReset` may not forget the sound, `onFlush` starts at nothing. The number on the screen says nothing about what is heard: record the
+  sound inside Android (scrcpy's `--audio-source=output`), as the emulator's own recorder is often silent. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
+  The TV has neither: its `soundShift` is null, and only `PhonePlayer` hands `BorrowedAudio` a `BorrowCheck`.
+  `BorrowSyncCheck` only writes numbers down (`borrow-sync.jsonl`): nothing may read them to move or choose a sound, and a line may hold nothing that
+  could tell which film it was. `BorrowSyncMatch`'s numbers come from a prototype on 122 pairs: don't tune them on one film.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own
   is a hard 2dp whatever the size.
+- **Dolby Vision's Profile 7** (`VeraDolbyVision.kt`, `PickerSpec.lean` section 10): `VeraDolbyVisionTap` around the file's reader hands the
+  player the HDR10 picture under it when the device can't show it. The format keeps a codecs string, from the picture's own SPS, so decoders are still
+  chosen by profile and level. What the device doesn't tell changes nothing. The picker's `decodesDv` needs all of `dv5`, `dv7` and `dv8`
+  from `veraDecoders`; without them, and in a cast's lists, the old rule holds. A cast of such a video is `onlyThroughPhone`: `CastLoad.withoutLink`.
+  The test files in `test/resources/dolby` are drawn, not from a film. An emulator can't show whether a real decoder skips the second picture.
 - **Casting:** Google Cast's first start takes 0.15–0.25 s, so a title page starts it once drawn, mostly in the
   background (`CastStart.kt`, `CastStartSpec.lean`). `Cast.context`, `Cast.connected` and `Cast.watch` wait for that
   start: use them for Play, and `rememberCasting()` or `Cast.ready` while a screen is drawn. The phone's player never waits:
@@ -430,6 +508,14 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   notes from commits since the previous beta or release tag (`vera/beta-notes.mjs`; commits that touch only docs, tests
   or the `ios/install` website are left out: `NON_APP_PATHS`) for the GitHub pre-release, the
   bundled `whats-new.md` (`VERA_WHATS_NEW_FILE`), and SideStore's `vera-beta.json`.
+- **A beta builds on the last one.** Vera Beta installs the highest build number, whatever branch it came from, so a beta
+  has to hold all of `main` and all of the beta before it, also one still being built. `vera/beta-lineage.mjs` checks it
+  before anything is built (`BetaLineageSpec.lean`) and names the commits that are missing. Before pushing to
+  `beta/<name>`, merge `origin/main` and the newest `beta-*` tag (`git merge`, not cherry-pick: a commit is followed to
+  its pull request by its SHA). To leave something out on purpose, put `Beta-drops: <sha> <why>` in a commit message.
+- **Work only in a beta isn't done.** What the owner keeps gets a pull request to `main`, from the same commits.
+- **Look before you build:** run `git fetch` and `python tools/unlanded.py <words>` before starting a feature. It lists
+  branches and folders with work `main` doesn't have, so nothing gets built twice. Say so when it finds something.
 - Upstream dx.bi is tracked in `vera/UPSTREAM` and the `upstream` remote
   (`https://github.com/notdxbi/dxbi-stremio`). Merge or cherry-pick upstream changes on purpose, and port any upstream
   edit inside a `VERA:BEGIN..END` block into its module under `vera/` before syncing.

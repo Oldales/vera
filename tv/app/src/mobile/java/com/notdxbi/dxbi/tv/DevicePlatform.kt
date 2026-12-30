@@ -3,10 +3,15 @@ package com.notdxbi.dxbi.tv
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.StreamOption
 import com.notdxbi.dxbi.tv.phone.ui.library.VeraSaved
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
+import com.notdxbi.dxbi.tv.playback.BorrowSubtitleMkv
+import com.notdxbi.dxbi.tv.playback.BorrowSyncLog
+import com.notdxbi.dxbi.tv.playback.BorrowTextIndex
 import com.notdxbi.dxbi.tv.playback.CastMediaSpec
+import com.notdxbi.dxbi.tv.playback.SeekPreviewCache
 import org.json.JSONObject
 
 /** The phone's and tablet's [VeraPlatform] */
@@ -42,6 +47,15 @@ internal object DevicePlatform : VeraPlatform {
 
     override fun signedOut(context: Context) {
         VeraSaved.onSignOut(context)
+        SeekPreviewCache.clearAll(context.cacheDir)
+        BorrowSyncLog.clear(BorrowSyncLog.file(context))
         Handler(Looper.getMainLooper()).post { Cast.forget(context) }
     }
+
+    override fun stremio(): Stremio? = VeraSaved.stremio
+
+    override fun indexBorrowSubtitles(
+        body: Long, first: Long, fileSize: Long, scale: Long,
+        tracks: ByteArray, cues: ByteArray, durationMs: Long, attachmentsAt: Long,
+    ): BorrowTextIndex? = BorrowSubtitleMkv.indexOrNull(body, first, fileSize, scale, tracks, cues, durationMs, attachmentsAt)
 }

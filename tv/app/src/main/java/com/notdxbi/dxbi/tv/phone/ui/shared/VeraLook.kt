@@ -576,6 +576,7 @@ object VeraLook {
         searchAi.value = p.getBoolean("searchAi", false)
         posterLabels.value = p.getBoolean("posterLabels", false)
         combinedRating.value = p.getBoolean("combinedRating", false)
+        restartAccent.value = p.getBoolean("restartAccent", true)
         startScreenStyle.value = loadStartScreenStyleFrom(p)
         libraryAddTo.value = cleanLibraryAddTo(p.getString("libraryAddTo", null))
         librarySelect.value = cleanLibrarySelect(p.getString("librarySelect", null))
@@ -819,6 +820,8 @@ object VeraLook {
     /** Whether posters across Home, Search, Library, and More Like This show title & year underneath */
     val posterLabels = mutableStateOf(false)
     val combinedRating = mutableStateOf(false)
+    /** Whether the Restart button next to Resume matches Play's accent fill (true) or stays dark Surface3 (false) */
+    val restartAccent = mutableStateOf(true)
     val startScreenStyle = mutableStateOf("cinema")
     val lumiAppearance = mutableStateOf(LumiAppearance.Default)
     val appIcon = mutableStateOf("default")
@@ -883,6 +886,11 @@ object VeraLook {
     fun setCombinedRating(combined: Boolean) {
         combinedRating.value = combined
         prefs?.edit()?.putBoolean("combinedRating", combined)?.apply()
+    }
+
+    fun setRestartAccent(accent: Boolean) {
+        restartAccent.value = accent
+        prefs?.edit()?.putBoolean("restartAccent", accent)?.apply()
     }
 
     fun setPosterLabels(v: Boolean) {

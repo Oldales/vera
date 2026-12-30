@@ -44,6 +44,9 @@ test("Android phone UI uses VeraTokens.OnAccent / onColour on all Dx.Accent text
   const dl = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/DownloadUi.kt");
   const controls = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/PhoneControls.kt");
   const who = read("../../../tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/ui/settings/VeraProfileAvatars.kt");
+  const detailActions = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/detail/VeraDetailActions.kt");
+  const ratingBar = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/detail/VeraRatingBar.kt");
+  const billboard = read("../../../tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/home/VeraBillboard.kt");
 
   assert.match(theme, /onPrimary = VeraTokens\.OnAccent/);
   assert.match(look, /fun onColour\(c: Color\): Color = if \(c\.luminance\(\) > 0\.179f\) Color\.Black else Color\.White/);
@@ -58,6 +61,11 @@ test("Android phone UI uses VeraTokens.OnAccent / onColour on all Dx.Accent text
   assert.match(dl, /item\.done -> Icon\(VeraUiIcons\.Check, contentDescription = "Downloaded", tint = VeraTokens\.OnAccent/);
   assert.match(controls, /VeraUiIcons\.Lock, contentDescription = "Unlock the screen", tint = com\.notdxbi\.dxbi\.tv\.phone\.ui\.shared\.VeraTokens\.onColour\(Color\(accent\)\)/);
   assert.match(who, /color = VeraTokens\.onColour\(bg\)/);
+  // Play button, slide-out rating thumbs, and optional accent Restart all pair Dx.Accent with VeraTokens.OnAccent.
+  assert.match(detailActions, /\.clip\(CircleShape\)\.background\(Dx\.Accent\)[\s\S]{0,200}?VeraTokens\.OnAccent/);
+  assert.match(detailActions, /val restartFill = if \(restartAccent\) Dx\.Accent else VeraTokens\.Surface3[\s\S]{0,120}?val restartInk = if \(restartAccent\) VeraTokens\.OnAccent else Color\.White/);
+  assert.match(ratingBar, /val pillAccent = Dx\.Accent\s+val pillInk = VeraTokens\.OnAccent/);
+  assert.match(billboard, /CardButton\("Play", VeraUiIcons\.Play, Dx\.Accent, VeraTokens\.OnAccent/);
 });
 
 test("Dynamic Home poster accent and Accent billboard glow are wired cleanly and cycle-free", () => {

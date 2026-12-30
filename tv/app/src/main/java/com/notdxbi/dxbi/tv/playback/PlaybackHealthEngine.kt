@@ -18,7 +18,29 @@ internal interface NetSpeedLearner {
     fun recordHealthy(bucket: String, handle: Long?, downMbps: Double)
 
     fun recordPlayed(bucket: String, handle: Long?, fileMbps: Double)
+
+    /** What was measured on this network, for the loading screen's offers; null: nothing */
+    fun peekRaw(bucket: String, handle: Long?): VeraRawNetSpeed? = null
 }
+
+/** The copy phone.veraPrepareSwitch found answering. [lightestFallback]: nothing fits the connection, this is the lightest there is */
+internal data class PreparedSwitchOffer(
+    val choice: VeraQualityChoice,
+    val lightestFallback: Boolean = false,
+    val sameRes: Boolean = false,
+)
+
+/** An offer to switch as it's shown. [exact]: that copy and no stand-in, it answered just now. [switchLabel]: "Switching to …" */
+internal data class SwitchOfferUi(
+    val choice: VeraQualityChoice,
+    val headline: String,
+    val text: String,
+    val switchLabel: String,
+    val isSource: Boolean,
+    val fromStart: Boolean,
+    val exact: Boolean = false,
+    val reason: VeraSlowStart.StartupReason = VeraSlowStart.StartupReason.NONE,
+)
 
 /**
  * Thread-safe snapshot of main-thread playback/network state consumed on ExoPlayer's loader thread
@@ -207,7 +229,8 @@ internal enum class PlaybackState {
  *
  * Owns stall tracking, [VeraStallGate], 15 s healthy lockout (`veraHealthyOk`), 120 s smooth played
  * proof (`PLAYED_PROOF_MS`), offline wait / once-per-60s reopen cooldown / give-up deadline,
- * 60 s late-subtitle reload exemption (`onReloading`), downgrade pill/toast selection & auto-hide,
+ * 60 s late-subtitle reload exemption (`onReloading`), the offer to switch to a lighter stream (on the loading screen,
+ * [VeraSlowStart], and after stops) & its auto-hide,
  * and problem-log stats.
  *
  * Emits immutable [UiState] snapshots and discrete [Effect] commands executed by [VeraPlayback].
@@ -216,8 +239,14 @@ internal class PlaybackHealthEngine(
     val streaming: Boolean = true,
     private val throughput: VeraThroughput = VeraThroughput(),
     private val qualities: List<VeraQualityChoice> = emptyList(),
+    /** The page's list for an offer to switch: every copy one could name, in the picker's order (phone) */
+    private val lighter: List<VeraQualityChoice> = emptyList(),
     private val initialFileMbps: Double = 0.0,
     private val tv: Boolean = false,
+    /** How often another source was tried already, across this playback and those it took over from */
+    private val sourceTries: Int = 0,
+    /** Copies are asked before an offer shows (phone): [Effect.PrepareSwitch], [onPrepareSwitchResult] */
+    private val prepareExternal: Boolean = false,
     private val learner: NetSpeedLearner,
     private val clock: () -> Long,
     private val nanoClock: () -> Long = { System.nanoTime() },
@@ -228,6 +257,7 @@ internal class PlaybackHealthEngine(
         val bannerText: String? = null,
         val showCloseButton: Boolean = false,
         val downgradeChoice: VeraQualityChoice? = null,
+        val offerUi: SwitchOfferUi? = null,
     )
 
     /** Discrete side-effect commands produced by state transitions. */
@@ -261,6 +291,12 @@ internal class PlaybackHealthEngine(
         data class ScheduleReopenCooldown(val delayMs: Long) : Effect()
         data object FinishWithFailure : Effect()
         data class ShowTvDowngradeToast(val choice: VeraQualityChoice) : Effect()
+        data class PrepareSwitch(
+            val reason: VeraSlowStart.StartupReason,
+            val measuredMbps: Double,
+            val network: String,
+            val playbackProbesUsed: Int,
+        ) : Effect()
     }
 
     data class TickInput(
@@ -270,6 +306,7 @@ internal class PlaybackHealthEngine(
         val bufferedPositionMs: Long,
         val durationMs: Long = -1L,
         val inPip: Boolean = false,
+        val curtainTimedOut: Boolean = false,
     )
 
     data class TickResult(
@@ -312,13 +349,14 @@ internal class PlaybackHealthEngine(
     )
 
     // ---- Main-thread state
-    var network: String = "other"
+    @Volatile var network: String = "other"
         private set
     private var networkHandle: Long? = null
     private var networkSet = false
     private var started = false
     private var closed = false
-    var durationMs: Long = -1L
+    /** (read on the player's own thread too: [fileMbps], for how long a stop waits) */
+    @Volatile var durationMs: Long = -1L
 
     private var reopened = false
     private var reopening = false
@@ -351,6 +389,8 @@ internal class PlaybackHealthEngine(
     private var bandwidthStalls = 0
     private var lastBwStallMbps: Double? = null
     private var stallCountedBw = false
+    /** This stop has its offer: another one mustn't take its place under the viewer's finger */
+    private var stallOffered = false
     private val stallGate = VeraStallGate()
     private var stallEntryMbps = 0.0
     private var stallEntryEpoch = -1
@@ -366,7 +406,20 @@ internal class PlaybackHealthEngine(
     private var downgradeReady = false
     private var downgradeDismissed = false
     private var downgradeChoice: VeraQualityChoice? = null
+    private var offerUi: SwitchOfferUi? = null
     private var smoothSince = 0L
+    /** The loading screen's offer: a copy is being asked, how many were, what has none left, and that it had its one offer */
+    private var prepareInFlight = false
+    private var probesUsed = 0
+    private var sourceExhausted = false
+    private var lighterExhausted = false
+    private var loadingOfferShown = false
+    private var preparedBudgetMbps = 0.0
+    /** The offer's: the most a stream may weigh on this connection, and whether the loading screen made it */
+    var offerBudgetMbps = 0.0
+        private set
+    var offerFromStart = false
+        private set
     // Vera: when the player last rebuilt its video at the same place (reloading), until it's ready again
     var reloadAt: Long = 0L
 
@@ -522,6 +575,7 @@ internal class PlaybackHealthEngine(
                     stallSince = now
                     smoothFromMs = playedNow(now)
                     stallCountedBw = false
+                    stallOffered = false
                     stallGate.begin()
                     smoothSince = 0L
                     val recent = throughput.recentMbps(now)
@@ -571,7 +625,11 @@ internal class PlaybackHealthEngine(
     /** Returns true when this call recorded the playback's very first frame. */
     fun onFirstFrame(): Boolean {
         val first = startMs < 0
-        if (first) startMs = clock() - startedAt
+        if (first) {
+            startMs = clock() - startedAt
+            // (the server that sent nothing does now. A slow one's first picture may stand still for long)
+            if (offerUi?.reason == VeraSlowStart.StartupReason.ZERO_BYTES) endLoadingOffer()
+        }
         playing = true
         return first
     }
@@ -581,6 +639,7 @@ internal class PlaybackHealthEngine(
         val now = clock()
         if (isPlaying) {
             val first = onFirstFrame()
+            if (prepareExternal && offerFromStart) endLoadingOffer()
             playingSince = now
             return first
         } else if (playingSince > 0) {
@@ -610,6 +669,7 @@ internal class PlaybackHealthEngine(
             if (smoothSince == 0L) smoothSince = now
             else if (now - smoothSince >= DOWNGRADE_HIDE_SMOOTH_MS) downgradeReady = false
         }
+        noteSlowStart(now, loading = playingSince == 0L && playedMs == 0L && buffering, hidden = input.inPip || input.curtainTimedOut, effects)
         maybeRecordHealthy(now, forceClosing = false, effects = effects)
         maybeRecordPlayed(now, effects = effects)
 
@@ -620,7 +680,7 @@ internal class PlaybackHealthEngine(
             (episodeAt > 0 || reopening) && buffering -> "Reconnecting…"
             else -> null
         }
-        val rawTarget = if (downgradeReady && !downgradeDismissed && !input.inPip && online && !waiting) downgradeChoice else null
+        val rawTarget = if (downgradeReady && !downgradeDismissed && !input.inPip && !input.curtainTimedOut && online && !waiting) downgradeChoice else null
         val shownDowngrade = if (tv) {
             if (rawTarget != null) {
                 downgradeDismissed = true
@@ -635,6 +695,7 @@ internal class PlaybackHealthEngine(
             bannerText = text,
             showCloseButton = text == "Waiting for the connection…",
             downgradeChoice = shownDowngrade,
+            offerUi = if (shownDowngrade != null) offerUi else null,
         )
         uiState = ui
         return TickResult(ui, effects)
@@ -644,15 +705,57 @@ internal class PlaybackHealthEngine(
         val target = downgradeChoice ?: return null
         downgradeDismissed = true
         downgradeReady = false
-        uiState = uiState.copy(downgradeChoice = null)
+        uiState = uiState.copy(downgradeChoice = null, offerUi = null)
         return target
+    }
+
+    /** What was offered last: the button that was tapped */
+    fun acceptedOfferUi(): SwitchOfferUi? = offerUi
+
+    private fun endLoadingOffer() {
+        downgradeReady = false
+        uiState = uiState.copy(downgradeChoice = null, offerUi = null)
     }
 
     fun onDowngradeDismissed(): UiState {
         downgradeDismissed = true
         downgradeReady = false
-        uiState = uiState.copy(downgradeChoice = null)
+        uiState = uiState.copy(downgradeChoice = null, offerUi = null)
         return uiState
+    }
+
+    /**
+     * What came of [Effect.PrepareSwitch] (shows in PreparedSwitchSpec.lean). [offer] null: no copy answered, so no button, and
+     * its kind isn't asked again. The start may have gone well while the copy was asked: then this is dropped.
+     */
+    fun onPrepareSwitchResult(reason: VeraSlowStart.StartupReason, offer: PreparedSwitchOffer?, probes: Int) {
+        prepareInFlight = false
+        probesUsed += probes
+        if (offer == null) {
+            if (reason.source) sourceExhausted = true else lighterExhausted = true
+            return
+        }
+        if (closed || downgradeDismissed || loadingOfferShown || playingSince > 0L || playedMs > 0L || !stillSo(reason)) return
+        val ui = veraOfferUi(offer.choice, reason, offer.lightestFallback, offer.sameRes)
+        downgradeChoice = offer.choice
+        offerUi = ui
+        offerFromStart = true
+        // (what stands in for it if it fails may weigh as much as it does)
+        offerBudgetMbps = if (ui.isSource) 0.0 else maxOf(preparedBudgetMbps, offer.choice.mbps)
+        downgradeReady = true
+        loadingOfferShown = true
+    }
+
+    /** Whether what came in still says [reason] */
+    private fun stillSo(reason: VeraSlowStart.StartupReason): Boolean {
+        val flow = throughput.startFlow()
+        return when (reason) {
+            VeraSlowStart.StartupReason.NONE -> false
+            VeraSlowStart.StartupReason.ZERO_BYTES -> flow.flowMs == 0L
+            VeraSlowStart.StartupReason.KNOWN_SLOW -> !VeraSlowStart.observedFast(flow, fileMbps())
+            VeraSlowStart.StartupReason.SLOW_SERVER, VeraSlowStart.StartupReason.SLOW_START ->
+                VeraSlowStart.tooSlow(clock() - startedAt, false, true, false, false, fileMbps(), flow)
+        }
     }
 
     fun fileMbps(): Double {
@@ -679,14 +782,61 @@ internal class PlaybackHealthEngine(
             bandwidthStalls++
             smoothSince = 0L
         }
-        if (!downgradeDismissed && stallCountedBw && (bandwidthStalls >= 2 || stallAgeMs >= BW_SINGLE_STALL_MS)) {
-            val candidate = veraPickDowngrade(qualities, f, rate)
+        if (!downgradeDismissed && !stallOffered && stallCountedBw && (bandwidthStalls >= 2 || stallAgeMs >= BW_SINGLE_STALL_MS)) {
+            val candidate = veraPickDowngrade(qualities, f, rate, network, lighter)
             if (candidate != null) {
-                downgradeChoice = candidate
-                downgradeReady = true
+                offer(candidate, rate, fromStart = false)
+                stallOffered = true
             }
         }
     }
+
+    private fun offer(choice: VeraQualityChoice, measuredMbps: Double, fromStart: Boolean) {
+        downgradeChoice = choice
+        offerBudgetMbps = VeraSlowStart.budgetMbps(measuredMbps, network)
+        offerFromStart = fromStart
+        val lightest = measuredMbps > 0.0 && choice.mbps > 0.0 && !VeraSlowStart.fits(choice.mbps, measuredMbps, network)
+        offerUi = veraOfferUi(choice, VeraSlowStart.StartupReason.NONE, lightest, sameResolution(choice)).copy(fromStart = fromStart)
+        downgradeReady = true
+    }
+
+    /**
+     * The loading screen's offer, once: a lighter copy when the connection is too slow (SlowStartSpec.lean), the same quality
+     * elsewhere when the server is (PreparedSwitchSpec.lean). On a phone the copy is asked first ([prepareExternal]). It tells
+     * the learner nothing and counts as no stop: the video hasn't played yet ([loading], with or without its first picture).
+     * Not on a TV, whose one notice is kept for real stops.
+     */
+    private fun noteSlowStart(now: Long, loading: Boolean, hidden: Boolean, effects: MutableList<Effect>) {
+        if (tv || !streaming) return
+        // (known to be slow, and it isn't today)
+        if (downgradeReady && offerUi?.reason == VeraSlowStart.StartupReason.KNOWN_SLOW && !stillSo(VeraSlowStart.StartupReason.KNOWN_SLOW)) endLoadingOffer()
+        if (downgradeReady) return
+        val flow = throughput.startFlow()
+        val file = fileMbps()
+        val measured = VeraSlowStart.measuredMbps(flow)
+        if (!prepareExternal) {
+            if (!VeraSlowStart.tooSlow(now - startedAt, !loading, online, waiting, downgradeDismissed, file, flow)) return
+            val choice = VeraSlowStart.offer(lighter, file, measured, network) ?: return
+            offer(choice, measured, fromStart = true)
+            return
+        }
+        if (!loading || prepareInFlight || loadingOfferShown || probesUsed >= VeraSlowStart.MAX_PROBES_PER_PLAYBACK) return
+        val known = learner.peekRaw(network, networkHandle)
+        val reason = VeraSlowStart.classifyStartup(
+            ageMs = now - startedAt, started = false, online = online, waiting = waiting, dismissed = downgradeDismissed, hidden = hidden,
+            fileMbps = file, flow = flow, known = known, sourceTries = sourceTries, hasAltSource = !sourceExhausted,
+            hasLighter = !lighterExhausted && lighter.any { !it.current && it.link.isNotEmpty() && veraTenths(it.mbps) < veraTenths(file) },
+        )
+        if (reason == VeraSlowStart.StartupReason.NONE) return
+        val speed = if (reason == VeraSlowStart.StartupReason.KNOWN_SLOW) known?.mbps ?: 0.0 else measured
+        preparedBudgetMbps = VeraSlowStart.budgetMbps(speed, network)
+        prepareInFlight = true
+        effects += Effect.PrepareSwitch(reason, speed, network, probesUsed)
+    }
+
+    /** Whether [choice] is another copy in the resolution that plays */
+    fun sameResolution(choice: VeraQualityChoice): Boolean =
+        choice.res > 0 && qualities.any { it.current && it.res == choice.res }
 
     /**
      * (REV 143) Tells the learner of this buffering episode's stall, through [stallGate]: the first one the learner

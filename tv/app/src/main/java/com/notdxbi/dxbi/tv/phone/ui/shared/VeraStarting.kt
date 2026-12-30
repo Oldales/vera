@@ -62,6 +62,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -161,6 +163,20 @@ object VeraStarting {
     @Volatile
     private var handoffConsumed: Boolean = false
 
+    // The loading screen of a player that made way for another before its first picture
+    private var carried: HandoffSnapshot? = null
+
+    /**
+     * A player still on its loading screen makes way for another one (a lighter stream, a spare one): the next player goes on
+     * with the same screen, its Lumi and all. The 40 s start again, for the new stream. Gone after [TIMEOUT_MS], with the
+     * next [begin], or when the wait is given up ([dropCarried]).
+     */
+    fun carry(backdropUrl: String?, statusText: String, lumiStage: LumiStagePhysics?) = synchronized(this) {
+        carried = HandoffSnapshot(clockMs(), backdropUrl, statusText, lumiStage)
+    }
+
+    fun dropCarried() = synchronized(this) { carried = null }
+
     /**
      * Atomically captures the active cover's start timestamp, backdrop, status, and live [LumiStagePhysics] for [PhoneControls].
      * Works identically whether [PhoneControls] is constructed before [snapEnd] (normal play) or after [snapEnd] (probe path),
@@ -168,6 +184,8 @@ object VeraStarting {
      * and clears the snapshot immediately so subsequent playbacks never inherit stale timestamps, artwork, or animations.
      */
     fun takeHandoff(): HandoffSnapshot = synchronized(this) {
+        val before = carried?.takeIf { clockMs() - it.sinceMs <= TIMEOUT_MS }
+        carried = null
         val activeText = text.value
         if (activeText != null && !timedOut.value) {
             handoffConsumed = true
@@ -195,7 +213,7 @@ object VeraStarting {
         handoffStage = null
         handoffConsumed = false
         if (snappedSince <= 0L || (snappedAt > 0L && clockMs() - snappedAt > 5_000L)) {
-            return HandoffSnapshot(0L, null, null, null)
+            return before ?: HandoffSnapshot(0L, null, null, null)
         }
         HandoffSnapshot(snappedSince, snappedBackdrop, snappedStatus, snappedStage)
     }
@@ -245,6 +263,7 @@ object VeraStarting {
         backdropUrl: String? = null,
         onRetry: (() -> Unit)? = null,
     ): Int = synchronized(this) {
+        carried = null
         val continuing = text.value != null && !timedOut.value
         token = if (requestToken > 0) requestToken else PlaybackBus.allocateCoverToken()
         // Measure the 40s ceiling from the original Play tap; do not restart the clock on stage updates.
@@ -460,6 +479,8 @@ fun VeraPreVideoCurtain(
     stagePhysics: LumiStagePhysics? = null,
     /** 0..1 while the player takes the curtain away: everything fades, and Lumi ducks out on its own ([LumiGoodbye]). */
     exit: LumiExit = LumiStays,
+    /** Where the title and what's said under it end, from the top in px: the player's offer goes under it */
+    onWordsEnd: ((Int) -> Unit)? = null,
 ) {
     val useLumi = startStyle == "lumi" || startStyle == "lumi_flare" || startStyle == "lumi_spiral"
     // Read Ken Burns scale strictly inside graphicsLayer so the screen NEVER recomposes per frame.
@@ -655,7 +676,8 @@ fun VeraPreVideoCurtain(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
-                    modifier = Modifier.widthIn(max = 420.dp),
+                    modifier = Modifier.widthIn(max = 420.dp)
+                        .onGloballyPositioned { onWordsEnd?.invoke(it.boundsInRoot().bottom.toInt()) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {

@@ -175,8 +175,9 @@ Colorist-grade neutral charcoal with zero blue or sepia cast so every genre's ar
 > **Rule:** Never place readable body or placeholder copy dimmer than `#858592` (`4.71:1` on `Raised`). Reserve lower opacity strictly for disabled controls (`opacity: 0.45`) and non-text decorative dividers.
 
 ### Brand Signature vs. Interactive Chrome
-- **Primary Interactive Chrome (`#F4F1EA` Silver-Screen Ivory with `#09090B` ink):** Used for primary CTAs (`Quick Play`), selected type pills (`All / Films / Series`), and high-visibility focus states so bright accent colors never compete with movie artwork.
-  - Text actions follow the same rule: a dialog's confirm (Android `VeraDialog`'s default, `OK`, `Done`, `Set a PIN`) is Ivory text, a destructive confirm uses `Destructive`, and a link (e.g. `Read more on Wikipedia`) uses the text colour with an underline. The Viewer accent never marks an action or a link.
+- **Primary Interactive Chrome (`#F4F1EA` Silver-Screen Ivory with `#09090B` ink):** Used for primary CTAs (`Quick Play`; on the phone Play takes the accent, see below), selected type pills (`All / Films / Series`), and high-visibility focus states so bright accent colors never compete with movie artwork.
+  - Text actions follow the same rule: a dialog's confirm (Android `VeraDialog`'s default, `OK`, `Done`, `Set a PIN`) is Ivory text, a destructive confirm uses `Destructive`, and a link (e.g. `Read more on Wikipedia`) uses the text colour with an underline. The Viewer accent never marks an action or a link, except Play on the phone.
+  - **Play on the phone:** *Play* / *Continue* on a title page and on Home's billboard, and the rating thumbs that slide out of it, are filled with the Viewer accent with `onAccent` ink. *Restart* next to it follows, or stays `Surface3` with a `Divider` border (Settings, *Look & sound*, *Restart button*).
 - **Canonical Brand Signature (`#E5A93C` Cinema Amber):** Reserved for the brand identity (Lumi's beam, wordmark dot, marketing), watch progress bars, active rating highlights, and live/focus signifiers when no Viewer override is active.
   - `--vera-amber`: `#E5A93C` (`9.54:1` on `#09090B`, `10.07:1` with `#000000` `wcagOnAccent` ink)
   - `--vera-amber-soft`: `#E5B567` (`10.55:1` on `#09090B` — text tint & soft highlights on dark)

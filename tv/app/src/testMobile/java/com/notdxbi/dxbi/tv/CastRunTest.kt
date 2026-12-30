@@ -196,10 +196,10 @@ class CastRunTest {
     private var kept: Tag? = null
     private var last: CastRun? = null
 
-    private fun run(subtitle: String? = null, through: CastThrough? = null, playerNumber: Int = 0, own: CastLoad.Own = CastLoad.Own.KNOWN): CastRun = CastRun(
+    private fun run(subtitle: String? = null, through: CastThrough? = null, playerNumber: Int = 0, own: CastLoad.Own = CastLoad.Own.KNOWN, only: Boolean = false): CastRun = CastRun(
         "a", LINK, "video/x-matroska",
         CastSessionState(CastTitle("A film", "", null), placeMs = 600_000, choice = CastChoice(subtitle)),
-        source, { CastSubtitleStyle.from(null, it) }, CastLoadNumbers({ kept }, { kept = it }), playerNumber, tv, around,
+        source, { CastSubtitleStyle.from(null, it) }, CastLoadNumbers({ kept }, { kept = it }), playerNumber, tv, around, only,
     ).also { last = it; it.start(through, own) }
 
     private val Playback.isSteady get() = this == Playback.PLAYING
@@ -275,6 +275,33 @@ class CastRunTest {
         assertEquals(3, tv.loads.size)
         assertEquals(1, around.ends.size)
         assertEquals(1, around.looks.size)
+    }
+
+    /** barredLinkIsNeverSent: Dolby Vision this phone showed without, which the TV may not show at all */
+    @Test
+    fun aVideoOnlyThePhoneMaySendNeverGoesFromItsLink() {
+        for (played in listOf(false, true)) {
+            run(EN, relay, only = true)
+            if (played) tv.plays() else tv.accepts()
+            tv.says(Says.IDLE, 0, why = Event.ERROR)
+            assertEquals(CastRun.COULDNT_PLAY, around.ends.last().logCode)
+            assertEquals("the phone's own words for it", emptyList<String>(), around.words)
+        }
+        run(EN, relay, only = true)
+        around.pass(CastRun.UNASKED_MS)
+        assertEquals("the TV can't reach the phone", 3, around.ends.size)
+
+        // other subtitles that the TV refuses: back to what worked, which the phone sends too
+        source.few = true
+        val run = run(EN, relay, only = true)
+        tv.plays()
+        run.chooseSubtitle(FR)
+        around.pass(CastRun.CHANGE_MS)
+        tv.answers.last()(Answer.NO)
+        tv.plays()
+        assertEquals(6, tv.loads.size)
+        assertEquals(setOf(relay.url), tv.loads.map { it.url }.toSet())
+        assertEquals(3, around.ends.size)
     }
 
     @Test

@@ -1646,4 +1646,67 @@ class VeraAddonAndRestrictTest {
             assertTrue(failedImdbRow.rawItems.isEmpty())
         }
     }
+
+    @Test
+    fun fetchMetaSeriesEmitsFastAddonImmediatelyAndMergesSlowAddonViaOnRepaired() = runBlocking {
+        val slowRelease = CountDownLatch(1)
+        val slowStarted = CountDownLatch(1)
+        LocalHttpServer { _, path, _, _ ->
+            when (path) {
+                "/fast/meta/series/tt77777.json" -> jsonResp(
+                    200,
+                    """{"meta":{"id":"tt77777","type":"series","name":"Fast Anime","videos":[{"id":"tt77777:1:1","season":1,"episode":1,"title":"Episode 1","thumbnail":"https://cdn.example/e1.jpg"}]}}""",
+                )
+                "/slow/meta/series/tt77777.json" -> {
+                    slowStarted.countDown()
+                    slowRelease.await(5, TimeUnit.SECONDS)
+                    jsonResp(
+                        200,
+                        """{"meta":{"id":"tt77777","type":"series","name":"Fast Anime","videos":[{"id":"tt77777:1:1","season":1,"episode":1,"title":"Pilot","thumbnail":"https://cdn.example/e1.jpg"},{"id":"tt77777:1:2","season":1,"episode":2,"title":"Second","thumbnail":"https://cdn.example/e2.jpg"}]}}""",
+                    )
+                }
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            val ageLookup = VeraAgeLookup(diskCache = null, tmdbAgeLookup = { _, _ -> null })
+            val client = VeraAddonClient(ageLookup, clientOverride = okhttp3.OkHttpClient())
+            val addons = listOf(
+                AddonDescriptor("$base/fast/manifest.json", "fast.addon", "Fast", listOf("series"), listOf("tt"), listOf(AddonResource("meta", null, null)), emptyList()),
+                AddonDescriptor("$base/slow/manifest.json", "slow.addon", "Slow", listOf("series"), listOf("tt"), listOf(AddonResource("meta", null, null)), emptyList()),
+            )
+            val mergedLatch = CountDownLatch(1)
+            val mergedRes = java.util.concurrent.atomic.AtomicReference<VeraAddonClient.NativeMetaResult?>(null)
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+            try {
+                val t0 = System.currentTimeMillis()
+                val initial = client.fetchMeta(
+                    addons = addons,
+                    type = "series",
+                    id = "tt77777",
+                    forceNetwork = true,
+                    repairAsyncScope = scope,
+                    onRepaired = { r ->
+                        mergedRes.set(r)
+                        mergedLatch.countDown()
+                    },
+                )
+                val elapsed = System.currentTimeMillis() - t0
+                assertEquals(Load.Ready, initial.state)
+                assertEquals("fast.addon", initial.sourceAddonId)
+                assertTrue("fast series addon must return immediately without blocking on slow addon (took ${elapsed}ms)", elapsed < 800L)
+                assertEquals(1, initial.metaJson!!.getJSONArray("videos").length())
+
+                assertTrue(slowStarted.await(2, TimeUnit.SECONDS))
+                slowRelease.countDown()
+                assertTrue("onRepaired must fire once slower addon finishes and merges", mergedLatch.await(3, TimeUnit.SECONDS))
+                val merged = mergedRes.get()!!
+                assertEquals("slow.addon", merged.sourceAddonId)
+                assertEquals(2, merged.metaJson!!.getJSONArray("videos").length())
+            } finally {
+                slowRelease.countDown()
+                scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            }
+        }
+    }
 }

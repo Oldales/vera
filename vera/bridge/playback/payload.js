@@ -179,6 +179,8 @@ export function createPayloadHelper({
     const titleMeta = state && state.metaItem && state.metaItem.type === "Ready" && meta &&
       (!metaPath || !metaPath.id || !meta.id || meta.id === metaPath.id) ? meta : null;
     const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta, videoId) : "legacy";
+    // (Vera: what the phone's player can offer on a slow connection; the loading screen's switch starts with more loaded)
+    const veraLighter = isPhone && !torrent ? api.streams.lighter?.(videoId, hash) || [] : [];
     const playback = {
       playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
       nextToken: pending.nextToken || 0,
@@ -211,6 +213,9 @@ export function createPayloadHelper({
       veraTitle: (metaPath && metaPath.id) || "",
       metaType: skipType || "",
       qualities: api.streams.choices(videoId, hash),
+      ...(veraLighter.length ? { veraLighter } : {}),
+      ...(switched?.slowStart ? { veraSlowStart: true } : {}),
+      ...(switched?.sourceTries > 0 ? { veraSourceTries: switched.sourceTries } : {}),
       veraNext: switched?.retry?.veraNext ?? api.streams.order(videoId),
       ...(typeof pending.manual === "boolean" ? { veraManual: pending.manual } : {}),
       veraTried: switched?.retry?.veraTried || switched?.tried || [],
@@ -265,7 +270,7 @@ export function createPayloadHelper({
       veraNextTraits: switched?.retry?.veraNextTraits ?? api.streams.traits(videoId, playback.veraNext),
       veraFailedTraits: switched?.retry?.veraFailedTraits || null,
       veraNextRates: switched?.retry?.veraNextRates ?? api.streams.rates(videoId, [...(playback.veraNext || []), playback.hash]),
-      veraMaxRetryMbps: switched?.retry?.veraMaxRetryMbps || 0,
+      veraMaxRetryMbps: switched?.retry?.veraMaxRetryMbps || switched?.maxMbps || 0,
       ...(switched?.retry?.veraMirrorRounds ? { veraMirrorRounds: switched.retry.veraMirrorRounds } : {}),
       ...(switched?.usedMirror ? { veraLogMirror: true } : {}),
       creditsAt: credits && credits.start > 0 ? credits.start : 0,

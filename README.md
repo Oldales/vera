@@ -21,9 +21,9 @@
 
 **You cast it, and the TV plays a silent film.** That's usually Dolby or DTS sound the TV can't handle. Vera converts it on your phone as it plays. *(Android phone)*
 
-**It gets to the good part and starts buffering.** When your connection can't keep up, Vera finds a lighter copy and puts a button on the screen. One tap and you're back where you were. *(Android phone)*
+**It gets to the good part and starts buffering.** When your connection can't keep up, Vera finds a lighter copy and puts a button on the screen, even before the film has started. One tap and you're back where you were. *(Android phone)*
 
-**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone)*
+**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. A little early or late? Nudge it while it plays, and Vera remembers. Subtitles too, fonts and all. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone; sound also on the native TV beta, without the nudging)*
 
 **Your Continue Watching is full of someone else's cartoons.** Up to eight profiles, each with their own history and Home. Kids profiles get an age limit, and you get a PIN.
 
@@ -34,6 +34,7 @@
 ## Also in there
 
 - **"What did they say?"** Jump back 10 seconds and the subtitles come on for that bit, then go away again. *(Android phone and TV)*
+- **Subtitles that match the dub.** Switch to a dub and pick subtitles in that same language: Vera picks the dub's own captions or the borrowed copy's subtitles first instead of a translation of the original audio. *(Android and iPhone)*
 - **A Home you arrange yourself.** Put the rows in your order, hide the ones you never open, and add one for a mood. Every profile gets its own.
 - **Moods**, for when "I don't know, something cozy" is the whole plan. Or type your own: "90s heist, no horror".
 - **Your phone as the TV's remote.** Pick 4K, 1080p or 720p, fix the subtitles from the couch, and move the film from phone to TV and back without losing your place. *(Android phone)*
@@ -67,7 +68,9 @@ New things come to Android phones and tablets first.
 | Moods and watch parties | ✓ | ✓ | ✓ | ✓ |
 | Downloads | ✓ | | ✓ | ✓ |
 | Subtitles that sync themselves | ✓ | | | |
-| Sound from another copy | ✓ | | | |
+| Sound from another copy | ✓ | ✓ (beta) | | |
+| Subtitles from another copy | ✓ | | | |
+| Pictures while you drag the seek bar | ✓ | | | |
 | Casting | ✓ | | | |
 | Dressing up Lumi | ✓ | | | ✓ |
 

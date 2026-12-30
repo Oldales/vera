@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildStaticCatalogAssets, formatStaticNeighborRow, BROWSE_PRESET_MEDIAS, BROWSE_PRESET_SORTS, BROWSE_PRESET_PAGES, TV_NOISE_CSV } from "../static-assets.mjs";
+import { buildStaticCatalogAssets, formatStaticNeighborRow, loadAnimeStudios, loadFranchiseChecked, BROWSE_PRESET_MEDIAS, BROWSE_PRESET_SORTS, BROWSE_PRESET_PAGES, TV_NOISE_CSV } from "../static-assets.mjs";
 import { NEIGHBOR_SHARD_BITS, SHARD_BITS, shardOf, titlePk } from "../../catalog-shared/taxonomy.mjs";
 import { EMBED_DIMS, EMBED_MODEL, TEMPLATE_VERSION } from "../../catalog-shared/vector.mjs";
 import { createD1Mock } from "../../catalog-worker/d1-mock.mjs";
@@ -55,11 +55,11 @@ function seedFixtureDb(dbPath, r2Dir, semanticDir) {
       780, 700, 2, 300, 810, 64, 0, 0, 0,
       0, 0, 0, 0, 0, 13, 760, 5000, 740, 400, 0, 0, null, null,
       "[18]", "[]", "drama", "m3", "s3", builtAt],
-    // 4. Adult movie (must NEVER appear in static neighbors, franchises, browse, namesakes, or relations)
+    // 4. Adult anime movie (must NEVER appear in static neighbors, franchises, browse, namesakes, or relations)
     [titlePk("movie", 6666), "movie:6666", "movie", 6666, "tt6666000", "The Dark Knight", "Adult Film", 2010, 2010, "2010-01-01", "en", 90,
       "/ad.jpg", null, "Adult only.", "Released", "", 0,
       750, 500, 2, 600, 700, 64, 0, 0, 0,
-      0, 1, 0, 1, 0, 18, 700, 2500, 700, 200, 0, 0, null, "tmdb_col:263",
+      1, 1, 0, 1, 0, 18, 700, 2500, 700, 200, 0, 0, null, "tmdb_col:263",
       "[18]", "[]", "", "m4", "s4", builtAt],
     // 5. TV series with episodeCurve
     [titlePk("tv", 1399), "tv:1399", "tv", 1399, "tt0944947", "Game of Thrones", "Game of Thrones", 2011, 2010, "2011-04-17", "en", 57,
@@ -123,6 +123,15 @@ function seedFixtureDb(dbPath, r2Dir, semanticDir) {
   writeShard(join(r2Dir, "franchise-by-title"), "tt0468569", "tvdb:100", SHARD_BITS);
   writeShard(join(r2Dir, "franchise-by-title"), "tmdb_col:263", "tvdb:100", SHARD_BITS);
   writeShard(join(r2Dir, "franchise-by-title"), "tt8888888", "tvdb:missing", SHARD_BITS);
+
+  // Main studios: only the non-adult anime may end up with them.
+  writeFileSync(join(r2Dir, "anime-studios.json"), JSON.stringify({
+    "movie:155": ["Not An Anime Studio"],
+    "movie:6666": ["Adult Studio"],
+    "tv:31911": ["Bones"],
+  }));
+  // Titles the full build settled: the adult one stays unmarked even when listed; movie:155 is left out (unresolved).
+  writeFileSync(join(r2Dir, "franchise-checked.json"), JSON.stringify(["movie:6666", "tv:1399", "tv:31911"]));
 
   return { db, builtAt };
 }
@@ -216,10 +225,12 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
       assert.equal(staticMeta.semanticGeneration, semGen);
 
       // 2. Title parity (catalogId, imdbId, TV with episodes=1, and adult title direct lookup)
-      for (const [id, eps] of [["movie:155", false], ["tt0468569", false], ["tv:1399", true], ["tt6666000", false]]) {
+      for (const [id, eps] of [["movie:155", false], ["tt0468569", false], ["tv:1399", true], ["tt6666000", false], ["tv:31911", false], ["tt1355642", false]]) {
         const w = (await handleTitle(env, id, new URLSearchParams(eps ? { episodes: "1" } : {}))).body.title;
         const sh = JSON.parse(readFileSync(join(outDir, "s", "v1", "t", `${shardOf(id, NEIGHBOR_SHARD_BITS)}.json`), "utf8"));
-        const st = { ...sh[id] };
+        const { mainStudios, franchiseChecked, ...st } = sh[id]; // static only: the Worker doesn't send them
+        assert.equal(franchiseChecked, st.catalogId === "tv:31911" ? true : undefined, `franchiseChecked of ${id} (non-adult anime only)`);
+        assert.deepEqual(mainStudios, st.catalogId === "tv:31911" ? ["Bones"] : undefined, `mainStudios of ${id}`);
         if (eps && st.media === "tv") {
           const epKey = st.catalogId || st.id;
           const epSh = JSON.parse(readFileSync(join(outDir, "s", "v1", "ep", `${shardOf(epKey, SHARD_BITS)}.json`), "utf8"));
@@ -311,6 +322,9 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
     const dbOnlyOut = join(dir, "db-only-out");
     const dbOnly = buildStaticCatalogAssets({ dbPath, outDir: dbOnlyOut, nowMs: builtAt });
     assert.equal(dbOnly.groups.t.shards, 4096);
+    const dbOnlyAnime = JSON.parse(readFileSync(join(dbOnlyOut, "s", "v1", "t", `${shardOf("tv:31911", NEIGHBOR_SHARD_BITS)}.json`), "utf8"))["tv:31911"];
+    assert.equal("mainStudios" in dbOnlyAnime, false);
+    assert.equal("franchiseChecked" in dbOnlyAnime, false, "no franchise-checked.json: nothing claims it was checked");
     assert.equal(dbOnly.groups.ep.shards, 0);
     assert.equal(dbOnly.groups.nb.shards, 0);
     assert.equal(dbOnly.groups.fr.shards, 0);
@@ -321,5 +335,39 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
     );
   } finally {
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* transient Windows Defender scan lock on 11k test files */ }
+  }
+});
+
+test("loadFranchiseChecked: none without the file, and a broken one stops the build", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vera-checked-test-"));
+  try {
+    assert.equal(loadFranchiseChecked("").size, 0);
+    assert.equal(loadFranchiseChecked(dir).size, 0, "an R2 directory from an older build");
+    const file = join(dir, "franchise-checked.json");
+    writeFileSync(file, JSON.stringify(["tv:1", "movie:2"]));
+    assert.deepEqual([...loadFranchiseChecked(dir)], ["tv:1", "movie:2"]);
+    for (const broken of ["", "[\"tv:1\"", "{}", "null", "[1]"]) {
+      writeFileSync(file, broken);
+      assert.throws(() => loadFranchiseChecked(dir), undefined, broken);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("loadAnimeStudios: none without the file, cleaned names, six at most", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vera-studios-test-"));
+  try {
+    assert.equal(loadAnimeStudios("").size, 0);
+    assert.equal(loadAnimeStudios(dir).size, 0, "an R2 directory from an older build");
+    writeFileSync(join(dir, "anime-studios.json"), JSON.stringify({
+      "tv:1": [" Bones ", "", null, 7, "MAPPA"],
+      "tv:2": ["", null],
+      "tv:3": "Bones",
+      "tv:4": ["a", "b", "c", "d", "e", "f", "g"],
+    }));
+    assert.deepEqual([...loadAnimeStudios(dir)], [["tv:1", ["Bones", "MAPPA"]], ["tv:4", ["a", "b", "c", "d", "e", "f"]]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

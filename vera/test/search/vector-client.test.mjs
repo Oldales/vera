@@ -523,16 +523,112 @@ test("REV 181: AI reranking toggle disables reranking cleanly and same-creator T
   assert.equal(fyOff, true);
   assert.equal(calls, 3, "no OpenRouter calls when veraAiRerank is false");
 
-  // 4. VeraMoreAnswer.kt routes mobile veraMore through JS for AI reranking, and uses a bounded single
-  //    ready-engine attempt for veraVectorMoreLike when AI is off so a cold/stuck engine never stalls.
+  // 4. VeraMoreAnswer.kt routes mobile/iOS veraMore through JS only when AI rerank is active;
+  //    otherwise it runs natively (VeraMoreLikeEngine) and fetches one bounded viewer overlay
+  //    (phone.veraMoreOverlay) for dismissed titles, taste ordering, and watched marks.
   const stremioKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Stremio.kt");
   assert.ok(stremioKt.includes("= moreAnswer.more(viewerId, type, id)"));
   const moreKt = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/net/VeraMoreAnswer.kt");
   assert.ok(moreKt.includes("if (s.veraOpenRouterKey.isNotEmpty() && s.veraAiRerank) {"));
-  assert.ok(moreKt.includes("if (s.veraVectorMoreLike && pageReady() && s.tmdbKey.trim().isNotEmpty()) {"));
-  assert.ok(moreKt.includes('withTimeoutOrNull(6_500) { page(who, "phone.veraMore", arrayOf(type, id)) }'));
+  assert.ok(moreKt.includes('page(who, "phone.veraMore", arrayOf(type, id))'));
+  assert.ok(moreKt.includes('page(who, "phone.veraMoreOverlay", arrayOf(type, itemsJson))'));
+  assert.ok(!moreKt.includes('withTimeoutOrNull(6_500) { page(who, "phone.veraMore"'));
   assert.match(plugin, /veraAiRerank: true/);
   assert.match(plugin, /key: "veraAiRerank"/);
+});
+
+test("veraSearchLibrary.moreOverlay returns dismissed IDs, taste/language order, watched marks, and respects Kids", async () => {
+  const { veraSearchLibrary } = await import("../../search/library.js");
+  const prevViewers = globalThis.viewers;
+  const prevRestrict = globalThis.restrict;
+  const prevSignals = globalThis.veraSignals;
+  const prevRecs = globalThis.veraRecs;
+  const prevTaste = globalThis.veraTaste;
+  const prevForYou = globalThis.forYou;
+  try {
+    let curViewer = { id: "v-alice", stremioId: "p-alice", kids: false };
+    let curKidsAge = 0;
+    let loadingLib = false;
+    globalThis.viewers = { current: () => curViewer };
+    globalThis.restrict = { kidsAge: () => curKidsAge };
+    globalThis.forYou = { history: () => [] };
+    globalThis.veraSignals = {
+      activeDismissedIds: (vid) => (vid === "v-alice" ? new Set(["tt0000002"]) : new Set()),
+    };
+    globalThis.veraRecs = {
+      tasteSnapshot: () => ({
+        clusters: [{ id: "anime", weight: 1 }],
+        multiLangs: [{ lang: "ja", share: 0.8 }],
+      }),
+    };
+    globalThis.veraTaste = {
+      tasteMultiInterestFit: (tuple) => ({ score: tuple[9] === "ja" ? 0.9 : 0.1 }),
+    };
+
+    const host = {
+      viewerStillActive: () => () => true,
+      libraryState: () => (loadingLib ? "theirs" : "mine"),
+      libraryProfile: () => null,
+      libraryOnItsWay: () => loadingLib,
+      librarySync: () => false,
+      libraryFlags: async () => new Map([
+        ["tt0000001", { watched: true, removed: false, temp: false }],
+        ["tt0000003", { watched: false, removed: false, temp: false }],
+      ]),
+    };
+
+    const items = [
+      { id: "tt0000001", name: "English Drama", year: "2020", s: 0.95, g: [18], l: "en", v: 7.5, n: 500, p: 20 },
+      { id: "tt0000002", name: "Dismissed Show", year: "2021", s: 0.92, g: [16], l: "ja", v: 8.0, n: 800, p: 30 },
+      { id: "tt0000003", name: "Japanese Anime", year: "2024", s: 0.88, g: [16], l: "ja", v: 8.6, n: 2000, p: 90 },
+    ];
+
+    const res = await veraSearchLibrary.moreOverlay.call(host, "series", items);
+    assert.equal(res.viewer, "v-alice");
+    assert.deepEqual(res.dismissed, ["tt0000002"]);
+    assert.deepEqual(res.order, ["tt0000003", "tt0000001"], "ja anime outranks higher-base en title via taste+language boost, excluding dismissed");
+    assert.equal(res.marks.tt0000001.watched, true);
+    assert.equal(res.marks.tt0000003.watched, false);
+    assert.equal(res.marksLoading, undefined);
+
+    // Library loading signals marksLoading: true while still returning dismissed + taste order
+    loadingLib = true;
+    const loadingRes = await veraSearchLibrary.moreOverlay.call(host, "series", items);
+    assert.equal(loadingRes.marksLoading, true);
+    assert.deepEqual(loadingRes.dismissed, ["tt0000002"]);
+    assert.deepEqual(loadingRes.order, ["tt0000003", "tt0000001"]);
+
+    // Kids viewer skips dismissed & taste ordering
+    loadingLib = false;
+    curViewer = { id: "v-kid", stremioId: null, kids: true };
+    curKidsAge = 7;
+    const kidRes = await veraSearchLibrary.moreOverlay.call(host, "series", items);
+    assert.equal(kidRes.viewer, "v-kid");
+    assert.deepEqual(kidRes.dismissed, []);
+    assert.equal(kidRes.order, undefined);
+
+    // Failures must never erase remembered dismissals or drop taste order / dismissals when marks fail
+    curViewer = { id: "v-alice", stremioId: "p-alice", kids: false };
+    curKidsAge = 0;
+    globalThis.veraSignals = { activeDismissedIds: () => { throw new Error("history boom"); } };
+    const sigFailRes = await veraSearchLibrary.moreOverlay.call(host, "series", items);
+    assert.equal(sigFailRes.dismissed, undefined, "signals error must omit dismissed instead of sending []");
+    assert.ok(Array.isArray(sigFailRes.order) && sigFailRes.order.length === 3);
+
+    globalThis.veraSignals = { activeDismissedIds: () => new Set(["tt0000002"]) };
+    const failingMarksHost = { ...host, libraryFlags: async () => { throw new Error("marks boom"); } };
+    const marksFailRes = await veraSearchLibrary.moreOverlay.call(failingMarksHost, "series", items);
+    assert.deepEqual(marksFailRes.dismissed, ["tt0000002"], "marks failure must not drop dismissed");
+    assert.deepEqual(marksFailRes.order, ["tt0000003", "tt0000001"], "marks failure must not drop taste order");
+    assert.equal(marksFailRes.marksLoading, true, "marks failure signals marksLoading so native keeps last watched marks");
+  } finally {
+    if (prevViewers === undefined) delete globalThis.viewers; else globalThis.viewers = prevViewers;
+    if (prevRestrict === undefined) delete globalThis.restrict; else globalThis.restrict = prevRestrict;
+    if (prevSignals === undefined) delete globalThis.veraSignals; else globalThis.veraSignals = prevSignals;
+    if (prevRecs === undefined) delete globalThis.veraRecs; else globalThis.veraRecs = prevRecs;
+    if (prevTaste === undefined) delete globalThis.veraTaste; else globalThis.veraTaste = prevTaste;
+    if (prevForYou === undefined) delete globalThis.forYou; else globalThis.forYou = prevForYou;
+  }
 });
 
 test("REV 183: fetchForYouVectors sends catalog IDs, honors quiet cooldowns, and Tower D stays off for kids", async () => {

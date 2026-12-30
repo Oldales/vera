@@ -193,7 +193,9 @@ class SubtitleSync(
         }
         if (new || pick) says = SyncSays.LISTENING
         quiet = if (hears) 0 else if (exo.isPlaying) quiet + 1 else quiet
-        val others = host.subtitleFiles().filter { it.id != file.id && it.url != file.url && sameTongue(it.lang, file.lang) }.distinctBy { it.url }
+        val others = host.subtitleFiles().filter {
+            it.id != file.id && it.url != file.url && !it.url.startsWith(BorrowSubtitleRules.SCHEME) && sameTongue(it.lang, file.lang)
+        }.distinctBy { it.url }
         val at = exo.currentPosition / 1000.0
         val turn = turn
         val began = began
@@ -401,13 +403,19 @@ class SubtitleSync(
             decoder?.release()
             decoder = null
             decodes = null
+        } catch (e: OutOfMemoryError) { // (the film comes first: not again for this one)
+            broken = BROKEN
+            Log.w(TAG, "no memory to read the sound")
+            decoder?.release()
+            decoder = null
+            decodes = null
         }
     }
 
     private companion object {
         const val TAG = "VeraSync"
         /** What the player puts before a file's id, once it has it next to the video */
-        val PLACE = Regex("^\\d+:(?=(stream|addon):)")
+        val PLACE = Regex("^\\d+:(?=(stream|addon|copy):)")
         fun fileId(trackId: String) = trackId.replace(PLACE, "")
         /** Media3 puts this before the ids of a video's own tracks when it has subtitle files next to it */
         const val OWN = "0:"

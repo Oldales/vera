@@ -124,6 +124,7 @@ class VeraNet private constructor(
                 catalog = catalog,
                 moreDeadlineMs = moreDeadlineMs,
                 clock = clock,
+                diskCache = diskCache,
             )
             val about = VeraAboutClient(
                 settings = settings,

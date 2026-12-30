@@ -110,6 +110,12 @@ android {
         compose = true
     }
 
+    // Vera's own step of the FFmpeg sound decoder (src/main/cpp). ndk-build comes with the NDK, so nothing else has to be installed.
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        ndkBuild { path = file("src/main/cpp/Android.mk") }
+    }
+
     splits {
         abi {
             isEnable = true

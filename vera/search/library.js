@@ -31,6 +31,84 @@ export const veraSearchLibrary = {
     return { marks };
   },
 
+  /**
+   * Single-call per-viewer personalization overlay for native More Like This (`VeraMoreAnswer.kt`):
+   * returns watched marks, active dismissed IDs, and taste/language ID order (matching `vera/reco/more-like.js`)
+   * without running More Like This inside the hidden WebView.
+   */
+  async moreOverlay(type, items) {
+    const active = this.viewerStillActive();
+    const curV = typeof viewers !== "undefined" && viewers && typeof viewers.current === "function" ? viewers.current() : null;
+    const viewer = curV && curV.id ? curV.id : null;
+    const kidsAge = typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" ? Number(restrict.kidsAge()) || 0 : 0;
+    const isKids = !!(curV && curV.kids) || kidsAge > 0;
+    const list = Array.isArray(items) ? items.filter((x) => x && typeof x.id === "string" && x.id) : [];
+    const ids = list.map((x) => x.id);
+
+    let dismissed = null;
+    if (isKids) {
+      dismissed = [];
+    } else if (curV && typeof veraSignals !== "undefined" && veraSignals && typeof veraSignals.activeDismissedIds === "function") {
+      try {
+        const set = veraSignals.activeDismissedIds(
+          curV.id,
+          curV.stremioId || null,
+          () => (typeof forYou !== "undefined" && forYou && typeof forYou.history === "function" ? forYou.history() : []),
+        );
+        dismissed = set && set.size ? [...set] : [];
+      } catch (_) { dismissed = null; }
+    } else {
+      dismissed = [];
+    }
+
+    let order = null;
+    const dismissedSet = dismissed && dismissed.length ? new Set(dismissed) : null;
+    const visible = dismissedSet ? list.filter((x) => !dismissedSet.has(x.id)) : list;
+    if (curV && !isKids && visible.length > 1
+      && typeof veraRecs !== "undefined" && veraRecs && typeof veraRecs.tasteSnapshot === "function"
+      && typeof veraTaste !== "undefined" && veraTaste && typeof veraTaste.tasteMultiInterestFit === "function") {
+      let taste = null;
+      try { taste = veraRecs.tasteSnapshot(); } catch (_) { taste = null; }
+      const clusters = taste && Array.isArray(taste.clusters) ? taste.clusters : [];
+      const multiLangs = taste && Array.isArray(taste.multiLangs) ? taste.multiLangs : [];
+      const langMap = new Map(multiLangs.map((x) => [x.lang, x.share]));
+      if (clusters.length || langMap.size) {
+        order = visible.map((x, idx) => {
+          let mult = 1;
+          const hasMeta = Array.isArray(x.g) || typeof x.l === "string";
+          if (hasMeta) {
+            const g = Array.isArray(x.g) ? x.g : [];
+            const l = typeof x.l === "string" ? x.l : "";
+            const v = Number(x.v) || 0;
+            const n = Number(x.n) || 0;
+            const p = Number(x.p) || 0;
+            if (clusters.length) {
+              const tuple = [0, x.name || "", "", g, x.year ? `${x.year}-01-01` : "", 0, v, n, p, l];
+              const mf = veraTaste.tasteMultiInterestFit(tuple, { clusters, type });
+              mult *= 0.88 + Math.min(0.28, mf.score * 0.55);
+            }
+            if (l && langMap.has(l)) mult *= 1 + Math.min(0.12, langMap.get(l) * 0.25);
+          }
+          const base = Number.isFinite(Number(x.s)) ? Number(x.s) : (visible.length - idx);
+          return { id: x.id, s: base * mult, idx };
+        }).sort((a, b) => b.s - a.s || a.idx - b.idx).map((e) => e.id);
+      }
+    }
+
+    const marksRes = ids.length
+      ? await veraSearchLibrary.marks.call(this, ids).catch(() => ({ marks: {}, loading: true }))
+      : { marks: {} };
+    if (!active()) return null;
+    const out = {
+      viewer,
+      marks: marksRes && marksRes.marks ? marksRes.marks : {},
+    };
+    if (dismissed !== null) out.dismissed = dismissed;
+    if (marksRes && marksRes.loading) out.marksLoading = true;
+    if (order) out.order = order;
+    return out;
+  },
+
   _libWords(s) {
     const str = String(s || "");
     if (!str) return [];

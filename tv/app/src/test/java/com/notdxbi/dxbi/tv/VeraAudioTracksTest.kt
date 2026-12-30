@@ -153,6 +153,29 @@ class VeraAudioTracksTest {
         assertEquals("buffered position clamps to active audio frontier", 8 * S, period.bufferedPositionUs)
     }
 
+    /** What the check of a borrowed sound takes (BorrowSyncCheck.kt): nothing that plays or is kept may change by it */
+    @Test
+    fun `a window is only given when all of it is there, and looking changes nothing`() {
+        val audio = VeraAudioTracks(inactiveMost = 1024).apply {
+            has("2", enAudioFormat)
+            has("3", jpAudioFormat)
+            for (t in 5..9) {
+                add("2", t * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(9))
+                add("3", t * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(3))
+            }
+        }
+        fun times(first: String?, from: Long, to: Long, plays: (Format) -> Boolean = { true }) =
+            audio.window(first, from, to, plays)?.let { (f, all) -> f.id to all.map { it.timeUs } }
+        assertEquals("2" to listOf(6 * S, 7 * S, 8 * S), times("2", 6 * S + 1, 8 * S))
+        assertEquals("the smallest, when the first isn't known", "3" to listOf(5 * S, 6 * S), times(null, 5 * S, 6 * S))
+        assertEquals("one that can be read", "3" to listOf(5 * S), times("2", 5 * S, 5 * S) { it.id == "3" })
+        assertNull("before what's loaded", times("2", 4 * S, 6 * S))
+        assertNull("after it", times("2", 8 * S, 9 * S + 1))
+        assertEquals(true, audio.open("2", 5 * S))
+        times("2", 5 * S, 9 * S)
+        assertEquals("the player still gets all of it", 5 * S, audio.next("2")!!.timeUs)
+    }
+
     @Test
     fun `TrueHD open backs up to latest major sync keyframe and Opus backs up 80 ms`() {
         val audio = VeraAudioTracks(inactiveMost = 4096).apply {
@@ -176,6 +199,37 @@ class VeraAudioTracksTest {
         // Opus preroll is 80 ms: opening at 10.100 s starts at <= 10.020 s
         assertEquals(true, audio.open("4", 10_100_000L))
         assertEquals(10_020_000L, audio.next("4")!!.timeUs)
+    }
+
+    @Test
+    fun `the track left last goes after the others, unless it is too large by itself`() {
+        fun leaves(english: Int): VeraAudioTracks = VeraAudioTracks(inactiveMost = 100, activeMost = 1000).apply {
+            has("2", enAudioFormat); has("3", jpAudioFormat); has("5", trueHdFormat)
+            begin(0)
+            open("2", 0, expectSeek = false)
+            add("2", 0, C.BUFFER_FLAG_KEY_FRAME, ByteArray(english)); add("3", 0, C.BUFFER_FLAG_KEY_FRAME, ByteArray(10)); add("5", 0, C.BUFFER_FLAG_KEY_FRAME, ByteArray(50))
+            // (from English to the video's own Japanese: together with "5" that's over the budget)
+            open("3", 0); close("2")
+        }
+        leaves(80).run {
+            assertEquals("the smaller one went", false, open("5", 0))
+            close("5")
+            assertEquals(true, open("2", 0))
+        }
+        leaves(120).run {
+            assertEquals("nothing would save it", false, open("2", 0))
+            assertEquals(true, open("5", 0))
+        }
+    }
+
+    @Test
+    fun `a phone with much memory keeps more sound`() {
+        val mib = 1L shl 20
+        assertEquals((64 * mib).toInt(), VeraOwnText.defaultAudioBudget(maxHeapBytes = 512 * mib))
+        assertEquals((32 * mib).toInt(), VeraOwnText.defaultAudioBudget(maxHeapBytes = 384 * mib))
+        assertEquals((256 * mib / 12).toInt(), VeraOwnText.defaultAudioBudget(maxHeapBytes = 256 * mib))
+        assertEquals((12 * mib).toInt(), VeraOwnText.defaultAudioBudget(lowRam = true, maxHeapBytes = 512 * mib))
+        assertEquals((12 * mib).toInt(), VeraOwnText.defaultAudioBudget(tv = true, maxHeapBytes = 512 * mib))
     }
 
     @Test
@@ -213,6 +267,70 @@ class VeraAudioTracksTest {
         val r2 = BooleanArray(3)
         period.selectTracks(arrayOf(video, jp, null), booleanArrayOf(true, false, false), streams, r2, 6 * S)
         assertEquals(listOf("select 1--", "reload", "clear", "seek ${6 * S}"), calls)
+    }
+
+    /** English is large and plays; the other two are small. 10 s of each, one sample a second. */
+    private fun largeEnglish(activeMost: Int = 4096) = VeraAudioTracks(inactiveMost = 200, activeMost = activeMost).apply {
+        has("2", enAudioFormat)
+        has("3", jpAudioFormat)
+        has("4", opusFormat)
+        open("2", 0L, expectSeek = false)
+        for (sec in 0..9) load(sec)
+    }
+
+    private fun VeraAudioTracks.load(sec: Int) {
+        add("2", sec * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(50))
+        add("3", sec * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(5))
+        add("4", sec * S, C.BUFFER_FLAG_KEY_FRAME, ByteArray(5))
+    }
+
+    @Test
+    fun `the video's own sound left for another copy's is there to go back to, however large it is`() {
+        val audio = largeEnglish()
+        audio.close("2") // (another copy's plays)
+        for (sec in 10..30) { audio.passed((sec - 9) * S); audio.load(sec) }
+        assertEquals(true, audio.open("2", 21 * S))
+        assertEquals(21 * S, audio.next("2")!!.timeUs)
+        // and the small ones weren't dropped for it
+        audio.close("2")
+        assertEquals(true, audio.open("3", 21 * S))
+    }
+
+    @Test
+    fun `it's still there after a jump and after its file was loaded again`() {
+        val audio = largeEnglish()
+        audio.close("2")
+        audio.begin(100 * S)
+        for (sec in 100..112) audio.load(sec)
+        audio.passed(103 * S)
+        assertEquals(true, audio.open("2", 103 * S))
+        assertEquals(103 * S, audio.next("2")!!.timeUs)
+    }
+
+    @Test
+    fun `its memory has the limit of the one that plays`() {
+        val audio = largeEnglish(activeMost = 800)
+        assertFalse(audio.activeFull("2", 0L))
+        audio.close("2")
+        assertFalse("500 bytes", audio.activeFull(null, 0L))
+        for (sec in 10..16) audio.load(sec)
+        assertTrue("850 bytes, 16 s ahead", audio.activeFull(null, 0L))
+        audio.passed(8 * S)
+        assertFalse("less than 10 s ahead goes on loading", audio.activeFull(null, 8 * S))
+    }
+
+    @Test
+    fun `from one of the video's own to another the first counts as any other again`() {
+        for (closeFirst in listOf(true, false)) {
+            val audio = largeEnglish()
+            if (closeFirst) { audio.close("2"); audio.open("3", 5 * S) } else { audio.open("3", 5 * S); audio.close("2") }
+            assertFalse(audio.activeFull(null, 5 * S))
+            audio.load(10)
+            assertEquals("over the 200 bytes, so dropped", false, audio.open("2", 5 * S))
+            audio.close("2")
+            audio.close("3")
+            assertEquals("and the one that played wasn't", true, audio.open("3", 5 * S))
+        }
     }
 
     @Test
@@ -553,6 +671,70 @@ class VeraAudioTracksTest {
         assertEquals(1791 * S, audio.next("2")!!.timeUs)
         assertEquals(1792 * S, audio.next("2")!!.timeUs)
         assertNull(audio.next("2"))
+    }
+
+    @Test
+    fun `whole track empty after seek or silent over 1s near playhead never reloads on open`() {
+        val audio = VeraAudioTracks(inactiveMost = 4096).apply {
+            has("2", enAudioFormat)
+            has("3", jpAudioFormat)
+            begin(10 * S)
+        }
+        // Track "3" is whole and empty right after seek (floorUs = 10s): open() waits without reloading.
+        assertEquals(true, audio.open("3", 10 * S))
+        assertFalse("out-of-buffer jump still requires coverage", audio.jump(10 * S))
+
+        // Track "3" has samples at 5s and 20s (15s silent gap around 12s): open() must NOT reload!
+        audio.begin(5 * S)
+        audio.add("3", 5 * S, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(1))
+        audio.add("3", 20 * S, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(2))
+        assertEquals(true, audio.open("3", 12 * S))
+        assertEquals(20 * S, audio.next("3")!!.timeUs)
+
+        // Target below floorUs STILL requires a reload.
+        assertEquals(false, audio.open("3", 2 * S))
+    }
+
+    @Test
+    fun `Opus 80 ms preroll near seek lowers floorUs in add and avoids false reload`() {
+        val audio = VeraAudioTracks(inactiveMost = 4096).apply {
+            has("4", opusFormat)
+            begin(10_000_000L)
+        }
+        // Extractor emits keyframe/preroll samples slightly before the seek target (9.900s < 10.000s).
+        audio.add("4", 9_900_000L, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(1))
+        audio.add("4", 9_940_000L, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(2))
+        audio.add("4", 10_000_000L, C.BUFFER_FLAG_KEY_FRAME, byteArrayOf(3))
+
+        // Opening Opus at 10.000s backs up 80 ms to 9.920s, which is >= lowered floorUs (9.900s) -> NO reload!
+        assertEquals(true, audio.open("4", 10_000_000L))
+        assertEquals(9_900_000L, audio.next("4")!!.timeUs)
+    }
+
+    @Test
+    fun `TV with borrowPossible keeps single own audio track instead of disabling VeraAudioTracks`() {
+        assertFalse(com.notdxbi.dxbi.tv.playback.BorrowRules.tvRequireMultipleAudio(isTv = true, borrowPossible = true))
+        assertTrue(com.notdxbi.dxbi.tv.playback.BorrowRules.tvRequireMultipleAudio(isTv = true, borrowPossible = false))
+        assertFalse(com.notdxbi.dxbi.tv.playback.BorrowRules.tvRequireMultipleAudio(isTv = false, borrowPossible = false))
+
+        val audio = VeraAudioTracks(inactiveMost = 4096, activeMost = 4096).apply {
+            has("2", enAudioFormat)
+            add("2", 0L, C.BUFFER_FLAG_KEY_FRAME, ByteArray(64))
+        }
+        val period = VeraOwnText.Period(
+            inner = inner,
+            tracks = VeraTextTracks(most = 1024),
+            files = false,
+            onReload = { calls += "reload" },
+            audio = audio,
+            requireMultipleAudio = com.notdxbi.dxbi.tv.playback.BorrowRules.tvRequireMultipleAudio(isTv = true, borrowPossible = true),
+            isText = { false },
+            isAudio = { MimeTypes.isAudio(it.selectedFormat.sampleMimeType) },
+        )
+        val streams = arrayOfNulls<SampleStream>(2)
+        period.selectTracks(arrayOf(selection(videoFormat), selection(enAudioFormat)), booleanArrayOf(false, false), streams, BooleanArray(2), 0L)
+        assertEquals(listOf("select 1-"), calls)
+        assertTrue("single-audio TV with borrow possible keeps VeraAudioTracks", streams[1] != null && streams[1] !== theirs)
     }
 
     private companion object {

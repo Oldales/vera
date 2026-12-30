@@ -12,7 +12,9 @@ import java.util.TreeMap
  *
  * Memory is strictly bounded for **both** active and inactive tracks:
  *  - Inactive tracks are trimmed to [INACTIVE_BEHIND] (2 s) behind playback and capped collectively at [inactiveMost]
- *    (evicting the largest inactive track when exceeded).
+ *    (evicting the largest inactive track when exceeded, the one left last after all others: `mayGoNow` in the proof).
+ *  - The one the viewer left for sound from another copy ([home]) is the one they go back to, and often the largest: it's
+ *    never evicted. It is trimmed like an inactive track, and [activeMost] holds for it as if it still played.
  *  - The active track is trimmed to [BEHIND] (12 s) behind playback and throttles `continueLoading` once its **ahead**
  *    (unread) bytes reach [activeMost] with at least [MIN_ACTIVE_AHEAD_US] buffered ahead (`activeFull()`).
  */
@@ -60,6 +62,11 @@ internal class VeraAudioTracks(
     }
 
     private val tracks = HashMap<String, Track>()
+    /** Closed last, while none of them plays */
+    private var home: Track? = null
+    /** Closed last, also with another one on */
+    private var left: Track? = null
+    /** Of those that neither play nor are [home] */
     private var inactiveBytes = 0
     private var lastPassedUs: Long = C.TIME_UNSET
     private var load = 0
@@ -69,8 +76,10 @@ internal class VeraAudioTracks(
     @Synchronized
     fun disable() {
         disabled = true
+        home = null
+        left = null
         for (track in tracks.values) {
-            track.remove(track.samples, inactive = track.unread == null) { true }
+            track.remove(track.samples) { true }
             track.clearUnread(keepActive = false)
             track.resetDelivered()
             track.whole = false
@@ -90,6 +99,21 @@ internal class VeraAudioTracks(
     /** Number of progressive audio tracks seen in this file. */
     @Synchronized
     fun trackCount(): Int = tracks.size
+
+    @Synchronized
+    fun formats(): List<Format> = tracks.values.map { it.format }
+
+    /**
+     * The sound from [fromUs] to [toUs] of a track that has all of it now, [first] before others, then the smallest. It only
+     * looks: what plays and what's kept stays as it is.
+     */
+    @Synchronized
+    fun window(first: String?, fromUs: Long, toUs: Long, plays: (Format) -> Boolean): Pair<Format, List<Sample>>? {
+        val track = tracks.entries.filter { (_, t) ->
+            t.whole && t.expectFromUs == null && t.samples.isNotEmpty() && t.samples.firstKey() <= fromUs && t.lastTimeUs >= toUs && plays(t.format)
+        }.minWithOrNull(compareBy({ it.key != first }, { it.value.bytes }))?.value ?: return null
+        return track.format to track.samples.subMap(track.samples.floorKey(fromUs)!!, true, toUs, true).values.flatten()
+    }
 
     @Synchronized
     fun formatOf(id: String): Format? = tracks[id]?.format
@@ -114,11 +138,11 @@ internal class VeraAudioTracks(
                 track.samples.firstKey() <= atUs &&
                 atUs <= track.lastTimeUs + MAX_GAP_US
             if (!contiguous) {
-                track.remove(track.samples, inactive) { true }
+                track.remove(track.samples) { true }
                 track.clearUnread(keepActive = !inactive)
             } else {
-                track.remove(track.samples.tailMap(atUs, false), inactive) { inactive || it.unread }
-                track.remove(track.samples.headMap(staleBefore, false), inactive) { true }
+                track.remove(track.samples.tailMap(atUs, false)) { inactive || it.unread }
+                track.remove(track.samples.headMap(staleBefore, false)) { true }
                 track.unread?.removeAll { !it.unread }
             }
             track.whole = true
@@ -148,8 +172,8 @@ internal class VeraAudioTracks(
         same.firstOrNull { it.load != load && it.data.contentEquals(data) }?.let { it.load = load; return }
         val sample = Sample(timeUs, flags, data).also { it.load = load }
         same += sample
+        if (track.floorUs != null && timeUs < track.floorUs!!) track.floorUs = timeUs
         if (track.lastTimeUs == C.TIME_UNSET || timeUs > track.lastTimeUs) track.lastTimeUs = timeUs
-        val active = track.unread != null
         val queue = track.unread
         if (queue != null) {
             // Never queue a sample older than what the audio renderer already received since the last
@@ -163,7 +187,7 @@ internal class VeraAudioTracks(
             }
         }
         track.bytes += data.size
-        if (!active) {
+        if (track.spare) {
             inactiveBytes += data.size
             evictInactiveIfNeeded()
         }
@@ -171,32 +195,35 @@ internal class VeraAudioTracks(
 
     /**
      * Turns [id] on at [nowUs]. Returns:
-     *  - `true` when the track is whole and actually brackets `nowUs - prerollUs` (or on initial startup at 0:00
-     *    with [expectSeek] = false, where delayed audio tracks >1 s must still play without hanging),
-     *  - `false` when samples are missing/out-of-range and a seek/reload is needed (clears `unread` and arms
-     *    `expectFromUs` when [expectSeek] is true so stale samples from another timestamp never play),
+     *  - `true` when the track is whole and `nowUs - prerollUs` has not fallen behind `floorUs`
+     *    (`AudioKeptSpec.lean`'s `switchNeedsReload`: a whole track that is momentarily empty right after a seek
+     *    or silent near the playhead already has all samples on the way and must not reload the video buffer),
+     *  - `false` when the track was evicted (`!whole`) or `target < floorUs` and a seek/reload is needed,
      *  - `null` when [id] is unknown here (falls through to Media3's own period).
      */
     @Synchronized
     fun open(id: String, nowUs: Long, expectSeek: Boolean = true): Boolean? {
         val track = tracks[id] ?: return null
-        if (track.unread == null) inactiveBytes = (inactiveBytes - track.bytes).coerceAtLeast(0)
+        if (track.spare) inactiveBytes = (inactiveBytes - track.bytes).coerceAtLeast(0)
+        // (one of the video's own plays again)
+        home?.let { was -> home = null; if (was !== track) inactiveBytes += was.bytes }
         track.resetDelivered()
         val target = nowUs - track.prerollUs
-        val covered = covers(track, target)
-        if (covered) {
+        val needsReload = switchNeedsReload(track, target)
+        if (!needsReload) {
             track.expectFromUs = null
-            track.hand(target)
+            if (track.samples.isNotEmpty()) track.hand(target)
+            else track.clearUnread(keepActive = true)
+            return true
         } else if (!expectSeek) {
             track.expectFromUs = null
-            if (track.whole && track.samples.isNotEmpty()) track.hand(target)
-            else track.clearUnread(keepActive = true)
+            track.clearUnread(keepActive = true)
             return true
         } else {
             track.clearUnread(keepActive = true)
             track.expectFromUs = target
+            return false
         }
-        return covered
     }
 
     @Synchronized
@@ -206,7 +233,10 @@ internal class VeraAudioTracks(
             track.clearUnread(keepActive = false)
             track.resetDelivered()
             track.expectFromUs = null
-            inactiveBytes += track.bytes
+            left = track
+            // (with another of the video's own on already, this one isn't what they go back to)
+            if (home == null && tracks.values.none { it.unread != null }) home = track
+            else inactiveBytes += track.bytes
             evictInactiveIfNeeded()
         }
     }
@@ -264,12 +294,14 @@ internal class VeraAudioTracks(
      * True when the active track's **ahead** (unread) bytes have reached [activeMost] AND it already holds at least
      * [MIN_ACTIVE_AHEAD_US] ahead of playback (`AudioKeptSpec.lean`'s `allowContinueLoading`).
      * Excludes the behind-playhead back-buffer so lossless audio does not prematurely cut the video buffer.
+     * [activeId] null: none of the video's own plays, and it goes by [home].
      */
     @Synchronized
     fun activeFull(activeId: String?, playbackPosUs: Long): Boolean {
-        if (activeMost <= 0 || activeId == null) return false
-        val track = tracks[activeId] ?: return false
-        if (track.unreadBytes < activeMost || track.lastTimeUs == C.TIME_UNSET) return false
+        if (activeMost <= 0) return false
+        val track = (if (activeId == null) home else tracks[activeId]) ?: return false
+        val ahead = if (track === home) track.bytes else track.unreadBytes
+        if (ahead < activeMost || track.lastTimeUs == C.TIME_UNSET) return false
         val refPos = if (playbackPosUs != C.TIME_UNSET) playbackPosUs else lastPassedUs
         if (refPos == C.TIME_UNSET) return false
         return track.lastTimeUs - refPos >= MIN_ACTIVE_AHEAD_US
@@ -283,7 +315,7 @@ internal class VeraAudioTracks(
         val activeBefore = nowUs - BEHIND
         for (track in tracks.values) {
             if (track.unread == null) continue
-            val dropped = track.remove(track.samples.headMap(activeBefore, false), inactive = false) { true }
+            val dropped = track.remove(track.samples.headMap(activeBefore, false)) { true }
             if (dropped) {
                 track.unread?.removeAll { !it.unread }
                 track.floorUs = maxOf(track.floorUs ?: Long.MIN_VALUE, activeBefore)
@@ -292,14 +324,16 @@ internal class VeraAudioTracks(
         }
     }
 
+    private val Track.spare: Boolean get() = unread == null && this !== home
+
     private fun evictInactiveIfNeeded() {
         if (inactiveBytes > inactiveMost && lastPassedUs != C.TIME_UNSET) {
             trimInactiveBehind(lastPassedUs)
         }
         while (inactiveBytes > inactiveMost) {
-            val biggest = tracks.values.filter { it.unread == null && it.bytes > 0 }.maxByOrNull { it.bytes } ?: break
+            val biggest = tracks.values.filter { it.spare && it.bytes > 0 && (it !== left || it.bytes > inactiveMost) }.maxByOrNull { it.bytes } ?: break
             biggest.whole = false
-            biggest.remove(biggest.samples, inactive = true) { true }
+            biggest.remove(biggest.samples) { true }
             biggest.lastTimeUs = C.TIME_UNSET
         }
     }
@@ -308,12 +342,18 @@ internal class VeraAudioTracks(
         val before = nowUs - INACTIVE_BEHIND
         for (track in tracks.values) {
             if (track.unread != null) continue
-            val dropped = track.remove(track.samples.headMap(before, false), inactive = true) { true }
+            val dropped = track.remove(track.samples.headMap(before, false)) { true }
             if (dropped) {
                 track.floorUs = maxOf(track.floorUs ?: Long.MIN_VALUE, before)
                 track.lastTimeUs = if (track.samples.isEmpty()) C.TIME_UNSET else track.samples.lastKey()
             }
         }
+    }
+
+    private fun switchNeedsReload(track: Track, target: Long): Boolean {
+        if (!track.whole) return true
+        val floor = track.floorUs
+        return floor != null && target < floor
     }
 
     private fun covers(track: Track, target: Long): Boolean {
@@ -353,8 +393,9 @@ internal class VeraAudioTracks(
         }
     }
 
-    private fun Track.remove(from: MutableMap<Long, ArrayList<Sample>>, inactive: Boolean, which: (Sample) -> Boolean): Boolean {
+    private fun Track.remove(from: MutableMap<Long, ArrayList<Sample>>, which: (Sample) -> Boolean): Boolean {
         var removedAny = false
+        val counted = spare
         val times = from.values.iterator()
         while (times.hasNext()) {
             val at = times.next()
@@ -367,7 +408,7 @@ internal class VeraAudioTracks(
                             sample.unread = false
                             unreadBytes = (unreadBytes - sample.data.size).coerceAtLeast(0)
                         }
-                        if (inactive) inactiveBytes = (inactiveBytes - sample.data.size).coerceAtLeast(0)
+                        if (counted) inactiveBytes = (inactiveBytes - sample.data.size).coerceAtLeast(0)
                     }
                 }
             }

@@ -34,6 +34,8 @@ data class VeraAbout(
     val posterText: Map<String, Boolean> = emptyMap(),
     /** The textless posters, best first ([heroPoster] is the first): the hero shows one that isn't the card's art */
     val heroPosters: List<VeraHeroCandidate> = emptyList(),
+    /** True on an early About snapshot while TVDB posters are still loading (only wide TMDB posters are present). */
+    val heroProvisional: Boolean = false,
     /** Structured movie release dates (theatrical + digital/physical/TV) from TMDB `release_dates` */
     val release: VeraTitleMetadata.ReleaseInfo? = null,
 ) {
@@ -152,6 +154,7 @@ data class VeraAbout(
                 anime = o.optBoolean("anime", false),
                 posterText = posterText,
                 heroPosters = heroPosters,
+                heroProvisional = o.optBoolean("heroProvisional", false),
                 release = VeraTitleMetadata.ReleaseInfo.fromJson(o.optJSONObject("release")),
             )
         }

@@ -101,35 +101,125 @@ It is off on a connection that counts its data, since the phone gets about as mu
 the file. It stops for the rest of the cast when the TV has to wait for the video twice while the phone reads it too. A phone with its screen off is
 kept awake for it while the video plays.
 
-## Audio From Another Copy (phone player)
+## Audio From Another Copy (phone player and native TV beta)
 
 The player's *Audio* menu also lists the languages the video doesn't have and other streams of the same title say they do. The picture
 stays and only the sound comes from the other file when the two fit; otherwise the player switches files.
 
 1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
    already found and may play: the 18+ check, Wrong video, hidden streams and "not cached" all hold here too.
-2. `BorrowLink` opens a copy and `BorrowFile` reads its tracks and index (`BorrowMkv`, `BorrowMp4`). It fits when it has the
-   language, is as long as the video within 500 ms, and its host sends several pieces of a file in one answer. A copy that turns
-   out not to have the language, whatever its name says, isn't switched to either.
-3. `BorrowTrack` loads the sound ahead of the picture on its own thread. MP4 says where every piece of sound is. In MKV only
-   each cluster's place is known, so it reads the heads of the blocks, up to 100 places in one request. With less than 15
-   seconds ahead it reads the file whole until there's enough.
+2. `BorrowPool` opens them side by side, only as far as their tracks and index (`BorrowLink`, `BorrowFile`, `BorrowMkv`,
+   `BorrowMp4`, combining the trailing index fetch with the multipart probe to save a round trip), with at most 14 requests each, and waits 0.8 s after the first that fits while speculatively priming that first fitting copy (`onFirstFitting`). One fits when it has the language, is as
+   long as the video within 500 ms, and its host sends several pieces of a file in one answer. A copy that turns out not to have
+   the language, whatever its name says, isn't switched to either. Of those that fit, one that says it's another region's kind of the
+   language comes last. Then the cheapest for its host plays: at most a request a second, MP4 before MKV, fewer requests, another
+   service than the video's, more channels. The expected requests are an estimate from the file's header, set by what the reader
+   really needed for test files. The others are closed. Of the second best the index is kept: when the sound is lost, that copy
+   takes over, once, after a fresh 18+ and viewer check, while what was loaded plays on. Lost is
+   also a host that hasn't answered for 6 s with less than 20 s of sound left, or, without a spare, 10 s of silence. All names of one service share one
+   allowance (`BorrowPace`). Times and numbers go to logcat as `VeraBorrow`, on the device only.
+3. `BorrowTrack` measures what's loaded from the current picture and tracks how much video is buffered, even before the
+   player starts using the new sound. MP4 indexes each sound sample, starting with an 8-second initial lot and returning audio
+   before fetching its matching subtitle track. For MKV, when the film has at least 12.5 seconds buffered and half the measured line
+   exceeds 1.5× the donor's bitrate, the reader starts with one bounded first-stretch range request (capped by the cue span, 2.5 s
+   at half the line, and 32 MiB on Wi-Fi / 8 MiB on mobile data, stopping early at 5.5 s ahead or 2.5 s elapsed) to avoid per-block
+   round trips inside large clusters; otherwise (and for steady-state reading) it starts at a cue and uses cluster lengths to read
+   block headers (8 KiB look until ready, then 48 bytes or average frame size + 48) at up to 100 places in one request (hopping), releasing samples in file order
+   after checking each boundary. While the host has request allowance (`BorrowPace.RESERVE`), steady-state reading hops so the
+   borrowed file does not take half the line from the video. A round looks 8 seconds past the last sound at first and further as more is there. When
+   the video has less than 10 seconds buffered, reading pauses with 15 seconds of sound there, or 5.5 when the video is about to stop. Unknown cluster lengths are walked in order and an MKV without usable cues is refused.
+   Only when request allowance is low does one HTTP response stream the file whole: until 20 seconds ahead when the video has
+   at least 10 seconds buffered, or until 5.5 seconds ahead / 8 seconds elapsed when the video has less. A seek, track change,
+   or 40 requests left again cancels that response, and a short response can resume from the last byte received.
+   As a last resort, a small MKV (at most 5 Mb/s) on a server that sends one piece at a time is read whole, picture included, in one
+   answer that stays open (`BorrowSeqReader`). It's only taken when no copy that sends pieces opens, never for an MP4 or a file of
+   unknown size, and only when the line, measured by the film's own loading, holds the film and this file in 70% of it. With 30
+   seconds of sound ahead the answer is closed and below 15 it goes on, so that's a request for every 15 seconds of sound; beside a
+   film with under 10 seconds loaded it stops at 5.5 seconds. If the line gets slower and such a film gains nothing for 6 seconds,
+   the file is given up and the film goes on with its own sound.
+   Sound that was heard stays for jumps back, by size: 12 MiB, or 3 MiB on a phone that gives an app under 384 MiB. Each piece of
+   sound counts 64 bytes more than it holds, so many small Opus pieces don't take more than that.
 4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from
-   `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either.
+   `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either. If the borrowed copy also carries a full text subtitle track
+   in that borrowed language (SRT, ASS/SSA, WebVTT, TX3G, MP4VTT, TTML), `BorrowMkv` / `BorrowMp4` extracts its cues alongside
+   the audio and serves them through alternating standby text slots (`BorrowSpokenText`, `BorrowAudioSpec.lean` section 10; phone only, off on TV),
+   ranked first when picking subtitles in that language (`LanguageMenuSpec.lean`) and falling back to the best non-borrowed track in
+   the same language when leaving that dub. On TV with borrow possible, single-audio films also keep their own audio track in
+   `VeraAudioTracks` (`BorrowRules.tvRequireMultipleAudio`) so returning from a borrowed dub never reloads the video.
 5. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
 6. The audio preference is kept for that series or film, per profile. The next episode without it can borrow it again.
    Play Next keeps a prepared copy when it already matches the borrowed sound heard at close, or looks for a matching
    copy then. The close only reports sound from the active, selected borrowed slot after playback advanced on it.
    Losing a borrowed copy leaves the viewer's audio preference in place.
 
+**Earlier and later.** While borrowed sound plays, the *Audio* menu has *Timing* with − and +, 50 ms a step and 5 s at the most (`BorrowTiming`).
+`BorrowShift` does it on decoded sound, first in the player's own line of sound: it puts in silence to have it later and leaves out
+sound to have it earlier, to the sample, with 5 ms of fade. The player's clock counts what comes out, so the picture isn't touched, nothing is
+asked for again and the decoder goes on. It's heard once the sound the phone had already queued has played, within a second. Earlier needs
+sound that is loaded: with less than 2 s left after it, it waits. At a start or a jump the timing goes into the sound's own times instead
+(`BorrowTrack.go`), and only what lies before the file's beginning is silence. The timing is kept per profile, video and language, with the
+copy's size, its track and the video's length: another file is off by another amount, so there it starts at 0. A spare from the same file goes on
+with it.
+
+**Whether it's in time** is measured and only written down (`BorrowSyncCheck`): 10 s after a borrowed sound starts and then once a minute,
+20 s of the video's own sound and, once they're loaded too, the same 20 s of the copy's are decoded on a thread of the lowest priority. `BorrowSyncMatch` compares where twelve bands
+get louder, 1.5 s either way. Three windows out of five over at least two minutes have to agree within 30 ms; otherwise the reason is written down:
+`few`, `near` (too close together), `unclear`, `apart` (they disagree), `quiet`, `outside` (further off than it looks), `form` (a kind of sound it can't
+read) or `notloaded` (a very large file's own sound isn't kept once it's off). It makes no request, stops when the video has to wait, and is off
+on phones with little memory and for 18+ titles. Most films further than 1.5 s off say `unclear`, not `outside`: only a match right at the edge shows the direction.
+
+The file holds numbers only, no title, link, host, file name, profile, place or day: 200 lines at most. Signing out and *Delete my data* remove it. To get it off a phone:
+`adb pull /sdcard/Android/data/com.oldales.vera/files/borrow-sync.jsonl` (another build has another app ID). `copyLaterMs` is how much later the copy
+has the same sound, `viewerMs` what the viewer set, and `leftMs` the two together: near 0 when it's right.
+
 **How often a host is asked.** TorBox locks a home address out for an hour at about 300 requests a minute, whatever their size.
 `BorrowPace` therefore allows one host 150 at once and then one a second. Never test against a real host without it.
+
+**Subtitles from another copy.** Opening the Subtitles menu reads the start and the index of at most two other MKV copies (2 requests each,
+none for one that was opened for its sound) and lists their text subtitles. A tap reads that track's lines in one pass using unique
+cluster header-length inference across all 8 lengths (`5..12`, falling back to explicit 12-byte cluster headers only on ambiguity,
+`BorrowSubtitleSpec.lean` section 11), coalesces cue ranges within 120 bytes, runs up to 3 range batches concurrently, and overlaps
+prefetching `[V4+ Styles]` header fonts with the line reads before posting all fonts to libass ahead of activation. They come from the same allowance, but leave 20 requests of it to the sound. A copy
+with another length is only listed while Auto-sync is on and within 10%. Pictures as subtitles (PGS, VobSub) and tracks the file's
+index doesn't name can't be read this way. Numbers go to logcat as `VeraBorrowSub`.
 
 **What was measured** (modern episodes, before this was built): all 23 pairs of web releases with the same length lined up as they
 are, and the median distance between a dub and the original sound was 10 ms. Of the pairs with other lengths half didn't, which is why those switch. Reading only the
 sound took 3 to 17% of the file, least in large ones.
 
+**Android TV (native TV beta).** The same rules, in the player's *Audio* menu. The film's own sound stays as it was: only the slots for
+borrowed sound are kept from the TV's decoders and its HDMI output (`VeraMediaCodecAudioRenderer`), and FFmpeg decodes those. A TV app
+gets little memory, so `BorrowRules.tvLimits` sets what borrowing may take, all of it at once (`BorrowAudioSpec.lean`, section 9):
+
+| | copies held while choosing | an index | loaded in one go | kept of what was heard | room it needs beside the film |
+|---|---|---|---|---|---|
+| 1–2 GB boxes, or under 384 MiB for the app | 2 | MP4 8 MiB and 450,000 samples, MKV 3 MiB | 8 MiB | 3 MiB | 72 MiB |
+| other TVs | 4 | MP4 8 MiB and a million samples, MKV 3 MiB | 16 MiB | 12 MiB | 160 MiB |
+
+Without that room (an app that gets 128 MiB) it isn't offered. With 192 MiB it just fits. A smaller lot means fewer places of an MKV
+read side by side, so more requests: the estimate a copy is chosen by counts that (`BorrowTvLotsTest`). The web TV app never borrows.
+When no copy can lend its sound, Vera goes on with one of those copies as the video, on a phone and a TV alike, but never with one
+that's gone (its server can't be reached, or answers 404): then the film plays on, and Vera says the language couldn't be had.
+There's no *Timing* on TV yet, so `BorrowShift` isn't in its line of sound, and nothing is measured there (`BorrowSyncCheck` is the phone's).
+
 **What it can't do.** Streams in parts (HLS, DASH), torrents and downloads have no single file to compare. TrueHD, PCM and AC-4 aren't
-borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays.
+borrowed. A language is only offered when the stream's name says it. While casting, or in another app, the file's own sound plays. On TV, borrowed sound is decoded by Vera rather than passed through to an HDMI receiver, and subtitles from another copy are phone-only.
+
+### Seek previews (phone player)
+
+Dragging the seek bar shows a small picture above the finger (160×90 dp upright, 192×108 sideways, smaller in a small window), with the time and the
+chapter or part under it.
+
+**Where they come from.** The page lists up to four small copies (`vera/playback/seek-preview.js`): 720p and 5 Mbit/s at most, 8-bit, no HDR, marked as
+cached, or the film itself when it's that small. The first one whose length is within half a second of the film's is used. `SeekPreviewIndex` reads its
+list of keyframes (MP4 `stss`, MKV Cues), and refuses turned videos, files in several cuts and anything the video's own header says is
+HDR or larger. One software decoder on a slow background thread makes the pictures; it's given back after 20 seconds without work and off the screen.
+
+**What is loaded.** While nobody drags: one picture a minute, each once, with 30 seconds of film buffered and 80 of the host's 150 requests left. A drag asks
+for up to nine places around the finger, down to 40 requests left. Nothing on mobile data, a metered line, a VPN, under 15 Mbit/s, after the film
+stalled, while it buffers, or while borrowed sound gets ready: a read under way stops too.
+
+**What is kept.** 8 MB in memory, 24 MB in the app's cache (`vera_seek_thumbs`), per viewer, nothing of 18+ titles. Signing out, Delete my data, deleting a
+profile and turning the setting off delete them.

@@ -13,9 +13,11 @@ import com.notdxbi.dxbi.tv.castlab.LabFrames
 import com.notdxbi.dxbi.tv.phone.ui.cast.CastScreens
 import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.releaseNotesFor
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
 
@@ -678,6 +680,32 @@ class ScreenTests : ScreenCase() {
         shot("player-skip")
     }
 
+    /** A video too heavy for the line, still loading: a lighter copy is offered, clear of Lumi upright and sideways */
+    @Test
+    fun playerSlow() {
+        play(startMs = 0) {
+            // (the loading screen with the most on it)
+            VeraLook.startScreenStyle.value = "lumi"
+            put("url", "https://lab.invalid/slow/video.mp4").put("veraLighter", JSONArray().put(JSONObject().put("label", "720p").put("res", 720).put("mbps", 0.7).put("link", "https://lab.invalid/file/video.mp4?720")))
+        }
+        try {
+            waitFor("Slow connection")
+            SystemClock.sleep(600)
+            keep("player-slow")
+            device.setOrientationLeft()
+            if (!until { device.displayWidth > device.displayHeight }) throw AssertionError("the player stayed upright")
+            waitFor("Slow connection")
+            SystemClock.sleep(600)
+            keep("player-slow-sideways")
+        } finally {
+            VeraLook.startScreenStyle.value = "cinema"
+            device.setOrientationNatural()
+            device.unfreezeRotation()
+        }
+        tap("Not now")
+        gone("Slow connection")
+    }
+
     @Test
     fun playerNext() {
         play(startMs = 1_372_000)
@@ -748,11 +776,11 @@ class ScreenTests : ScreenCase() {
         }
     }
 
-    private fun play(startMs: Long, guideSeen: Boolean = true, file: String? = null) {
+    private fun play(startMs: Long, guideSeen: Boolean = true, file: String? = null, change: JSONObject.() -> Unit = {}) {
         open()
         waitForHome()
         if (guideSeen) VeraGestures.guideDone(app)
-        val stream = app.assets.open("android-player.json").use { JSONObject(it.reader().readText()) }.put("startMs", startMs)
+        val stream = app.assets.open("android-player.json").use { JSONObject(it.reader().readText()) }.put("startMs", startMs).apply(change)
         if (file != null) {
             stream.put("url", "https://lab.invalid/file/$file")
             stream.put("skips", org.json.JSONArray())

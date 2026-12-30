@@ -301,6 +301,136 @@ theorem playing_never_restarts (getting : Bool) (count : Nat) : tap true getting
 theorem single_opens_nothing (plays getting : Bool) : tap plays getting 1 ≠ .versions := by
   cases plays <;> cases getting <;> simp [tap]
 
+/-! ## Dub-matching subtitle versions
+
+When the audio that plays is a dub (`audio ≠ orig`, or it comes from another copy via Borrow Audio) and the viewer picks
+subtitles in that same language, the versions that match the dub rank first:
+1. the borrowed copy's own subtitle track (caption/SDH before plain),
+2. explicit dub / CC / SDH tracks (in-file, with-stream, from-addon),
+3. regular full tracks (in-file, with-stream, from-addon).
+
+When the audio is NOT a dub (or for any other subtitle language), regular full tracks stay ahead of CC/SDH within each
+source, and closer sources still beat farther ones. Signs-only tracks stay partial and never beat a full track. -/
+
+/-- The spoken language of a dub, or `none` when the audio is original or unknown. -/
+def dubLanguage (audio orig : Option Nat) (borrowed : Bool) : Option Nat :=
+  match audio with
+  | none => none
+  | some a =>
+    if borrowed then some a
+    else match orig with
+      | some o => if a ≠ o then some a else none
+      | none => none
+
+/-- A subtitle track in one language. `source`: 0 = in file, 1 = with stream, 2 = from addon, 3 = from another copy. -/
+structure SubTrack where
+  signs : Bool
+  borrowed : Bool
+  caption : Bool
+  source : Nat
+deriving Repr, DecidableEq
+
+def subFar (dub : Bool) (t : SubTrack) : Nat :=
+  if dub then
+    if t.borrowed then (if t.caption then 0 else 1)
+    else if t.caption then 2 + t.source
+    else 6 + t.source
+  else
+    if t.borrowed then 8
+    else 2 * t.source + (if t.caption then 1 else 0)
+
+def subVersion (dub : Bool) (t : SubTrack) : Version :=
+  { plays := true, partial_ := t.signs, far := subFar dub t }
+
+/-- Playing the title's own language is not a dub. -/
+theorem original_audio_not_dub (l : Nat) : dubLanguage (some l) (some l) false = none := by
+  simp [dubLanguage]
+
+/-- Without a known original language, an in-file audio track is not assumed to be a dub. -/
+theorem unknown_original_not_dub (l : Nat) : dubLanguage (some l) none false = none := rfl
+
+/-- Playing a different language than the title was made in is a dub. -/
+theorem different_audio_is_dub (a o : Nat) (h : a ≠ o) : dubLanguage (some a) (some o) false = some a := by
+  simp [dubLanguage, h]
+
+/-- Borrowed audio is always treated as a dub for matching its copy's subtitles. -/
+theorem borrowed_audio_is_dub (a : Nat) (orig : Option Nat) : dubLanguage (some a) orig true = some a := by
+  simp [dubLanguage]
+
+/-- On a dub, a full subtitle from the borrowed copy beats every non-borrowed track. -/
+theorem dub_borrowed_beats_own (a b : SubTrack) (ha : a.signs = false) (hb : b.signs = false)
+    (hab : a.borrowed = true) (hbb : b.borrowed = false) :
+    better (subVersion true a) (subVersion true b) = true := by
+  obtain ⟨as, ab, ac, asrc⟩ := a
+  obtain ⟨bs, bb, bc, bsrc⟩ := b
+  subst ha; subst hb; subst hab; subst hbb
+  cases ac <;> cases bc <;> simp [subVersion, subFar, better, cost] <;> omega
+
+/-- On a dub, among full borrowed tracks, an explicit caption/SDH track beats a plain one. -/
+theorem dub_borrowed_caption_first (a b : SubTrack) (ha : a.signs = false) (hb : b.signs = false)
+    (hab : a.borrowed = true) (hbb : b.borrowed = true) (hac : a.caption = true) (hbc : b.caption = false) :
+    better (subVersion true a) (subVersion true b) = true := by
+  simp [subVersion, subFar, better, cost, ha, hb, hab, hbb, hac, hbc]
+
+/-- On a dub, an explicit dub/CC/SDH track (`source ≤ 3`, including from another copy) beats every regular non-borrowed track. -/
+theorem dub_caption_beats_regular (a b : SubTrack) (ha : a.signs = false) (hb : b.signs = false)
+    (hab : a.borrowed = false) (hbb : b.borrowed = false) (hac : a.caption = true) (hbc : b.caption = false)
+    (hs : a.source ≤ 3) :
+    better (subVersion true a) (subVersion true b) = true := by
+  simp [subVersion, subFar, better, cost, ha, hb, hab, hbb, hac, hbc]
+  omega
+
+/-- Phone menu rank (`BorrowSubtitleRules.phoneMenuRank`): rows that came while the sheet was open stay last (100);
+    on a dub, `subFar true`; otherwise same-length copy (3) ahead of addon (4) with plain before SDH within each place. -/
+def phoneCopyPlace (source : Nat) (sameLength : Bool) : Nat :=
+  if source == 3 then (if sameLength then 3 else 6) else source * 2
+
+def phoneFar (dub sameLength cameLate : Bool) (t : SubTrack) : Nat :=
+  if cameLate then 100
+  else if dub then subFar true t
+  else if t.borrowed then 14
+  else phoneCopyPlace t.source sameLength * 2 + (if t.caption then 1 else 0)
+
+theorem phone_came_late_is_last (dub sameLength : Bool) (t : SubTrack) (hs : t.source ≤ 3) :
+    phoneFar dub sameLength false t < phoneFar dub sameLength true t := by
+  obtain ⟨s, b, c, src⟩ := t
+  simp only at hs
+  cases dub <;> cases sameLength <;> cases b <;> cases c <;>
+    simp [phoneFar, subFar, phoneCopyPlace] <;>
+    (try split) <;> omega
+
+theorem phone_not_dub_same_length_copy_beats_addon (ca cb : Bool) :
+    phoneFar false true false ⟨false, false, ca, 3⟩ < phoneFar false false false ⟨false, false, cb, 2⟩ := by
+  cases ca <;> cases cb <;> decide
+
+theorem phone_not_dub_plain_beats_caption (source : Nat) (sameLength : Bool) :
+    phoneFar false sameLength false ⟨false, false, false, source⟩ <
+    phoneFar false sameLength false ⟨false, false, true, source⟩ := by
+  simp [phoneFar]
+
+/-- Not on a dub, a regular full track beats a CC/SDH track from the same source. -/
+theorem not_dub_regular_beats_caption (a b : SubTrack) (ha : a.signs = false) (hb : b.signs = false)
+    (hab : a.borrowed = false) (hbb : b.borrowed = false) (hac : a.caption = false) (hbc : b.caption = true)
+    (hs : a.source = b.source) :
+    better (subVersion false a) (subVersion false b) = true := by
+  simp [subVersion, subFar, better, cost, ha, hb, hab, hbb, hac, hbc, hs]
+
+/-- Not on a dub, a closer source (e.g. with-stream SDH) still beats a farther source (from-addon regular). -/
+theorem not_dub_closer_source_wins (a b : SubTrack) (ha : a.signs = false) (hb : b.signs = false)
+    (hab : a.borrowed = false) (hbb : b.borrowed = false) (hs : a.source < b.source) :
+    better (subVersion false a) (subVersion false b) = true := by
+  obtain ⟨as, ab, ac, asrc⟩ := a
+  obtain ⟨bs, bb, bc, bsrc⟩ := b
+  subst ha; subst hb; subst hab; subst hbb
+  simp only at hs
+  cases ac <;> cases bc <;> simp [subVersion, subFar, better, cost] <;> omega
+
+/-- Even on a dub, a signs-only track (even borrowed or flagged caption) never beats a full track. -/
+theorem dub_whole_beats_signs (dub : Bool) (l : List SubTrack) (h : ∃ t ∈ l, t.signs = false) :
+    ∃ b, best (l.map (subVersion dub)) = some b ∧ whole b = true := by
+  obtain ⟨t, ht, hs⟩ := h
+  exact tap_plays_a_whole_one _ ⟨subVersion dub t, List.mem_map.2 ⟨t, ht, rfl⟩, by simp [subVersion, whole, hs]⟩
+
 /-! ## Cases the Kotlin test has too -/
 
 def opening (all wanted keep : List Nat) : Rows := look .opened all wanted keep
@@ -318,5 +448,37 @@ example : (look (opening [1, 5] [5] [5]) [1, 3, 5] [5] [5]).main = [5, 1, 3] := 
 example : (look (opening [1, 2, 3, 4, 5, 6] [4, 9, 2] [6]) [1, 2, 3, 4, 5, 6, 9] [4, 9, 2] [6]).main = [4, 2, 6, 9] := by decide
 /-- The language that plays is turned off: it keeps its row, and a later pick comes after it. -/
 example : (look (look (opening [1, 2, 3, 4, 5, 6] [4] [6]) [1, 2, 3, 4, 5, 6] [4] []) [1, 2, 3, 4, 5, 6] [4] [5]).main = [4, 6, 5] := by decide
+
+/-! ## What the Audio menu says of other copies
+
+A film that has all its languages itself shows no *More languages*, and nothing said whether Vera had looked. -/
+
+inductive Note where | nothing | looking | missed | none
+deriving Repr, DecidableEq
+
+/-- `found`: how many languages of other copies are on the menu; `none` when there was no list to look in. -/
+def note (possible looking : Bool) (found : Option Nat) : Note :=
+  if !possible then .nothing
+  else if looking then .looking
+  else match found with
+    | .none => .missed
+    | some 0 => .none
+    | some _ => .nothing
+
+/-- The menu is only silent about other copies when it shows a language of one, or can't borrow at all. -/
+theorem silent_only_with_rows (looking : Bool) (found : Option Nat) (h : note true looking found = .nothing) :
+    ∃ n, found = some (n + 1) := by
+  cases looking <;> rcases found with _ | _ | n <;> simp_all [note]
+
+/-- It says there are none only after a look that had a list. -/
+theorem none_is_known (possible looking : Bool) (found : Option Nat) (h : note possible looking found = .none) :
+    looking = false ∧ found = some 0 := by
+  cases possible <;> cases looking <;> rcases found with _ | _ | n <;> simp_all [note]
+
+/-- Whether opening the menu looks again: not once something was found. -/
+def looks (looking : Bool) (found : Option Nat) : Bool := !looking && (found.getD 0 == 0)
+
+theorem a_miss_is_looked_for_again (found : Option Nat) (h : note true false found ≠ .nothing) : looks false found = true := by
+  rcases found with _ | _ | n <;> simp_all [note, looks]
 
 end LanguageMenu

@@ -104,7 +104,7 @@ class VeraMkvFrameTimeTest {
             .ours { arrayOf(MatroskaExtractor(DefaultSubtitleParserFactory())) }.single()
         runMkv(reader { track, ns -> frameTimes += track to ns }, buildMkv())
         assertEquals(listOf(1 to 41_708_333L), frameTimes)
-        assertEquals(MatroskaExtractor::class.java, reader(null).javaClass)
+        assertEquals(MatroskaExtractor::class.java, reader(null).underlyingImplementation.javaClass)
     }
 
     private fun runMkv(extractor: Extractor, bytes: ByteArray) {

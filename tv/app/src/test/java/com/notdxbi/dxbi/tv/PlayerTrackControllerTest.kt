@@ -487,6 +487,22 @@ class PlayerTrackControllerTest {
     }
 
     @Test
+    fun anotherCopysSubtitlesArentPickedByThemselvesNorCalledMissing() {
+        for ((lang, notes) in listOf("en" to emptyList(), "fr" to listOf("en"))) {
+            val player = FakePlayer(TrackSnapshot(emptyList(), emptyList(), subtitlesOn = false, hasAnyTracks = true))
+            val clock = FakeClock(0L)
+            val scheduler = FakeScheduler()
+            val c = controller(player, FakePrefs(subtitles = "on:en"), clock = clock, scheduler = scheduler)
+            c.onTracksChanged()
+            c.onLateSubtitlesUpdated(listOf(LateSubtitle("borrow-sub://1/3", lang, "", source = "copy")))
+            clock.nowMs = 15_200L
+            scheduler.fire()
+            assertEquals(notes, player.noSubtitlesNotes)
+            assertTrue(player.attachedLate.isEmpty())
+        }
+    }
+
+    @Test
     fun savedSubtitlesOnNeverFallsBackToAnotherLanguageAndNotesOnceAfterWait() {
         val es = attachedSub(0, "es", "Spanish")
         val player = FakePlayer(TrackSnapshot(emptyList(), listOf(es), subtitlesOn = false))
@@ -1342,7 +1358,7 @@ class PlayerTrackControllerTest {
         c.onLateSubtitlesUpdated(listOf(LateSubtitle("https://subs/en.srt", "en", "English")))
 
         c.replayJump(60_000, 50_000, true, false, { true }) { _, _ -> error("already attached") }
-        c.replayJump(50_000, 40_000, true, false, { true }, null)
+        c.replayJump(50_000, 40_000, true, false, { true }, showLate = null)
         c.replayPosition(59_999)
         assertEquals(listOf(en), player.selectedSubtitles)
         assertTrue(c.subtitlesOn())
@@ -1370,6 +1386,25 @@ class PlayerTrackControllerTest {
             assertFalse(c.replayingSubtitles)
             assertEquals("off|on:fr|addon", prefs.subtitles)
         }
+    }
+
+    @Test
+    fun aReplayNeverFetchesSubtitlesOfAnotherCopy() {
+        val copy = LateSubtitle("borrow-sub://1/3", "eng", "English", source = "copy")
+        fun shown(loaded: Boolean?): LateSubtitle? {
+            var got: LateSubtitle? = null
+            val c = controller(FakePlayer(TrackSnapshot(listOf(audio(0, "en")), emptyList(), subtitlesOn = false)), FakePrefs(subtitles = "off"))
+            c.onTracksChanged()
+            c.onLateSubtitlesUpdated(listOf(copy))
+            val show = { late: LateSubtitle, _: Long -> got = late }
+            if (loaded == null) c.replayJump(60_000, 50_000, true, false, { true }, showLate = show)
+            else c.replayJump(60_000, 50_000, true, false, { true }, hasLate = { loaded }, showLate = show)
+            assertEquals(got != null, c.replayingSubtitles)
+            return got
+        }
+        assertNull(shown(null))
+        assertNull(shown(false))
+        assertEquals(copy, shown(true))
     }
 
     @Test
@@ -1441,10 +1476,10 @@ class PlayerTrackControllerTest {
         val prefs = FakePrefs(subtitles = "off")
         val c = controller(player, prefs)
         c.onTracksChanged()
-        c.replayJump(60_000, 50_000, true, false, { true }, null)
+        c.replayJump(60_000, 50_000, true, false, { true }, showLate = null)
         c.pickSubtitle(fr)
         c.replayPosition(60_000)
-        c.replayJump(80_000, 70_000, true, false, { true }, null)
+        c.replayJump(80_000, 70_000, true, false, { true }, showLate = null)
         c.replayPosition(80_000)
         assertFalse(c.replayingSubtitles)
         assertEquals(listOf(en, fr), player.selectedSubtitles)
@@ -1460,7 +1495,7 @@ class PlayerTrackControllerTest {
         val c = controller(player, FakePrefs(subtitles = "off"))
         c.onTracksChanged()
         c.onLateSubtitlesUpdated(listOf(en))
-        c.replayJump(60_000, 50_000, true, false, { true }, null)
+        c.replayJump(60_000, 50_000, true, false, { true }, showLate = null)
         assertFalse(c.replayingSubtitles)
 
         var request: Long? = null
@@ -1669,5 +1704,122 @@ class PlayerTrackControllerTest {
         assertEquals("the track's own tag comes before the title's language", SpokenAudio.MINE, kind("eng", "en", "ja"))
         for (tag in listOf(null, "", "und", "mul", "zxx", "mis", "qaa", "xx")) assertEquals(SpokenAudio.UNKNOWN, kind("eng", tag))
         assertEquals(SpokenAudio.UNKNOWN, kind("", "ja"))
+    }
+
+    @Test
+    fun dubAudioPrefersBorrowedThenCaptionSubtitlesWhileOriginalPrefersRegular() {
+        val regular = SubtitleChoice("s:0", 1, 0, "en", "English", source = VeraSubtitles.IN_FILE)
+        val sdh = SubtitleChoice("s:1", 1, 1, "en", "English [CC]", source = VeraSubtitles.IN_FILE, isCaption = true)
+        val borrowedSub = SubtitleChoice(com.notdxbi.dxbi.tv.playback.VeraStandbySlots.BORROWED_SUBTITLE_ID, 1, 2, "en", "English", source = VeraSubtitles.IN_FILE, isBorrowed = true)
+
+        // Original audio (English film with English audio): regular comes ahead of CC/SDH even if SDH is listed first.
+        val origPlayer = FakePlayer(TrackSnapshot(
+            audio = listOf(audio(0, "en", isSelected = true)),
+            subtitles = listOf(sdh, regular),
+            subtitlesOn = false,
+            hasAnyTracks = true,
+        ))
+        val origCtrl = PlayerTrackController(
+            player = origPlayer, prefs = FakePrefs(), clock = FakeClock(), scheduler = FakeScheduler(),
+            subtitleMenuLanguage = "eng", subtitlesStartOff = true, originalLanguage = "en",
+        )
+        assertNull(origCtrl.dubLanguage())
+        assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_ON, origCtrl.toggleSubtitles())
+        assertEquals(listOf(regular), origPlayer.selectedSubtitles)
+
+        // Dubbed audio (Japanese anime playing English dub): CC/SDH beats regular on CC toggle.
+        val dubPlayer = FakePlayer(TrackSnapshot(
+            audio = listOf(audio(0, "en", isSelected = true), audio(1, "ja", isSelected = false)),
+            subtitles = listOf(regular, sdh),
+            subtitlesOn = false,
+            hasAnyTracks = true,
+        ))
+        val dubCtrl = PlayerTrackController(
+            player = dubPlayer, prefs = FakePrefs(), clock = FakeClock(), scheduler = FakeScheduler(),
+            subtitleMenuLanguage = "eng", subtitlesStartOff = true, originalLanguage = "ja",
+        )
+        assertEquals("eng", dubCtrl.dubLanguage())
+        assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_ON, dubCtrl.toggleSubtitles())
+        assertEquals(listOf(sdh), dubPlayer.selectedSubtitles)
+
+        // Borrow Audio active: borrowed copy's subtitle beats in-file CC/SDH and regular.
+        val borrowAudio = AudioTrackOption(
+            id = com.notdxbi.dxbi.tv.playback.VeraStandbySlots.BORROWED_AUDIO_ID,
+            groupIndex = 0, trackIndex = 0, lang = "en", label = null, isSelected = true,
+        )
+        val borrowPlayer = FakePlayer(TrackSnapshot(
+            audio = listOf(borrowAudio),
+            subtitles = listOf(regular, sdh, borrowedSub),
+            subtitlesOn = false,
+            hasAnyTracks = true,
+        ))
+        val borrowCtrl = PlayerTrackController(
+            player = borrowPlayer, prefs = FakePrefs(), clock = FakeClock(), scheduler = FakeScheduler(),
+            subtitleMenuLanguage = "eng", subtitlesStartOff = true, originalLanguage = "",
+        )
+        assertEquals("eng", borrowCtrl.dubLanguage())
+        assertEquals(PlayerTrackController.ToggleSubtitleResult.TURNED_ON, borrowCtrl.toggleSubtitles())
+        assertEquals(listOf(borrowedSub), borrowPlayer.selectedSubtitles)
+    }
+
+    @Test
+    fun fallbackForLanguageSelectsBestNonBorrowedSubtitleInSameLanguage() {
+        val borrowedSpa = SubtitleChoice(
+            id = com.notdxbi.dxbi.tv.playback.VeraStandbySlots.BORROWED_SUBTITLE_ID,
+            groupIndex = 1, trackIndex = 0, lang = "es", label = "Spanish (copy)",
+            url = null, isForced = false, isLate = false, isSelected = true,
+            source = VeraSubtitles.IN_FILE, late = null, isBorrowed = true,
+        )
+        val fileSpa = attachedSub(1, "es", "Spanish", id = "spa-file", isSelected = false)
+        val fileEng = attachedSub(2, "en", "English", id = "eng-file", isSelected = false)
+
+        val player = FakePlayer(TrackSnapshot(
+            audio = listOf(audio(0, "en", isSelected = true)),
+            subtitles = listOf(borrowedSpa, fileSpa, fileEng),
+            subtitlesOn = true,
+            hasAnyTracks = true,
+        ))
+        val ctrl = controller(player, subtitleLanguage = "eng")
+        assertTrue(ctrl.fallbackForLanguage("es"))
+        assertEquals(listOf(fileSpa), player.selectedSubtitles)
+        assertEquals(0, player.disableSubtitlesCount)
+
+        // Commentary and signs-only tracks in same language must NOT be picked by fallbackForLanguage.
+        val commSpa = attachedSub(3, "es", "Spanish (Commentary)", id = "spa-comm", isSelected = false).copy(isCommentary = true)
+        val signsSpa = attachedSub(4, "es", "Spanish (Signs & Songs)", id = "spa-signs", isSelected = false)
+        val noMatchPlayer = FakePlayer(TrackSnapshot(
+            audio = listOf(audio(0, "en", isSelected = true)),
+            subtitles = listOf(borrowedSpa, commSpa, signsSpa, fileEng),
+            subtitlesOn = true,
+            hasAnyTracks = true,
+        ))
+        val noMatchCtrl = controller(noMatchPlayer, subtitleLanguage = "eng")
+        assertFalse("fallbackForLanguage must skip commentary and signs-only tracks", noMatchCtrl.fallbackForLanguage("es"))
+
+        // Late addon subtitle in same language is attached when no in-file track matches,
+        // while FROM_OTHER_COPY ("copy") tracks are NEVER auto-picked as fallback.
+        val copySpa = LateSubtitle("borrow-sub://1/3", "spa", "Spanish (other copy)", source = "copy")
+        noMatchCtrl.onLateSubtitlesUpdated(listOf(copySpa))
+        assertFalse("fallbackForLanguage must never auto-pick FROM_OTHER_COPY", noMatchCtrl.fallbackForLanguage("es"))
+
+        // If the first late addon fallback fails (even after user touched subtitles), try the next addon;
+        // when all fallbacks fail while still on a dead borrowed slot, disable subtitles cleanly and return false
+        // so the player still informs the user that subtitles couldn't load.
+        val lateSpa1 = LateSubtitle("https://subs/es1.srt", "spa", "Spanish 1", source = "addon")
+        val lateSpa2 = LateSubtitle("https://subs/es2.srt", "spa", "Spanish 2", source = "addon")
+        noMatchCtrl.pickSubtitle(borrowedSpa) // sets subsTouched = true
+        noMatchCtrl.onLateSubtitlesUpdated(listOf(copySpa, lateSpa1, lateSpa2))
+        assertTrue(noMatchCtrl.fallbackForLanguage("es"))
+        assertEquals(listOf(lateSpa1), noMatchPlayer.attachedLate.map { it.first.late })
+
+        // First addon 404s -> tries second addon automatically, skipping failed lateSpa1, copySpa, and commSpa.
+        assertTrue(noMatchCtrl.onLateSubtitleFailed(lateSpa1))
+        assertEquals(listOf(lateSpa1, lateSpa2), noMatchPlayer.attachedLate.map { it.first.late })
+        assertEquals(0, noMatchPlayer.disableSubtitlesCount)
+
+        // Second addon also 404s -> disables subtitles cleanly and returns false (nothing replaced it).
+        assertFalse(noMatchCtrl.onLateSubtitleFailed(lateSpa2))
+        assertEquals(1, noMatchPlayer.disableSubtitlesCount)
+        assertFalse(noMatchPlayer.currentSnapshot.subtitlesOn)
     }
 }

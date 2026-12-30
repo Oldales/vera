@@ -20,6 +20,8 @@ class CastRun(
     private val playerNumber: Int,
     private var tv: CastTv,
     private val host: Host,
+    /** The TV never gets the video's own link: it may not be able to show its picture (`barredLinkIsNeverSent`) */
+    private val onlyThroughPhone: Boolean = false,
 ) {
     /** The app around the cast */
     interface Host {
@@ -342,8 +344,8 @@ class CastRun(
         take(s, s.load.on(event), refused = event in listOf(CastLoad.Event.REFUSED, CastLoad.Event.UNANSWERED, CastLoad.Event.LOST))
     }
 
-    private fun take(s: Sent, step: CastLoad.Step, refused: Boolean = false) {
-        when (step) {
+    private fun take(s: Sent, asked: CastLoad.Step, refused: Boolean = false) {
+        when (val step = if (onlyThroughPhone) s.load.withoutLink(asked, relay = relays.before != null) else asked) {
             CastLoad.Step.NONE -> if (!s.works && s.load.answered && s.load.played && s.load.back == null && s.moving.seen) {
                 s.works = true
                 relays.playing()
@@ -675,6 +677,11 @@ class CastRun(
      */
     private fun reloadTracks(s: Sent, want: CastChoice, tracks: List<CastTrack>) {
         val through = relays.newest
+        // (Vera was closed since, and the phone's part with it)
+        if (onlyThroughPhone && through == null) {
+            state = state.copy(choice = s.choice)
+            return host.say("The TV couldn't change the subtitles")
+        }
         val next = s.load.reload(CastLoad.Working(subtitles = true, converted = through != null, own = s.load.own)) ?: return
         if (s.load.back == null) worked = Shown(s.choice, s.tracks, s.line)
         hearPlace(s)

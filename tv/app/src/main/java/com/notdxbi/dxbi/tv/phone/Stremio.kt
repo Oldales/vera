@@ -1295,6 +1295,8 @@ class Stremio(
                         onRepaired = { repaired ->
                             if (viewer.value?.id == whoAtOpen && openTarget.value?.let { it.type == type && it.id == id } == true) {
                                 repairedIn = true
+                                repaired.metaJson?.takeIf { it.optBoolean(com.notdxbi.dxbi.tv.phone.net.VeraAddonClient.MERGED_NAME_KEY, false) }
+                                    ?.text("name")?.let { net.seriesMerge.noteParentName(id, it) }
                                 show(repaired)
                                 launch { keepNew(repaired, repaired = true) }
                             }
@@ -2180,6 +2182,7 @@ class Stremio(
             veraSeenAt.clear()
             veraSeenPending.clear()
         }
+        session.registerAccountCleanup("VeraMoreAnswer") { if (moreAnswerLazy.isInitialized()) moreAnswer.clearMemory() }
         session.registerAccountCleanup("VeraNet") { net.clearAccountCaches() }
         session.registerAccountCleanup("previews") { veraClearPreviews() }
         registerUiCleanups?.invoke(session.cleanup)
@@ -2812,8 +2815,16 @@ class Stremio(
     }
 
     /** Vera: a film's About and cast (writers, release date, country, awards; with a TMDB/TVDB key, characters, photos, season posters & networks) */
-    suspend fun veraAbout(type: String, id: String): JSONObject? = discoveryForViewer {
-        net.about.about(type, id, defaultAudience = isDefaultAudience(), includeAdult = it)
+    suspend fun veraAbout(type: String, id: String, onEarly: ((JSONObject) -> Unit)? = null): JSONObject? {
+        val who = viewer.value?.id
+        val allowAdult = veraAdultOn(who)
+        val guardedEarly = onEarly?.let { cb ->
+            { early: JSONObject ->
+                if (viewer.value?.id == who && veraAdultOn(who) == allowAdult) cb(early)
+            }
+        }
+        val answer = net.about.about(type, id, defaultAudience = isDefaultAudience(), includeAdult = allowAdult, onEarly = guardedEarly)
+        return if (viewer.value?.id == who && veraAdultOn(who) == allowAdult) answer else null
     }
 
     /** Vera: TMDB person bio + portrait for Cast & Crew scoped Search */
@@ -2840,13 +2851,34 @@ class Stremio(
     /** Vera: a title's trailers and extras on their own, ready well before [veraMore]'s recommendations */
     suspend fun veraVideos(viewerId: String?, type: String, id: String): List<VeraMoreLikeEngine.MoreVideoRaw>? {
         if (viewerId.isNullOrEmpty() || viewer.value?.id != viewerId) return null
-        return discoveryForViewer { net.moreLike.videosRaw(type.trim(), id.trim(), it) }
+        val defaultAud = isDefaultAudience()
+        return discoveryForViewer { net.moreLike.videosRaw(type.trim(), id.trim(), it, defaultAudience = defaultAud) }
+    }
+
+    /**
+     * Quietly pre-warms static `/s/v1/ids.json` once Home settles and viewer rules are ready, so the first title
+     * tap resolves its TMDB ID from RAM without a `/find` round trip (`CatalogStaticSpec.staticIdMapWarmAllowed`).
+     */
+    suspend fun veraWarmStaticIdMapIfAllowed(who: String) {
+        if (who.isEmpty() || viewer.value?.id != who) return
+        // Wait for the hidden page's rules for this viewer if cold start was slower than Home's 2.5 s delay.
+        rulesSnapshot.first { it != null && it.viewerId == who }
+        if (viewer.value?.id != who || !isDefaultAudience()) return
+        if (com.notdxbi.dxbi.tv.phone.net.VeraPreload.now(app) != com.notdxbi.dxbi.tv.phone.net.VeraPreload.Full) return
+        if (!net.catalog.staticEnabled()) return
+        try {
+            net.catalog.ensureStaticIdMap()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Best-effort warm; cold opens fall back to `/find` or lazy warm.
+        }
     }
 
     /** More Like This, the title's collection and its videos (VeraMoreAnswer.kt, shared with the iPhone app) */
     suspend fun veraMore(viewerId: String?, type: String, id: String): JSONObject? = moreAnswer.more(viewerId, type, id)
 
-    private val moreAnswer by lazy {
+    private val moreAnswerLazy = lazy {
         com.notdxbi.dxbi.tv.phone.net.VeraMoreAnswer(
             settings = { veraPluginSettings(app) },
             moreLike = net.moreLike,
@@ -2856,8 +2888,10 @@ class Stremio(
             viewerKids = { viewer.value?.kids == true },
             pageReady = { engine.ready.value },
             page = { who, method, args -> veraCallForViewer(who, method, *args) },
+            diskCache = net.diskCache,
         )
     }
+    private val moreAnswer by moreAnswerLazy
 
     /** Whether Settings and Addons need the PIN; null when Vera didn't answer (they then stay closed) */
     suspend fun veraLocked(): Boolean? = dx("phone.veraLocked") as? Boolean
