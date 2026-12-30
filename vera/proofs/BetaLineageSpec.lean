@@ -47,4 +47,34 @@ theorem before_alone_loses :
     ∃ main before new : Build Bool, (∀ w, before w → new w) ∧ ∃ w, main w ∧ ¬ new w :=
   ⟨fun _ => True, fun w => w = true, fun w => w = true, fun _ h => h, false, trivial, by simp⟩
 
+/-! ## Which betas came before: the runs are read first, the tags after
+
+  A run is `over` at some moment, and one that publishes has its tag `out` by then. -/
+
+structure Run where
+  out : Nat
+  over : Nat
+  tagged : out ≤ over
+
+/-- A beta that publishes is seen: still running when the runs were read, or out when the tags were -/
+theorem every_beta_seen (r : Run) (runsRead tagsRead : Nat) (order : runsRead ≤ tagsRead) :
+    runsRead < r.over ∨ r.out ≤ tagsRead := by
+  have := r.tagged
+  omega
+
+/-- The other way round one can slip through: it came out and was over between the two -/
+theorem tags_first_misses :
+    ∃ (r : Run) (tagsRead runsRead : Nat), tagsRead ≤ runsRead ∧ ¬ (runsRead < r.over ∨ r.out ≤ tagsRead) :=
+  ⟨⟨2, 3, by omega⟩, 1, 4, by omega, by simp⟩
+
+/-! ## A pull request merged into another one's branch
+
+  It landed with the outer one only when the outer one's last commit still has it: a branch can be reset and used again. -/
+
+/-- `inOuter`: the outer pull request's last commit has this one; `outerIn`: the outer one's merge is in the new beta -/
+def landedThrough (inOuter outerIn : Bool) : Bool := inOuter && outerIn
+
+theorem reused_branch_brings_nothing (outerIn : Bool) : landedThrough false outerIn = false := by
+  simp [landedThrough]
+
 end BetaLineageSpec

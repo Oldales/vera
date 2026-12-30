@@ -13,12 +13,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 TEXT = re.compile(r"\.(kt|kts|js|mjs|ts|swift|css|lean|md|xml|yml|json|sql|py|html|sh|svg)$")
 MADE = re.compile(r"^dxbi\.plugin\.js$|assets/dxbi-|profile-sync/worker\.js$|package-lock|SearchIconArtwork|^app/version$|^vera/REV$|cpp/ffmpeg|\.pem$")
-SKIP = re.compile(r"^origin$|origin/(HEAD|screens|dependabot/)")
+SKIP = re.compile(r"^origin$|^(origin/)?screens$|origin/(HEAD$|dependabot/)")
 LINES, SHARE = 15, 0.35
 
 
 def git(*args, cwd=None, data=None):
-    p = subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, check=True)
+    p = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=cwd, input=data, capture_output=True, check=True)
     return p.stdout.decode("utf-8", "replace")
 
 
@@ -57,11 +57,15 @@ def main():
                 tips.setdefault(m[2], []).append(m[1])
 
     def branch(sha):
+        if subprocess.run(["git", "merge-base", "origin/main", sha], capture_output=True).returncode:
+            return None  # (a branch with a history of its own)
         added, gone = missing(git("diff", "-U0", "--no-renames", "--no-ext-diff", f"origin/main...{sha}"), seen)
         count = sum(gone.values())
         if count < LINES or count < SHARE * added:
             return None
-        when, subject = git("log", "-1", "--no-merges", "--format=%cs%x09%s", sha).strip().split("\t", 1)
+        # (its own newest commit, not one main brought in)
+        own = git("log", "-1", "--no-merges", "--format=%cs%x09%s", f"origin/main..{sha}") or git("log", "-1", "--format=%cs%x09%s", sha)
+        when, subject = own.strip().split("\t", 1)
         names = tips[sha]
         where = "" if any(n.startswith("origin/") for n in names) else "  (only on this PC)"
         found = " ".join([*names, git("log", "--format=%s", f"origin/main..{sha}"), *gone]).lower()

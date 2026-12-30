@@ -22,6 +22,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   doesn't count data. Not for torrents and streams in parts (HLS, DASH). Android's own listener runs in both apps now
   (`SyncDirector.kt` and the files next to it moved to `main`, `front/Sync.kt`, `SubtitleAutoSync.swift`, `SoundEars.swift`,
   `SoundBytes.swift`, `SubtitleSyncSpec.lean`).
+- **Night mode, a full Dialogue boost and Remove black bars (iPhone and iPad):** the player's Audio menu has *Night mode*, and
+  *Dialogue boost* now evens out loud and quiet speech too: both use the Windows app's own filters. *Remove black bars* in
+  Picture enlarges a film whose bars are part of the video until the picture reaches the screen's edges, up to twice the size. When
+  the picture opens up (IMAX scenes) it shows in full at once; wider bars have to stay 4 seconds first. Subtitles move
+  up by what is cut below the picture, except styled (ASS) and picture ones, which keep the file's place. It's only offered
+  when the player can measure the bars. The video layer's clock now runs by itself, as the new mpv build stamps its frames with it,
+  and picture in picture gets its place from that clock. Needs Vera's own build of MPVKit
+  ([Oldales/MPVKit](https://github.com/Oldales/MPVKit)), which adds the sound filters and the measuring
+  (`ios/Dxbi/Player/PlayerControlsModel.swift`, `MPV.swift`, `Playback.swift`, `PictureInPicture.swift`,
+  `PlayerControlsSpec.lean` sections 9 and 10, `vera/test/platform/ios-sound.test.mjs`).
 - **Faster dub and borrowed-subtitle switching with fewer reloads (Android phone, tablet & TV):**
   - **Fewer audio reloads:** switching between own audio tracks no longer reloads when a kept whole track is silent near the playhead
     or still filling right after a seek (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`), Opus's 80 ms preroll lowers `floorUs` as earlier
@@ -208,6 +218,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   never skipped by themselves: that would mark the episode watched. A long *Opening* (over 3 minutes) is a film's first
   scene, not an intro. Damaged chapters are left out and the video plays as before (`VeraChapters.kt`, `VeraMkv.kt`, `PhoneHooks.kt`,
   `PlayerActivity.kt`, `PlayerControls.kt`, `SeekLine.kt`, `PhoneControls.kt`, `ChaptersSpec.lean`).
+- **Films play at their own frame rate on Android TV and Fire TV:** a 24 fps film no longer judders at 60 Hz. The TV changes to
+  the film's rate, at the same resolution and with the HDR it had, before the first picture: the screen goes black for a moment,
+  and picture and sound wait for it (5 s at most). The next episode at the same rate starts without that, and the TV goes back
+  to its own rate when you leave. Coming back to a paused film asks the TV again, and the film waits for it again. It's only on when
+  the TV's *Match content frame rate* is on *Always* (Android 12 and newer). Older TVs and Fire TVs can't tell Vera that, so they get
+  a switch of their own: *Settings → Player → Match the film's frame rate*, off by default. A file that doesn't say its rate plays
+  as before (`VeraFilmMode.kt`, `VeraFilmDisplay.kt`, `VeraMkv.kt`, `TvFrameRateSpec.lean`).
 - **Play goes back to the better copy once its link works again (Android phone, tablet & TV, iPhone & iPad):** a link that
   failed once was skipped for that title for ever, so Play stayed on a worse copy. A link the server refused (403, 404, 410) is now
   skipped for a day, a broken file or one the decoder can't play for 30 days. Play Next skips them too, and failing again renews the wait.

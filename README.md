@@ -40,6 +40,7 @@
 - **Your phone as the TV's remote.** Pick 4K, 1080p or 720p, fix the subtitles from the couch, and move the film from phone to TV and back without losing your place. *(Android phone)*
 - **Anime signs** in their own fonts and colours, right where they belong.
 - **Chapters** from MKV files, right in the seek bar and a jump list on phone and TV. *(Android)*
+- **Films at 24 frames a second**, not squeezed into the TV's 60. No more stutter when the camera pans. *(Android TV and Fire TV, once you allow it in the TV's settings)*
 - **Film series in order.** A film's page shows the others, so you know which one comes next.
 - **Shows the catalog chopped into pieces**, put back together. Power Rangers is one show again. *(Android phone)*
 - **Not the film it said it was?** Mark it as the wrong video once, and that file stays hidden on all your devices.
@@ -173,7 +174,7 @@ Vera is a fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio). notdxbi buil
 
 **What does the heavy lifting:**
 
-- **Playing video:** [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [Media3](https://github.com/androidx/media), [MPVKit](https://github.com/mpvkit/MPVKit) in [Streamyfin's build](https://github.com/streamyfin/MPVKit), and [Jellyfin's](https://github.com/jellyfin/jellyfin-androidx-media) audio decoder
+- **Playing video:** [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [Media3](https://github.com/androidx/media), [MPVKit](https://github.com/mpvkit/MPVKit) in [our fork](https://github.com/Oldales/MPVKit) of [Streamyfin's build](https://github.com/streamyfin/MPVKit), and [Jellyfin's](https://github.com/jellyfin/jellyfin-androidx-media) audio decoder
 - **Hearing when someone talks**, so subtitles can sync: [Silero VAD](https://github.com/snakers4/silero-vad)
 - **Drawing anime signs:** [libass](https://github.com/libass/libass) and [libass-android](https://github.com/peerless2012/libass-android)
 - **Sharper anime:** [Anime4K](https://github.com/bloc97/Anime4K)

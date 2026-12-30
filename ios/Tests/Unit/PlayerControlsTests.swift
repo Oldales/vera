@@ -157,13 +157,151 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(PlayerControlsModel.effectiveSubtitleScale(styleSizePercent: nil, factor: 1.0), 1.0, accuracy: 0.001)
     }
 
+    // MARK: - Remove black bars (`PlayerControlsSpec` Section 9)
+
+    private func bars(_ raw: String, aspect: Double = 0) throws -> PlayerControlsModel.MeasuredBars {
+        try XCTUnwrap(PlayerControlsModel.MeasuredBars(raw, aspect: aspect), raw)
+    }
+
+    func testMeasuredBarsAreReadAsMpvSaysThem() throws {
+        let film = try bars("\"138 138 0 0 1920 1080\"")
+        XCTAssertEqual(film.upright, 138.0 / 1080, accuracy: 0.0001)
+        XCTAssertEqual(film.sideways, 0)
+        XCTAssertEqual(film.aspect, 1920.0 / 1080, accuracy: 0.0001)
+        // pixels that aren't square: mpv's own shape counts
+        XCTAssertEqual(try bars("0 0 0 0 720 480", aspect: 1.7778).aspect, 1.7778)
+        // dark on one side only is the picture's own
+        XCTAssertEqual(try bars("138 0 40 0 1920 1080").upright, 0)
+        for broken in ["", "\"\"", "1 2 3", "0 0 0 0 0 1080", "-1 0 0 0 1920 1080", "540 540 0 0 1920 1080", "null"] {
+            XCTAssertNil(PlayerControlsModel.MeasuredBars(broken, aspect: 1), broken)
+        }
+    }
+
+    func testBlackBarsGoAtOnceAndNeverLeaveAnOpenPictureCut() throws {
+        var cut = PlayerControlsModel.BlackBars()
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 100)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+        // the picture opens up: shown in full at once
+        cut.hear(try bars("0 0 0 0 1920 1080"), now: 200)
+        XCTAssertEqual(cut.upright.width, 0)
+        // bars again: only once they've stayed
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 300)
+        cut.settle(now: 303.9)
+        XCTAssertEqual(cut.upright.width, 0)
+        // (the narrowest of what was seen meanwhile)
+        cut.hear(try bars("150 150 0 0 1920 1080"), now: 303.95)
+        cut.settle(now: 304)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 305)
+        cut.settle(now: 310)
+        // a dark moment that passes changes nothing
+        cut.hear(try bars("300 300 0 0 1920 1080"), now: 400)
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 402)
+        cut.settle(now: 500)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+        // nor does a pixel or two
+        cut.hear(try bars("136 136 0 0 1920 1080"), now: 600)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+    }
+
+    /** A dissolve goes by narrower bars on its way. mpv says each width once, so the last one has to be remembered */
+    func testBarsThatStayAllGoInTheEnd() throws {
+        var cut = PlayerControlsModel.BlackBars()
+        cut.hear(try bars("0 0 0 0 1920 1080"), now: 0)
+        cut.hear(try bars("20 20 0 0 1920 1080"), now: 10)
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 11)
+        cut.settle(now: 14)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 20.0 / 1080, accuracy: 0.0001)
+        cut.settle(now: 17)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 20.0 / 1080, accuracy: 0.0001, "they stay as long as any")
+        cut.settle(now: 18)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+        XCTAssertNil(cut.upright.waiting)
+        // the stream is opened again: what was waited for has its whole wait to do again
+        cut.hear(try bars("200 200 0 0 1920 1080"), now: 19)
+        cut.waitAnew(now: 22)
+        cut.settle(now: 25)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+        cut.settle(now: 26)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 200.0 / 1080, accuracy: 0.0001)
+    }
+
+    func testAPictureThatOpensUpIsShownWholeWhileWiderBarsAreWaitedFor() throws {
+        var cut = PlayerControlsModel.BlackBars()
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 0)
+        cut.hear(try bars("200 200 0 0 1920 1080"), now: 20)
+        cut.hear(try bars("0 0 0 0 1920 1080"), now: 21)
+        cut.settle(now: 30)
+        XCTAssertEqual(cut.upright.width, 0)
+    }
+
+    func testBlackBarsScaleFillsTheScreenWithThePictureOnly() throws {
+        let phone = CGSize(width: 852, height: 393)
+        func scale(_ raw: String, _ fit: Playback.Fit, on screen: CGSize) throws -> Double {
+            var cut = PlayerControlsModel.BlackBars()
+            cut.hear(try bars(raw), now: 0)
+            return cut.scale(shown: fit.shown(aspect: cut.aspect, on: screen), on: screen)
+        }
+        // 2.39:1 in a 16:9 file: until it reaches the phone's sides
+        XCTAssertEqual(try scale("138 138 0 0 1920 1080", .fit, on: phone), 852 / (393 * 16.0 / 9), accuracy: 0.001)
+        // filling the screen it already does
+        XCTAssertEqual(try scale("138 138 0 0 1920 1080", .fill, on: phone), 1, accuracy: 0.001)
+        // held upright, the sides are the screen's: nothing to gain
+        XCTAssertEqual(try scale("138 138 0 0 1920 1080", .fit, on: CGSize(width: 393, height: 852)), 1, accuracy: 0.001)
+        // 4:3 in a 16:9 file on an iPad: until the picture fills it
+        XCTAssertEqual(try scale("0 0 240 240 1920 1080", .fit, on: CGSize(width: 1024, height: 768)), 4.0 / 3, accuracy: 0.001)
+        XCTAssertEqual(try scale("0 0 0 0 1920 1080", .fit, on: phone), 1, accuracy: 0.001)
+        XCTAssertEqual(try scale("400 400 700 700 1920 1080", .fit, on: phone), 2, accuracy: 0.001)
+        // nothing measured yet
+        XCTAssertEqual(PlayerControlsModel.BlackBars().scale(shown: phone, on: phone), 1)
+    }
+
+    /** Subtitles are drawn into the picture: what's cut below it lifts them */
+    func testSubtitlesStayOnTheScreenWhenBlackBarsGo() throws {
+        func lift(_ raw: String, _ fit: Playback.Fit, on screen: CGSize) throws -> Int {
+            var cut = PlayerControlsModel.BlackBars()
+            cut.hear(try bars(raw), now: 0)
+            return cut.subtitleLift(shown: fit.shown(aspect: cut.aspect, on: screen), on: screen)
+        }
+        let phone = CGSize(width: 852, height: 393)
+        // 2.39:1 in a 16:9 file, 1.219 times as large: 9% of the picture is below the edge
+        XCTAssertEqual(try lift("138 138 0 0 1920 1080", .fit, on: phone), 65)
+        // filling the screen cuts the same without being enlarged
+        XCTAssertEqual(try lift("138 138 0 0 1920 1080", .fill, on: phone), 65)
+        // nothing below the edge
+        XCTAssertEqual(try lift("138 138 0 0 1920 1080", .fit, on: CGSize(width: 393, height: 852)), 0)
+        XCTAssertEqual(try lift("0 0 0 0 1920 1080", .fit, on: phone), 0)
+        XCTAssertEqual(PlayerControlsModel.BlackBars().subtitleLift(shown: phone, on: phone), 0)
+        XCTAssertEqual(PlayerControlsModel.BlackBars().subtitleLift(shown: .zero, on: .zero), 0)
+    }
+
+    func testRemoveBlackBarsIsOfferedWhereItCanBeMeasured() {
+        XCTAssertEqual(PlayerControlsModel.PictureZoom.choices(canMeasure: true).map(\.label), ["Off", "Remove black bars", "110%", "125%", "133%"])
+        XCTAssertFalse(PlayerControlsModel.PictureZoom.choices(canMeasure: false).contains(.auto))
+        XCTAssertEqual(PlayerControlsModel.PictureZoom.auto.summaryName, "no black bars")
+    }
+
+    // MARK: - The layer's clock and picture in picture (`PlayerControlsSpec` Section 10)
+
+    func testPictureInPictureFollowsThePlaceOnARunningClock() {
+        let start = PiPClock.rangeStart(clock: 100_010, position: 600)
+        // it counts on by itself at normal speed
+        XCTAssertFalse(PiPClock.needsRange(paused: false, clock: 100_070, rangeStart: start, sentPosition: 600, position: 660))
+        // twice as fast, a wait for the network and a jump don't
+        XCTAssertTrue(PiPClock.needsRange(paused: false, clock: 100_011, rangeStart: start, sentPosition: 600, position: 602))
+        XCTAssertTrue(PiPClock.needsRange(paused: false, clock: 100_011, rangeStart: start, sentPosition: 600, position: 600))
+        // paused it holds its place, whatever the clock does
+        XCTAssertFalse(PiPClock.needsRange(paused: true, clock: 100_500, rangeStart: start, sentPosition: 600, position: 600))
+        XCTAssertTrue(PiPClock.needsRange(paused: true, clock: 100_010, rangeStart: start, sentPosition: 600, position: 630))
+    }
+
     // MARK: - Sound modes, qualities, stats, formatting & overlay mutual exclusion
 
     func testSoundModesQualitiesStatsFormattingAndOverlayExclusion() {
         XCTAssertEqual(PlayerControlsModel.SoundMode.normal.mpvAudioFilter, "")
-        // (MPVTests plays a sound through the filters themselves; a saved mode there isn't any more is Normal)
-        XCTAssertEqual(PlayerControlsModel.SoundMode.allCases.map(\.label), ["Normal", "Dialogue boost"])
-        XCTAssertNil(PlayerControlsModel.SoundMode(rawValue: "Night mode"))
+        // (MPVTests plays a sound through the filters themselves; the names are saved, and Android's)
+        XCTAssertEqual(PlayerControlsModel.SoundMode.allCases.map(\.label), ["Normal", "Dialogue boost", "Night mode"])
+        XCTAssertEqual(PlayerControlsModel.SoundMode(rawValue: "Night mode"), .nightMode)
 
         let payload: JSON = [
             "qualities": [
