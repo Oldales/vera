@@ -214,8 +214,14 @@ const VERA_AUDIO_NAMES = {
   Greek: ["ell"], Romanian: ["ron"], Bulgarian: ["bul"], Serbian: ["srp"], Croatian: ["hrv"], Slovenian: ["slv"], Hebrew: ["heb"],
   Arabic: ["ara"], Thai: ["tha"], Vietnamese: ["vie"], Indonesian: ["ind"], Malay: ["msa"], Filipino: ["fil"], Persian: ["fas"],
   Lithuanian: ["lit"], Latvian: ["lav"], Estonian: ["est"],
+  Tamil: ["tam"], Telugu: ["tel"], Malayalam: ["mal"], Kannada: ["kan"], Bengali: ["ben"], Marathi: ["mar"], Punjabi: ["pan"],
+  Gujarati: ["guj"], Urdu: ["urd"],
 };
 const MOST_COPIES = 4;
+const MOST_SUBTITLE_COPIES = 8;
+const NON_MKV_EXT = /\.(?:mp4|m4v|mov|avi|webm|ts|m2ts|wmv|flv|mpg|mpeg)(?:[?#]|$)/i;
+const MKV_HINT = /\.mkv(?:[?#]|$)|\bmkv\b/i;
+const SUB_HINT = /\b(?:multi[\s._-]*subs?|subs?|subtitled?|ass|ssa|fansub|web[\s._-]*dl|nf|dsnp|atvp|amzn|hmax)\b/i;
 
 const veraAudioSpeaks = (x, name) => !!(x && x.d && Array.isArray(x.d.langs) && x.d.langs.includes(name));
 const veraAudioKey = (link) => String(link || "").replace(/^#/, "").split("?")[0];
@@ -298,7 +304,172 @@ function veraAudioSwitch(items, name, opts) {
   const picked = list.length ? opts.choose(list) : null;
   return (picked && picked.item) || null;
 }
+
+// MKV copies eligible to lend indexed text subtitles and ASS fonts (BorrowSubtitleSpec.lean).
+// Excludes known non-MKV containers, uncached copies (when the list marks cached ones), torrents, HLS/DASH,
+// CAM/clip/offTitle releases, and anything failing the live 18+ verdict. Returns up to MOST_SUBTITLE_COPIES
+// ranked best first: the phone opens at most two that nobody opened yet. [opts.opened]: links it has already read the index
+// of (for their sound), which cost it nothing, so they go in front, also of the same file from another addon.
+function veraSubtitleCopies(items, opts) {
+  const here = veraAudioKey(opts.playing);
+  const now = (items || []).find((x) => veraAudioKey(veraAudioLink(x)) === here);
+  const source = now && now.d ? now.d.source : "WEB";
+  const marked = (items || []).some((x) => x && x.d && x.d.instant);
+  const links = Array.isArray(opts.opened) ? opts.opened : [];
+  const opened = (x) => links.includes(x.st.url);
+  const seen = new Set();
+  const isNotMkv = (x) => {
+    const url = (x.st && x.st.url) || "";
+    const file = (x.st && x.st.behaviorHints && x.st.behaviorHints.filename) || "";
+    if (MKV_HINT.test(file) || MKV_HINT.test(url)) return false;
+    return NON_MKV_EXT.test(file) || NON_MKV_EXT.test(url);
+  };
+  const labelText = (x) => [
+    x.st && x.st.behaviorHints && x.st.behaviorHints.filename,
+    x.st && x.st.title,
+    x.st && x.st.name,
+  ].filter(Boolean).join(" ");
+  const order = (x) => {
+    const text = labelText(x);
+    const d = x.d || {};
+    const size = d.rate > 16 ? 1 : d.rate >= 1 ? 0 : 2;
+    return [
+      opened(x) ? 0 : 1,
+      d.source === source ? 0 : 1,
+      SUB_HINT.test(text) ? 0 : 1,
+      MKV_HINT.test(text) || MKV_HINT.test(x.st.url || "") ? 0 : 1,
+      size,
+      d.lesser ? 1 : 0,
+      d.rate || 99,
+    ];
+  };
+  return (items || [])
+    .filter((x) => veraAudioKey(veraAudioLink(x)) !== here && veraAudioLends(x, opts, marked) && (opened(x) || !isNotMkv(x)))
+    .map((x) => ({ x, by: order(x) }))
+    .sort((a, b) => { for (let i = 0; i < a.by.length; i++) if (a.by[i] !== b.by[i]) return a.by[i] - b.by[i]; return 0; })
+    .filter(({ x }) => { const key = (opts.dedupe && opts.dedupe(x)) || x.st.url; if (seen.has(key)) return false; seen.add(key); return true; })
+    .slice(0, MOST_SUBTITLE_COPIES)
+    .map(({ x }) => {
+      const asks = x.st.behaviorHints && x.st.behaviorHints.proxyHeaders && x.st.behaviorHints.proxyHeaders.request;
+      const headers = {};
+      for (const [k, v] of Object.entries(asks && typeof asks === "object" ? asks : {})) if (v != null) headers[k] = String(v);
+      return { url: x.st.url, headers };
+    });
+}
 /* VERA:END vera/playback/borrow-audio.js */
+/* VERA:BEGIN vera/playback/seek-preview.js */
+// Zero-server seek previews (Android phone: SeekPreviewRules.kt, SeekPreviewController.kt; vera/proofs/SeekPreviewSpec.lean).
+// Picks small, cached, 8-bit SDR H.264/HEVC copies (<= 720p, <= 5.0 Mb/s) — or the playing video itself when it already
+// meets those limits — so the player can decode single keyframes with a software decoder while dragging the seek bar.
+// Reuses veraAudioList's live 18+ verdict, viewer check, and stream-rule filter.
+
+const VERA_SEEK_MOST_COPIES = 4;
+const VERA_SEEK_MAX_RES = 720;
+const VERA_SEEK_MAX_RATE = 5.0;
+
+const VERA_SEEK_BAD_HDR = /\b(?:hdr10\+?|hdr|hlg|dovi|dolby[ ._-]?vision|dv|10[ ._-]?bit|hi10p?|main[ ._-]?10)\b/i;
+const VERA_SEEK_BAD_CODEC = /\b(?:av1|vp9|vp8|mpeg[ ._-]?2|xvid|divx|wmv|vc[ ._-]?1)\b/i;
+const VERA_SEEK_HEVC = /\b(?:hevc|h\.?265|x265)\b/i;
+const VERA_SEEK_AVC = /\b(?:avc|h\.?264|x264)\b/i;
+
+const veraSeekKey = (link) => String(link || "").replace(/^#/, "").split("?")[0];
+const veraSeekLink = (x) => (x && x.st && x.st.deepLinks && x.st.deepLinks.player) || "";
+
+function veraSeekText(x) {
+  const st = (x && x.st) || {};
+  const d = (x && x.d) || {};
+  const fn = st.behaviorHints && st.behaviorHints.filename;
+  return [d.codec, d.format, d.hdrType, st.name, st.title, st.description, fn]
+    .filter((v) => typeof v === "string" && v.length > 0)
+    .join(" ");
+}
+
+function veraSeekCodecOf(x) {
+  const text = veraSeekText(x);
+  if (VERA_SEEK_BAD_CODEC.test(text)) return "";
+  if (VERA_SEEK_HEVC.test(text)) return "hevc";
+  if (VERA_SEEK_AVC.test(text)) return "h264";
+  return "unknown";
+}
+
+function veraSeekHdrSafe(x) {
+  const d = (x && x.d) || {};
+  if (d.hdr || d.dv || d.dolbyVision) return false;
+  if (typeof d.hdrType === "string" && d.hdrType.trim() && d.hdrType.trim().toLowerCase() !== "sdr") return false;
+  if (VERA_SEEK_BAD_HDR.test(veraSeekText(x))) return false;
+  return true;
+}
+
+// Nobody asked for these copies: one that doesn't say it's cached could start a download at the debrid service, so it's left alone
+// (SeekPreviewSpec `mayOpen`). The one that plays is open already.
+function veraSeekEligible(x, opts, self) {
+  if (!x || !x.d || !veraSeekLink(x)) return false;
+  if (x.torrent) return false;
+  const d = x.d;
+  if (d.source === "CAM" || d.pending || d.clip || d.offTitle) return false;
+  if (!opts.allowed || !opts.allowed(x)) return false;
+  if (!d.instant && !self) return false;
+  const url = x.st && x.st.url;
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return false;
+  if (/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(url)) return false;
+  if (!(typeof d.res === "number" && Number.isFinite(d.res) && d.res > 0 && d.res <= VERA_SEEK_MAX_RES)) return false;
+  if (!(typeof d.rate === "number" && Number.isFinite(d.rate) && d.rate > 0 && d.rate <= VERA_SEEK_MAX_RATE)) return false;
+  if (!veraSeekHdrSafe(x)) return false;
+  if (!veraSeekCodecOf(x)) return false;
+  return true;
+}
+
+// Preference: 480p H.264 -> 480p HEVC -> 720p HEVC -> 720p H.264 (lower CPU/bandwidth first).
+function veraSeekTier(res, codec) {
+  if (res <= 540) return codec === "h264" ? 0 : codec === "hevc" ? 1 : 2;
+  return codec === "hevc" ? 3 : codec === "h264" ? 4 : 5;
+}
+
+function veraSeekPreviewCopies(items, opts = {}) {
+  const here = veraSeekKey(opts.playing);
+  const all = Array.isArray(items) ? items : [];
+  const now = all.find((x) => veraSeekKey(veraSeekLink(x)) === here);
+  const source = (now && now.d && now.d.source) || "WEB";
+  const isSelf = (x) => !!here && veraSeekKey(veraSeekLink(x)) === here;
+  const seen = new Set();
+
+  return all
+    .filter((x) => veraSeekEligible(x, opts, isSelf(x)))
+    .map((x) => {
+      const self = isSelf(x);
+      const codec = veraSeekCodecOf(x);
+      return {
+        x,
+        self,
+        codec,
+        by: [
+          self ? 0 : 1,
+          x.d.source === source ? 0 : 1,
+          veraSeekTier(x.d.res, codec),
+          x.d.lesser ? 1 : 0,
+          x.d.rate,
+        ],
+      };
+    })
+    .sort((a, b) => {
+      for (let i = 0; i < a.by.length; i++) if (a.by[i] !== b.by[i]) return a.by[i] - b.by[i];
+      return 0;
+    })
+    .filter(({ x }) => {
+      const key = (opts.dedupe && opts.dedupe(x)) || x.st.url;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, VERA_SEEK_MOST_COPIES)
+    .map(({ x, self, codec }) => {
+      const asks = x.st.behaviorHints && x.st.behaviorHints.proxyHeaders && x.st.behaviorHints.proxyHeaders.request;
+      const headers = {};
+      for (const [k, v] of Object.entries(asks && typeof asks === "object" ? asks : {})) if (v != null) headers[k] = String(v);
+      return { url: x.st.url, headers, res: x.d.res, rate: x.d.rate, codec, self };
+    });
+}
+/* VERA:END vera/playback/seek-preview.js */
 /* VERA:BEGIN vera/core/episodes.js */
 // Episode progression and Up Next timing helpers (pure, directly importable ES module).
 // Synced into dxbi.plugin.js via `node vera/sync-modules.mjs`.
@@ -5369,6 +5540,9 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     [/\b(?:german|deutsch)\b/i, "German"], [/\b(?:spanish|castellano|espa[nñ]ol)\b/i, "Spanish"], [/\blatino\b/i, "Spanish (Latino)"],
     [/\brussian\b/i, "Russian"], [/\bhindi\b/i, "Hindi"], [/\bjapanese\b/i, "Japanese"], [/\bkorean\b/i, "Korean"],
     [/\bportugu[eê]se?\b/i, "Portuguese"], [/\bpolish\b/i, "Polish"], [/\bturkish\b/i, "Turkish"], [/\barabic\b/i, "Arabic"],
+    // (many Indian releases name their subtitles the same way: those say nothing of the sound)
+    ...["Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Marathi", "Punjabi", "Gujarati", "Urdu"]
+      .map((name) => [new RegExp(`\\b${name}\\b(?![\\s._-]*(?:e?subs?|subtitles?|subbed)\\b)`, "i"), name]),
   ];
   const QUALITY_LABEL = { 2160: "4K", 1440: "1440p", 1080: "1080p", 720: "720p", 480: "SD", 0: "Unknown" };
   const SOURCE_RANK = { Remux: 4, BluRay: 3, WEB: 2, HDTV: 1, Other: 0, CAM: -10 };
@@ -5874,11 +6048,21 @@ function veraSoundOf(text) {
   return "";
 }
 
+// What a Dolby Vision stream's name says besides that, for decodesDv. A file's own name that says Dolby Vision is the only one
+// asked: a folder, a season pack or an addon's badge may tell of other files. Its last part, after the dash, is who made it.
+function veraBesideDv(text, fname) {
+  const file = fname.split(/[\\/]/).pop();
+  const own = /\b(?:dv|dovi|dolby[ ._-]?vision)\b/i.test(file) ? file.replace(/-[a-z0-9]+(?:\.[a-z0-9]{2,4})?$/i, "") : text;
+  const says = own.replace(/\bno[nt]?[ ._-]?hdr\w*|\bdvd[ ._-]?remux\b/gi, " ");
+  return { nameSaysHdr: /\b(?:hdr(?:10(?:p(?:lus)?)?)?|hlg)\b/i.test(says), nameSaysRemux: /\b(?:bd|uhd)?remux\b/i.test(says) };
+}
+
 // Extra stream traits read with optional filename + runtime metadata (REV 91):
 // - webRip: distinguishes re-encoded WEBRip from untouched WEB-DL while letting explicit filename WEB-DL override
 //   mislabeled addon badges (e.g. MediaFusion/Peerflix tagging AMZN.WEB-DL-NTb as WEBRip).
 // - losslessAudio: TrueHD or DTS-HD MA/X (downmixed on phones, adds 3-6 Mbit/s with no phone benefit).
 // - rate / rateEst: runtime-estimated or sanity-checked bitrate.
+// - nameSaysHdr / nameSaysRemux: said besides Dolby Vision, for decodesDv (`hdr` and `source` are what the lists show and rank by).
 function veraExtra(text, size, source, res, extra) {
   const ex = extra && typeof extra === "object" ? extra : null;
   const rawFname = ex && ex.filename ? String(ex.filename) : "";
@@ -5893,7 +6077,7 @@ function veraExtra(text, size, source, res, extra) {
   const audioText = fname ? text + "\n" + fname : text;
   const losslessAudio = /\b(?:true[ .-]?hd|dts[ .-]?hd|dts[ .-]?(?:ma|x))\b/i.test(audioText);
   const info = veraRateInfo(text, size, ex ? { ...ex, res } : { res });
-  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip };
+  return { rate: info.rate, rateEst: info.rateEst, webRip, losslessAudio, sound: veraSoundOf(audioText), clip: info.clip, ...veraBesideDv(audioText, fname) };
 }
 
 // Map ISO audio language codes (Stremio profile settings) or language names to describeStream's canonical names
@@ -5926,6 +6110,15 @@ const VERA_LANG_MAP = {
   th: "Thai", tha: "Thai", thai: "Thai",
   vi: "Vietnamese", vie: "Vietnamese", vietnamese: "Vietnamese",
   id: "Indonesian", ind: "Indonesian", indonesian: "Indonesian",
+  ta: "Tamil", tam: "Tamil", tamil: "Tamil",
+  te: "Telugu", tel: "Telugu", telugu: "Telugu",
+  ml: "Malayalam", mal: "Malayalam", malayalam: "Malayalam",
+  kn: "Kannada", kan: "Kannada", kannada: "Kannada",
+  bn: "Bengali", ben: "Bengali", bengali: "Bengali",
+  mr: "Marathi", mar: "Marathi", marathi: "Marathi",
+  pa: "Punjabi", pan: "Punjabi", punjabi: "Punjabi",
+  gu: "Gujarati", guj: "Gujarati", gujarati: "Gujarati",
+  ur: "Urdu", urd: "Urdu", urdu: "Urdu",
 };
 
 function veraDesiredLangs(profile, meta, opts = null) {
@@ -6397,12 +6590,20 @@ function createStreamPicker(deps = {}) {
       if ((x.d.langs || []).some((l) => foreign.some((f) => this.langMatch(l, f)))) return 3;
       return this.langFit(x.d, options).tier + 1;
     },
+    // (PickerSpec.lean's decodesDv) A Dolby Vision stream: a remux (Profile 7) or one that says HDR too (mostly Profile 8) has a
+    // plain HDR picture under it, which the Android player shows without Dolby Vision. Dolby Vision alone (mostly Profile 5) hasn't.
+    // Apps from before dv5, dv7 and dv8 can't do that, and a TV isn't sure to: for those, as before.
+    decodesDv(d, dev) {
+      if (this.casting || ![dev.dv5, dev.dv7, dev.dv8].every((x) => typeof x === "boolean")) return dev.dv !== false;
+      if (!d.nameSaysHdr && !d.nameSaysRemux) return dev.dv5;
+      return (d.nameSaysRemux ? dev.dv7 : dev.dv8) || !(d.res >= 2160 && dev.hevc4k10 === false);
+    },
     // Whether this device itself can decode it
     decodes(d) {
       const dev = this.device();
       if (!dev) return true;
       if (this.failsHere(d)) return false;
-      if (d.dv && dev.dv === false) return false;
+      if (d.dv && !this.decodesDv(d, dev)) return false;
       if (d.codec === "HEVC" && d.res >= 2160 && dev.hevc4k10 === false) return false;
       if (d.codec === "AV1" && dev.av1 === false) return false;
       if (d.codec === "VC-1" && dev.vc1 === false) return false;
@@ -9050,10 +9251,27 @@ function createRouteHealth(deps = {}) {
       if (!p) return;
       if (p.lost) this.recordTransientRoute(p.videoId, p.item.st.deepLinks.player, p.viewer); // (not the first pick right after)
       this.track(p.videoId, p.metaId, p.film, item, false);
+      if (p.lent && this.pending) this.pending.lent = p.lent;
     },
     switched(item, playbackId) {
       const p = playbackId ? this.resumed.get(playbackId) : this.pending;
-      if (p && item && p.gen === this.accountGen) this.pending = { ...p, item };
+      if (p && item && p.gen === this.accountGen) this.pending = { ...p, item, lent: null };
+    },
+    // (SlowStartSpec.lean, section 6: a switch the connection asked for, not the viewer. [item] plays now, and what they
+    // had chosen stays what the next episode goes by. Not known here: nothing is kept, nor blamed on the stream left)
+    lend(item, playbackId) {
+      const p = playbackId ? this.resumed.get(playbackId) : this.pending;
+      const before = this.pending;
+      this.pending = p && item && p.gen === this.accountGen ? { ...p, item, manual: false, lent: p.lent || { item: p.item } } : null;
+      return this.pending && { before, now: this.pending };
+    },
+    // (the switch came to nothing, so [lent] never played. Unless something was told of it meanwhile)
+    unlend(lent) {
+      if (lent && this.pending === lent.now) this.pending = lent.before;
+    },
+    lentFrom(videoId) {
+      const p = this.pending;
+      return (p && p.lent && p.videoId === videoId && p.gen === this.accountGen && p.lent) || null;
     },
     closed(played, failed, opts) {
       const o = opts && typeof opts === "object" ? opts : null;
@@ -9072,6 +9290,13 @@ function createRouteHealth(deps = {}) {
       const curViewer = getViewer();
       const targetViewer = p.viewer || (o && o.viewer) || curViewer;
       if (o && o.viewer && p.viewer && o.viewer !== p.viewer) return null;
+      if (played && p.lent) {
+        // (nothing of the stream itself is kept, but the sound picked under it is their choice: SlowStartSpec.lean, section 6)
+        const lang = o && typeof o.heard === "string" ? o.heard.trim() : "";
+        if (lang && !p.film && p.metaId && (!targetViewer || targetViewer === curViewer)) rememberHeard(p.metaId, lang);
+        // (like: the stream they had, which the next episode goes by)
+        return fromResumed ? null : { videoId: p.videoId, manual: p.manual, lent: true, like: p.lent.item && p.lent.item.st };
+      }
       const all = this.all(targetViewer);
       const rawRoute = p.item && p.item.st && p.item.st.deepLinks ? p.item.st.deepLinks.player : "";
       const link = this.key(rawRoute);
@@ -9219,6 +9444,7 @@ function createLinkProber(deps = {}) {
               }
               if (!why && hasRaw) {
                 this.rememberMime(url, this.detectMime(res.type, res.start));
+                if (meta && res.status >= 200 && res.status < 300) meta.answered = true;
               }
               return why;
             }
@@ -9249,6 +9475,7 @@ function createLinkProber(deps = {}) {
         const why = this.verdict({ status: r.status, total, type, start }, item.d);
         if (!why && r.status >= 200 && r.status < 400) {
           this.rememberMime(url, this.detectMime(type, start));
+          if (meta) meta.answered = true;
         }
         return why;
       } catch (_) {
@@ -9309,7 +9536,7 @@ function createLinkProber(deps = {}) {
           return why;
         })
         .catch(() => "");
-      this.known.set(url, { at: now, answer });
+      this.known.set(url, { at: now, answer, meta });
       if (this.known.size > 200) this.known.delete(this.known.keys().next().value);
       return answer;
     },
@@ -9337,6 +9564,14 @@ function createLinkProber(deps = {}) {
       const url = item && item.st && item.st.url;
       const k = typeof url === "string" ? this.known.get(url) : null;
       return k && nowFn() - k.at < 60000 ? k.answer : this._startProbe(item);
+    },
+    isKnown(item) {
+      const k = this.known.get(item?.st?.url);
+      return !!k && nowFn() - k.at < 60000;
+    },
+    // Whether the file itself came back: an empty answer above also means "not known", which plays but promises nothing
+    answered(item) {
+      return this.isKnown(item) && this.known.get(item.st.url).meta?.answered === true;
     },
     async reached(url) {
       const ctl = AbortCtl ? new AbortCtl() : { signal: { aborted: false }, abort() { this.signal.aborted = true; } };
@@ -9411,6 +9646,100 @@ function createLinkProber(deps = {}) {
       this.mimeMap.clear();
     },
   };
+}
+
+// (Try another source, and the lighter copy a loading screen offers: PreparedSwitchSpec.lean) No button shows before the
+// copy it starts has answered. Copies are asked one after the other, never two at once on a slow line.
+const MAX_SWITCH_PROBES_PER_OFFER = 3;
+const MAX_SWITCH_PROBES_PER_PLAYBACK = 6;
+
+function veraUrlHost(url) {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return "";
+  try { return new URL(url).hostname.toLowerCase(); } catch (_) { return ""; }
+}
+
+/**
+ * Whether [cand] is another server than [cur]'s, like compared with like (sourceTier in the proof): 1 the files come from
+ * two hosts, 2 the links are at two hosts, 3 one proxy whose file host isn't known before it's asked, 4 one server, another
+ * addon: only when that sends nothing at all ([sameServer]). 0: no other source.
+ */
+function veraCompareSource(cur, curResolved, cand, candResolved, sameServer = false) {
+  const [a, b] = [veraUrlHost(cur?.st?.url), veraUrlHost(cand?.st?.url)];
+  const [x, y] = [veraUrlHost(curResolved), veraUrlHost(candResolved)];
+  if (!a || !b) return 0;
+  if (x && y) {
+    if (x !== y) return 1;
+  } else if (a !== b) {
+    return 2;
+  } else if (x) {
+    return 3;
+  }
+  return sameServer && (a !== b || (cur.addon || "") !== (cand.addon || "")) ? 4 : 0;
+}
+
+/**
+ * The copies "Try another source" may start, best first: the very same file ([sameFile]), then the other server's tier,
+ * then about the same bitrate, then the picker's order. Always the quality that plays, never one that was tried.
+ */
+function rankSourceCandidates(items, currentItem, { tried = [], resolvedOf = () => "", sameFile = () => false, sameServer = false, orderFn = (list) => list } = {}) {
+  if (!currentItem || !Array.isArray(items)) return [];
+  const key = (link) => String(link || "").replace(/^#/, "").split("?")[0];
+  const linkOf = (x) => key(x?.st?.deepLinks?.player);
+  const seen = new Set([...tried.map(key), linkOf(currentItem)]);
+  const curResolved = resolvedOf(currentItem.st.url || "");
+  const rate = currentItem.d.rate || 0;
+  return orderFn(items.filter((x) => x && x !== currentItem && x.d && !x.d.offTitle && x.d.res > 0 && x.d.res === currentItem.d.res && linkOf(x) && !seen.has(linkOf(x))))
+    .map((item, idx) => ({
+      item, idx, same: sameFile(item) ? 0 : 1,
+      tier: veraCompareSource(currentItem, curResolved, item, resolvedOf(item.st.url || ""), sameServer),
+      near: rate > 0 && item.d.rate >= rate * 0.75 && item.d.rate <= rate * 1.25 ? 0 : 1,
+    }))
+    .filter((r) => r.tier)
+    .sort((a, b) => a.same - b.same || a.tier - b.tier || a.near - b.near || a.idx - b.idx)
+    .map((r) => r.item);
+}
+
+/**
+ * The first of [candidates] that answers with its file. "Not known" (it took too long, or can't be asked) is no answer: a
+ * button for it could be a dead one. [checkAllowed] is asked before a copy is, and again after. [accepts]: whether it's still
+ * wanted, now that it's known where its file comes from.
+ */
+async function prepareSwitchCandidate({
+  candidates,
+  prober,
+  checkAllowed = () => "allow",
+  accepts = () => true,
+  now = () => Date.now(),
+  maxOfferProbes = MAX_SWITCH_PROBES_PER_OFFER,
+  maxPlaybackProbes = MAX_SWITCH_PROBES_PER_PLAYBACK,
+  playbackProbesUsed = 0,
+  budgetMs = 6000,
+  perProbeMs = 5500,
+  isCurrent = () => true,
+  setTimeoutFn = (fn, ms) => setTimeout(fn, ms),
+  clearTimeoutFn = (id) => clearTimeout(id),
+} = {}) {
+  const deadline = now() + budgetMs;
+  let probesUsed = 0;
+  for (const item of candidates || []) {
+    if (!isCurrent()) break;
+    if (checkAllowed(item) !== "allow") continue;
+    const left = Math.min(perProbeMs, deadline - now());
+    if (left <= 0) break;
+    if (!prober.isKnown(item)) {
+      if (probesUsed >= maxOfferProbes || playbackProbesUsed + probesUsed >= maxPlaybackProbes) break;
+      probesUsed++;
+    }
+    let timer = null;
+    const late = new Promise((r) => { timer = setTimeoutFn(() => r("timeout"), left); });
+    const why = await Promise.race([prober.checkKnown(item), late]);
+    clearTimeoutFn(timer);
+    if (!isCurrent()) break;
+    if (why || !prober.answered(item) || checkAllowed(item) !== "allow") continue;
+    const resolvedUrl = prober.resolved(item.st.url) || "";
+    if (accepts(item, resolvedUrl)) return { picked: item, resolvedUrl, probesUsed };
+  }
+  return { picked: null, resolvedUrl: "", probesUsed };
 }
 /* VERA:END vera/picker/route-health.js */
 /* VERA:BEGIN vera/picker/play-watch.js */
@@ -24100,7 +24429,7 @@ const VERA_LOG_OPERATIONS = new Set([
   "phone.veraContinueDismiss", "phone.veraDecide", "phone.veraForYouSignal", "phone.veraFreshen", "phone.veraHide",
   "phone.veraIllustrated", "phone.veraKnownAges", "phone.veraLastLink", "phone.veraLibrarySearch", "phone.veraLibraryCategories", "phone.veraSaveLibraryCategories", "phone.veraLocked",
   "phone.veraMoodCreate", "phone.veraMoodDelete", "phone.veraMoodFavorite", "phone.veraMoodPin",
-  "phone.veraAdultContent", "phone.veraAudioElsewhere", "phone.veraAudioFrom", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
+  "phone.veraAdultContent", "phone.veraAudioElsewhere", "phone.veraAudioFrom", "phone.veraSeekPreviewCopies", "phone.veraSubtitleCopies", "phone.veraPrepareSwitch", "phone.veraMoodRestore", "phone.veraMoodRows", "phone.veraMoodSearchConsent", "phone.veraMoodSeeds",
   "phone.veraMoodSuggestions",
   "phone.veraMoodUpdate", "phone.veraMoodsState", "phone.veraMore", "phone.veraMoreOverlay", "phone.veraNewForYou",
   "phone.veraPinCheck", "phone.veraPinRight", "phone.veraProfiles", "phone.veraRemoveProfile", "phone.veraSaveLayout",
@@ -51666,19 +51995,23 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       // isn't compared as a name: vera/picker/core.js compares its release group, given as "release")
       const curVid = veraMetaObj && Array.isArray(veraMetaObj.videos) ? veraMetaObj.videos.find((v) => v.id === cur.videoId) : null;
       const curRt = typeof veraRuntimeSec === "function" ? veraRuntimeSec(veraMetaObj, curVid, cur.type) : {};
-      const dn = now
+      // (a lighter stream the slow start asked for isn't their choice: the one they had is. SlowStartSpec.lean, section 6)
+      const lent = now && typeof veraLast !== "undefined" && veraLast.lentFrom ? veraLast.lentFrom(cur.videoId) : null;
+      const like = lent ? lent.item.st : now;
+      const lh = lent ? watchParty.streamHints(like) : h;
+      const dn = like
         ? describeStream(
-            String(now.name || ""),
-            `${now.name || ""}\n${now.description || now.title || ""}${h.filename ? `\n${h.filename}` : ""}`,
-            { filename: h.filename, ...curRt },
+            String(like.name || ""),
+            `${like.name || ""}\n${like.description || like.title || ""}${lh.filename ? `\n${lh.filename}` : ""}`,
+            { filename: lh.filename, ...curRt },
           )
         : null;
-      const memory = now
+      const memory = like
         ? {
-            infoHash: h.infoHash,
+            infoHash: lh.infoHash,
             filename: null,
-            release: h.filename,
-            bingeGroup: h.bingeGroup,
+            release: lh.filename,
+            bingeGroup: lh.bingeGroup,
             ...(dn.res > 0 ? { res: dn.res } : {}),
             ...(dn.provider && dn.provider !== "Unknown" ? { provider: dn.provider } : {}),
             langs: heard ? [heard] : dn.langs,
@@ -76375,7 +76708,7 @@ function createMoods(deps = {}) {
           const here = veraAudioKey(hash);
           const items = all.filter((x) => kept.has(x) || veraAudioKey(x.st?.deepLinks?.player) === here);
           return {
-            items, viewer, videoId, options,
+            items, viewer, videoId, options, adult: veraAdultTitleMarked(meta),
             opts: {
               playing: hash, torrents: !!options.torrents, desired: Array.isArray(options.desiredLangs) ? options.desiredLangs : [],
               allowed: (x) => veraItemAdultVerdict(x, meta, { videoId }) === "allow",
@@ -76422,10 +76755,10 @@ function createMoods(deps = {}) {
         if (items.length) quickPlay.veraAudioKept = { items, state, options, videoId, viewer };
         return of(items, state, options);
       },
-      // [{ name, code, region }]: what other copies speak
+      // [{ name, code, region }]: what other copies speak; null when there was no list to look in
       async veraAudioElsewhere(what) {
         const list = await this.veraAudioList(what);
-        return list ? veraAudioLanguages(list.items, list.opts) : [];
+        return list ? veraAudioLanguages(list.items, list.opts) : null;
       },
       // One of them, picked: the copies whose sound to try ({ url, headers }) and the player link to go on with when none
       // can be used. Asked at the tap, so that the 18+ setting is the one now. [without]: those opened that don't have it.
@@ -76438,6 +76771,83 @@ function createMoods(deps = {}) {
         // (a link that turns out dead has another copy in the same quality play instead: that one must speak it too)
         quickPlay.veraAudioWish = link ? { link: veraAudioKey(link), name, viewer: list.viewer, lacking } : null;
         return { copies: veraAudioCopies(list.items, name, list.opts), link: link && !link.startsWith("#") ? "#" + link : link };
+      },
+      // The copy a loading screen's button would start, asked before the button shows (PreparedSwitchSpec.lean).
+      // [kind] "source": the same quality from another server. "lighter": the first of the page's lighter streams that fits
+      // [measuredMbps], else the lightest there is. { picked, probesUsed }; picked null: no button.
+      async veraPrepareSwitch(what, kind, opts = {}) {
+        const none = { picked: null, probesUsed: 0 };
+        const ps = phoneStreams;
+        const sel = ps?.state?.selected;
+        const videoId = sel?.streamPath?.id;
+        if (!videoId || videoId !== what?.videoId) return none;
+        const viewer = window.__dxbi?.veraViewer?.() || "";
+        const adultOn = veraAdultOptIn();
+        const mp = sel.metaPath;
+        const isCurrent = () => (window.__dxbi?.veraViewer?.() || "") === viewer && veraAdultOptIn() === adultOn &&
+          !(restrict.kidsAge() && !restrict.unlocked && mp && restrict.isHidden(mp.type, mp.id));
+        if (!isCurrent()) return none;
+        const hash = (l) => (String(l).startsWith("#") ? String(l) : `#${l}`);
+        const key = (l) => hash(l).split("?")[0];
+        const linkOf = (x) => key(x.st.deepLinks.player);
+        const now = ps.items.find((x) => linkOf(x) === key(what.hash));
+        if (!now || now.torrent) return none;
+        const veraMeta = veraReadyMeta(ps.state);
+        const checkAllowed = (x) => (veraStreamRules.hidden(x) ? "deny" : veraItemAdultVerdict(x, veraMeta, { videoId }));
+        const tried = (opts.tried || []).map(key);
+        const resolvedOf = (url) => veraLink.resolved(url || "");
+        const sameServer = opts.reason === "zero_bytes";
+        const isSource = kind === "source";
+        // (a language they picked in the player's Audio menu: another copy has to speak it too, as in veraQualityLink)
+        const asked = quickPlay.veraAudioWish;
+        const wish = asked && asked.link === veraAudioKey(what.hash) && asked.viewer === viewer ? asked : null;
+        const speaks = (x) => !wish || ((x.d.langs || []).includes(wish.name) && !wish.lacking(x));
+        let candidates;
+        let lightest = false;
+        if (isSource) {
+          const tier = (x) => veraPick.langFit(x.d, ps.options).tier;
+          const failed = veraLast.failedNow(videoId);
+          const file = veraPick.mirrorKey(now);
+          // (none that would start a download with the account, in a worse language, or of several episodes)
+          candidates = rankSourceCandidates(ps.items.filter((x) => isUsableStream(x, false) && !failed(x.st.deepLinks.player) && speaks(x) &&
+            (x.d.instant || !now.d.instant) && (!x.d.multiEp || now.d.multiEp) && veraPick.playable(x.d) && tier(x) >= tier(now)), now, {
+            tried, resolvedOf, sameServer,
+            sameFile: (x) => !!file && veraPick.mirrorKey(x) === file && veraPick.mirrorSizesAgree(now, x),
+            orderFn: (l) => veraPick.order(l, { ...ps.options, torrents: false }),
+          });
+        } else {
+          const list = (window.__dxbi?.veraLighterStreams?.(videoId, hash(what.hash)) || []).filter((c) => !tried.includes(key(c.link)))
+            .map((c) => ps.items.find((x) => linkOf(x) === key(c.link))).filter((x) => x && speaks(x));
+          const tenths = (n) => Math.round((Number(n) || 0) * 10);
+          const fitting = list.filter((x) => tenths(x.d.rate) * 100 <= tenths(opts.measuredMbps) * (Number(opts.percent) || 0));
+          lightest = !fitting.length;
+          candidates = lightest ? list.slice(-1) : fitting;
+        }
+        const { picked, resolvedUrl, probesUsed } = await prepareSwitchCandidate({
+          candidates, prober: veraLink, checkAllowed, isCurrent, playbackProbesUsed: Number(opts.playbackProbesUsed) || 0,
+          // (the line is free when a server sends nothing: a second copy gets its turn too)
+          ...(isSource ? { perProbeMs: 3000 } : {}),
+          accepts: (x, resolved) => !isSource || veraCompareSource(now, resolvedOf(now.st.url), x, resolved, sameServer) > 0,
+        });
+        if (!picked) return { picked: null, probesUsed };
+        const link = hash(picked.st.deepLinks.player);
+        const last = await veraPlayerLinkVerdict(link, { meta: veraMeta, destinations: resolvedUrl ? [resolvedUrl] : [] });
+        if (last.verdict !== "allow" || !isCurrent()) return { picked: null, probesUsed };
+        const mbps = Math.round(picked.d.rate * 10) / 10 || 0;
+        return { picked: { link, label: quickPlay.label(picked.d), res: picked.d.res || 0, mbps, sameRes: picked.d.res > 0 && picked.d.res === now.d.res, lightestFallback: lightest }, probesUsed };
+      },
+      // MKV copies that may lend text subtitles ({ url, headers }), ranked best first, those in what.opened in front. Reuses veraAudioList so 18+,
+      // viewer match, episode match, CAM, clip, offTitle, and cached-only rules match borrowed audio exactly.
+      async veraSubtitleCopies(what) {
+        const list = await this.veraAudioList(what);
+        if (!list || list.viewer !== window.__dxbi?.veraViewer?.()) return [];
+        return veraSubtitleCopies(list.items, { ...list.opts, opened: what.opened });
+      },
+      // Small copies for the pictures over the seek bar (vera/playback/seek-preview.js), and whether the title is marked 18+ by
+      // now: the player keeps no pictures of one. Null when there is no list to answer from.
+      async veraSeekPreviewCopies(what) {
+        const list = await this.veraAudioList(what);
+        return list && { copies: veraSeekPreviewCopies(list.items, list.opts), adult: list.adult };
       },
       // Playing one of those: like Just press Play, the next best are kept in case it won't play.
       // A library file: its stream from the library addon, played as this episode (so its progress
@@ -77595,6 +78005,40 @@ function createMoods(deps = {}) {
         };
       }).filter(Boolean);
     },
+    // Vera: the lighter streams a slow connection can be offered (SlowStartSpec.lean, section 2: records and thin), copies
+    // of the resolution that plays included. In the picker's order, without its own guess of the connection, each lighter
+    // than all before it: so the first one that fits is the best that does, whatever the speed turns out to be.
+    veraLighterStreams: (videoId, playing) => {
+      const ps = phoneStreams;
+      const sel = ps && ps.state && ps.state.selected;
+      if (!ps || !videoId || !sel || !sel.streamPath || sel.streamPath.id !== videoId) return [];
+      const hash = (link) => (String(link).startsWith("#") ? String(link) : `#${link}`);
+      const key = (link) => String(link || "").split("?")[0];
+      const now = ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
+      if (!now) return [];
+      // (18+ and the title's name as for Quality's stand-ins, veraQualityLink; none in a worse language, and only what
+      // can start as soon as this one)
+      const veraMeta = veraReadyMeta(ps.state);
+      const tier = (x) => veraPick.langFit(x.d, ps.options).tier;
+      const could = veraNamedPool(ps.items.filter((x) => isUsableStream(x, false) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"))
+        .filter((x) => x !== now && x.d.rate > 0 && x.d.res > 0 && !(now.d.res > 0 && x.d.res > now.d.res) &&
+          !x.d.offTitle && (!x.d.multiEp || now.d.multiEp) && (x.d.instant || !now.d.instant) && veraPick.playable(x.d) && tier(x) >= tier(now));
+      const within = could.filter((x) => x.d.res <= ps.options.limit);
+      const pool = veraLast.healthyPool(within.length ? within : could, videoId);
+      const tenths = (x) => Math.round(x.d.rate * 10);
+      let below = now.d.rate > 0 ? tenths(now) : Infinity;
+      let last = below;
+      const records = veraPick.order(pool, { ...ps.options, _net: 0 }).filter((x) => {
+        const lighter = tenths(x) > 0 && tenths(x) < below;
+        if (lighter) below = tenths(x);
+        return lighter;
+      });
+      return records.filter((x, i) => {
+        const keep = i === records.length - 1 || tenths(x) * 100 <= last * 85;
+        if (keep) last = tenths(x);
+        return keep;
+      }).map((x) => ({ link: hash(x.st.deepLinks.player), label: quickPlay.label(x.d), res: x.d.res, mbps: tenths(x) / 10 }));
+    },
     // Vera: the episode's streams in Best match's order, for the player to go on to when one can't play on this
     // phone (REV 56; the Quality list has one per resolution, and the stream that worked for the owner was the
     // fifth): ready-to-play and decodable ones first, the kinds that failed here before last (veraPick.failsHere).
@@ -77707,8 +78151,10 @@ function createMoods(deps = {}) {
     // the same quality this device can play whose link answers with the file; null when every one was
     // checked and none answers; as picked when it isn't known here or the check can't run.
     // (REV 132) exact: that stream alone (an automatic retry already has its own order), and not kept as chosen
+    // maxMbps: an offer on a slow connection, whose stand-ins may weigh no more (SlowStartSpec.lean, section 3) and may be
+    // of a lower quality too. lend: the loading screen's offer, for this playback only (veraLast.lend)
     // mirror: the same file on another server, after its own failed: one the viewer hid meanwhile ("Wrong video") stays hidden
-    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target, mirror = false } = {}) => {
+    veraQualityLink: async (link, { exact = false, resumedPlaybackId, current, target, maxMbps = 0, lend = false, mirror = false } = {}) => {
       const castOnly = target === "Cast";
       const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
       const ps = phoneStreams;
@@ -77718,39 +78164,55 @@ function createMoods(deps = {}) {
       // name the title is never an automatic retry nor a same-quality stand-in)
       const veraMeta = ps ? veraReadyMeta(ps.state) : null;
       const item = ps ? ps.items.find((x) => key(hash(x.st.deepLinks.player)) === key(link)) : null;
+      // (said before anything is waited for: a close or a failure meanwhile isn't the stream's they left. One offered after
+      // that, for stops in the stream lent to them, is for this playback only as well)
+      const lends = lend || (maxMbps > 0 && !!veraLast.lentFrom?.(ps?.state?.selected?.streamPath?.id));
+      const lent = lends ? veraLast.lend(item, resumedPlaybackId) : null;
+      const none = () => { veraLast.unlend?.(lent); return null; };
       if (!item) {
         const checked = await veraPlayerLinkVerdict(link, { meta: veraMeta });
         if (checked.verdict !== "allow" || (mirror && veraStreamRules.hidden({ st: checked.st }))) return null;
         return !castOnly || castOk(checked.st) ? link : null;
       }
       const videoId = ps.state?.selected?.streamPath?.id;
-      if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return null;
-      if (castOnly && exact && !castOk(item)) return null;
-      if (mirror && veraStreamRules.hidden(item)) return null;
+      if (veraItemAdultVerdict(item, veraMeta, { videoId }) !== "allow") return none();
+      if (castOnly && exact && !castOk(item)) return none();
+      if (mirror && veraStreamRules.hidden(item)) return none();
       const forTarget = (fn) => (castOnly && typeof veraPick !== "undefined" && typeof veraPick.withCasting === "function" ? veraPick.withCasting(true, fn) : fn());
       // (which copies name the title is asked of all of them, also those a TV can't play)
       const veraNamed = veraNamedPool(ps.items.filter((x) => isUsableStream(x, ps.options.torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow"));
-      if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return null;
-      if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? null : link;
+      if (exact && item.d && item.d.offTitle && !veraNamed.includes(item)) return none();
+      if (typeof veraLink === "undefined") return castOnly && !castOk(item) ? none() : link;
       // (picked for its language in the player's Audio menu: phone.veraAudioFrom)
       const asked = quickPlay.veraAudioWish;
       const wish = asked && asked.link === key(link).replace(/^#/, "") && asked.viewer === window.__dxbi?.veraViewer?.() ? asked.name : "";
-      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && x.d.res === item.d.res && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
+      const cap = maxMbps > 0 ? Math.max(maxMbps, item.d.rate || 0) : 0;
+      const standsIn = (x) => (cap ? x.d.rate > 0 && x.d.rate <= cap && x.d.res <= item.d.res : x.d.res === item.d.res);
+      const samePool = veraNamed.filter((x) => (!wish || ((x.d.langs || []).includes(wish) && !asked.lacking(x))) && x !== item && standsIn(x) && forTarget(() => veraPick.playable(x.d)) && !(x.d && x.d.offTitle) && (!castOnly || castOk(x)));
       const orderOpts = castOnly ? { ...ps.options, torrents: false } : ps.options;
       const same = forTarget(() => (typeof veraPick !== "undefined" && typeof veraPick.order === "function"
         ? veraPick.order(samePool, orderOpts)
         : samePool.sort((a, b) => veraPick.rank(b.d) - veraPick.rank(a.d))));
+      if (cap) same.sort((a, b) => (b.d.res === item.d.res) - (a.d.res === item.d.res));
       const candidates = exact ? [item] : [...(castOnly && !castOk(item) ? [] : [item]), ...same];
-      if (!candidates.length) return null;
+      if (!candidates.length) return none();
       const good = await veraStreamPicker.probeFirst(candidates, { budgetMs: 8000 });
       // (18+ may have been switched off while the links were checked)
       if (good) {
-        const verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
+        let verdict = veraItemAdultVerdict(good, veraMeta, { videoId });
+        // (a button's own copy: also where its link led to when it was asked)
+        const dest = verdict === "allow" && exact && lends ? veraLink.resolved(good.st.url || "") : "";
+        if (dest) verdict = (await veraPlayerLinkVerdict(hash(good.st.deepLinks.player), { meta: veraMeta, destinations: [dest] })).verdict;
         veraAdultPass(good.st.deepLinks.player, verdict);
-        if (verdict !== "allow") return null;
+        if (verdict !== "allow") return none();
       }
-      if (good && !exact && (!current || current())) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
-      return good ? hash(good.st.deepLinks.player) : null;
+      if (!good) return none();
+      if (current && !current()) none(); // (whoever asked has gone on)
+      else if (!exact) {
+        if (!lends) veraLast.switched(good, resumedPlaybackId); // (Vera: section 24)
+        else if (good !== item) veraLast.lend(good, resumedPlaybackId);
+      }
+      return hash(good.st.deepLinks.player);
     },
     // Vera: the same file as [playingLink]'s on other servers, for when its own fails (StreamRetrySpec.lean, section 8): a list
     // of its own, 3 at most, so the other copies above keep their places. Only what the viewer may play now, and no link

@@ -97,7 +97,7 @@ class VeraLateSubs {
             .setId(VeraSubtitles.lateId(sub))
             .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
             // (as Media3 says it of a file it reads itself: signs are only looked for in an ASS file)
-            .setCodecs(VeraSubtitleClean.subtitleMime(sub.url))
+            .setCodecs(sub.mimeType ?: VeraSubtitleClean.subtitleMime(sub.url))
             .setLanguage(sub.lang.ifEmpty { null })
             .setLabel(sub.label.ifEmpty { sub.lang.ifEmpty { null } })
             .build()
@@ -105,6 +105,13 @@ class VeraLateSubs {
 
     @Synchronized
     internal fun cuesFor(slotId: String): List<VeraSubtitleFile.EncodedCue> = slots[slotId]?.cues.orEmpty()
+
+    /** Those are gone for good */
+    @Synchronized
+    fun forget(which: (LateSubtitle) -> Boolean) {
+        slots.values.removeAll { which(it.sub) }
+        if (activeSlotId !in slots) activeSlotId = null
+    }
 
     @Synchronized
     internal fun clear() {
@@ -143,6 +150,9 @@ class VeraOwnText(
     /** The replay can only show an own track whose lines the extractor is keeping. */
     internal fun keepsText(rawId: String?): Boolean =
         rawId?.let { ownTrackId(it, files) }?.let { extractors.tracks?.keeps(it) } == true
+
+    /** The sound tracks of the video that loads now */
+    internal val sound: VeraAudioTracks? get() = extractors.audio
 
     override fun createMediaSource(item: MediaItem): MediaSource {
         val source = sources.createMediaSource(item)
@@ -552,6 +562,9 @@ class VeraOwnText(
         private const val NOWHERE = -86_400_000_000L // (a day before the video)
         private const val MOST = 24 shl 20
         private const val AUDIO_PHONE_MOST = 32 shl 20
+        /** With this much memory for the app, 90 s of a film's largest sound (Atmos, DTS-HD) fits beside its other ones */
+        private const val ROOMY_HEAP = 480L shl 20
+        private const val AUDIO_ROOMY_MOST = 64 shl 20
         private const val AUDIO_ACTIVE_PHONE_MOST = 24 shl 20
         private const val AUDIO_ACTIVE_TV_MOST = 16 shl 20
         private const val AUDIO_TV_MOST = 12 shl 20
@@ -563,11 +576,12 @@ class VeraOwnText(
             Util.inferContentTypeForUriAndMimeType(it.uri, it.mimeType) == C.CONTENT_TYPE_OTHER
         } == true
 
-        /** Byte cap for inactive tracks in [VeraAudioTracks]: 32 MiB on phone (bounded by heap/12), 12 MiB on non-low-RAM TV, 0 on low-RAM TV. */
+        /** Byte cap for inactive tracks in [VeraAudioTracks]: 64 MiB on a phone that gives the app 480 MiB or more, else 32 MiB (bounded by heap/12), 12 MiB on non-low-RAM TV, 0 on low-RAM TV. */
         fun defaultAudioBudget(tv: Boolean = false, lowRam: Boolean = false, maxHeapBytes: Long = Runtime.getRuntime().maxMemory()): Int = when {
             tv && lowRam -> 0
             tv -> minOf(AUDIO_TV_MOST.toLong(), maxHeapBytes / 16).toInt()
             lowRam -> minOf(AUDIO_TV_MOST.toLong(), maxHeapBytes / 16).toInt()
+            maxHeapBytes >= ROOMY_HEAP -> AUDIO_ROOMY_MOST
             else -> minOf(AUDIO_PHONE_MOST.toLong(), maxHeapBytes / 12).toInt()
         }
 

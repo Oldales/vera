@@ -70,6 +70,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -99,10 +100,13 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -149,9 +153,13 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.veraStageBeamIntensity
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraStepOut
 import org.json.JSONObject
+import com.notdxbi.dxbi.tv.playback.BorrowTiming
 import com.notdxbi.dxbi.tv.playback.BorrowTrack
 import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.VeraChapter
+import com.notdxbi.dxbi.tv.playback.SeekPreviewCard
+import com.notdxbi.dxbi.tv.playback.SeekPreviewController
+import com.notdxbi.dxbi.tv.playback.SeekPreviewFrame
 import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraSeekMode
 import com.notdxbi.dxbi.tv.playback.PlayerTrackController
@@ -213,6 +221,8 @@ class PhoneControls(
     private val onAttachLateSubtitle: (LateSubtitle, List<LateSubtitle>) -> Unit = { _, _ -> },
     private val onUserSubtitleAction: () -> Unit = {},
     private val standbyFormat: (String) -> androidx.media3.common.Format? = { null },
+    private val borrowedSubs: com.notdxbi.dxbi.tv.playback.BorrowedSubtitles? = null,
+    private val seekPreviews: SeekPreviewController? = null,
 ) : Controls {
 
     private enum class Page { Main, Chapters, Subtitles, SubtitlesMore, SubtitleStyle, Audio, AudioMore, Sound, Speed, Quality, Picture, Party, Info }
@@ -300,8 +310,12 @@ class PhoneControls(
     private val initialHandoff = VeraStarting.takeHandoff()
     private val curtainBackdrop: String? = initialHandoff.backdropUrl?.takeIf { it.isNotBlank() }
         ?: stream.optString("background").ifBlank { stream.optString("poster").ifBlank { null } }
-    private val curtainStatus: String = initialHandoff.statusText?.takeIf { it.isNotBlank() }
-        ?: line2.ifBlank { "Starting stream…" }
+    private var curtainStatus by mutableStateOf(initialHandoff.statusText?.takeIf { it.isNotBlank() }
+        ?: line2.ifBlank { "Starting stream…" })
+    /** Another stream comes before this one showed a picture: the loading screen stays, and that player goes on with it */
+    private var curtainHeld by mutableStateOf(false)
+    /** Where the loading screen's words end, from the top in px */
+    private var curtainWordsEnd by androidx.compose.runtime.mutableIntStateOf(0)
     private val curtainLumiStage: com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics =
         initialHandoff.lumiStage ?: com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics.forStyle(
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.startScreenStyle.value,
@@ -333,9 +347,29 @@ class PhoneControls(
         val onPlay: () -> Unit,
         val onDismiss: () -> Unit,
     )
+    /** The offer to switch to a lighter stream or another source (VeraPlayback) */
+    private class LighterOffer(val headline: String, val text: String, val onSwitch: () -> Unit, val onDismiss: () -> Unit)
+    private var lighterOffer by mutableStateOf<LighterOffer?>(null)
+
+    override fun lighterOffer(text: String?, onSwitch: () -> Unit, onDismiss: () -> Unit, headline: String) {
+        lighterOffer = text?.let { LighterOffer(headline, it, onSwitch, onDismiss) }
+    }
+
+    override fun isCurtainTimedOut(): Boolean = curtainTimedOut
+
     private var skipOverlay by mutableStateOf<SkipOverlay?>(null)
     private var upNextOverlay by mutableStateOf<UpNextOverlay?>(null)
     private var chapters by mutableStateOf<List<VeraChapter>>(emptyList())
+    /** Where the finger on the seek bar is, in the video */
+    private var seekDragMs by mutableStateOf<Long?>(null)
+
+    /** What shows above the finger. None: the plain time, and everything else stays where it is. */
+    private fun seekPreview(): SeekPreviewFrame {
+        val sp = seekPreviews ?: return SeekPreviewFrame.None
+        val at = seekDragMs ?: return SeekPreviewFrame.None
+        @Suppress("UNUSED_EXPRESSION") sp.generation // (read, so that a new picture shows)
+        return sp.frameAt(at)
+    }
 
     override val drawsOverlays: Boolean = true
 
@@ -357,6 +391,10 @@ class PhoneControls(
     }
 
     override fun lateSubtitlesUpdated(list: List<LateSubtitle>) {
+        val had = tracks.subtitleChoices().mapNotNullTo(HashSet()) { it.url }
+        val new = list.map { it.url }.filter { it !in had }
+        if (openLanguage != null) cameLate = cameLate + new
+        if (new.isNotEmpty()) subtitleRowsMovedAt = android.os.SystemClock.uptimeMillis()
         tracks.onLateSubtitlesUpdated(list)
     }
 
@@ -524,7 +562,19 @@ class PhoneControls(
         skipOverlay = null
         upNextOverlay = null
         isBuffering = false
-        transitionLabel = label
+        lighterOffer = null
+        // (still on the loading screen: it stays as it is and only says what comes, rather than Lumi leaving for a
+        // spinner and coming back with the next player)
+        if (!firstFrameRendered && !curtainTimedOut) {
+            curtainHeld = true
+            // (no words: the other player is there already)
+            if (label.isNotBlank()) {
+                curtainStatus = label
+                VeraStarting.carry(curtainBackdrop, label, curtainLumiStage)
+            }
+        } else {
+            transitionLabel = label
+        }
         return true
     }
 
@@ -533,12 +583,16 @@ class PhoneControls(
     private var audioMenu by mutableStateOf(LanguageMenu(emptyList()))
     /** The language whose versions are open */
     private var openLanguage by mutableStateOf<String?>(null)
+    /** Subtitles that came in while a language was open in this menu */
+    private var cameLate by mutableStateOf(emptySet<String>())
+    private var subtitleRowsMovedAt = -com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.SETTLE_ROWS_MS
 
     /** Subtitles or Audio, from the first page */
     private fun languages(p: Page) {
         // (the other one can still be on its way out)
         if (p == Page.Audio) audioMenu = LanguageMenu(tracks.audioMenuLanguages()) else subtitleMenu = LanguageMenu(tracks.subtitleMenuLanguages())
         openLanguage = null
+        cameLate = emptySet()
         page = p
     }
 
@@ -603,8 +657,8 @@ class PhoneControls(
         LaunchedEffect(barVisible, bottomBarHeightPx) { syncSubtitleLift(animate = true) }
 
         // Carry over the 40s timeout ceiling into the player's pre-first-frame curtain so a stalled torrent is never a dead end.
-        LaunchedEffect(firstFrameRendered, curtainTimedOut, curtainStartMs) {
-            if (firstFrameRendered || curtainTimedOut) return@LaunchedEffect
+        LaunchedEffect(firstFrameRendered, curtainTimedOut, curtainStartMs, curtainHeld) {
+            if (firstFrameRendered || curtainTimedOut || curtainHeld) return@LaunchedEffect
             while (!firstFrameRendered) {
                 if (android.os.SystemClock.elapsedRealtime() - curtainStartMs >= VeraStarting.TIMEOUT_MS) {
                     curtainTimedOut = true
@@ -661,8 +715,10 @@ class PhoneControls(
                     apertureIntensity = veraStageBeamIntensity(curtainStatus),
                     calm = calm,
                     timedOut = curtainTimedOut,
-                    onBack = { leave(false) },
+                    // (this player has closed already while the next one is on its way: Back gives that one up)
+                    onBack = { if (curtainHeld) activity.onBackPressedDispatcher.onBackPressed() else leave(false) },
                     stagePhysics = curtainLumiStage,
+                    onWordsEnd = { curtainWordsEnd = it },
                     exit = { if (lumiLeaves) leaving?.value ?: 0f else 0f },
                     onRetry = {
                         curtainTimedOut = false
@@ -716,7 +772,13 @@ class PhoneControls(
                     // shading so white controls read over any picture (draws only: touches go through to the video)
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.72f), 0.24f to Color.Transparent, 0.6f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))))
                     TopBar(Modifier.align(Alignment.TopCenter))
-                    Center(Modifier.align(Alignment.Center), big = sideways)
+                    val hideForPreview = seekPreview() != SeekPreviewFrame.None
+                    val chromeDragAlpha by animateFloatAsState(
+                        targetValue = if (hideForPreview) 0f else 1f,
+                        animationSpec = if (calm) snap() else tween(if (hideForPreview) VeraMotion.Dur.Exit else VeraMotion.Dur.Ui, easing = if (hideForPreview) VeraMotion.Accelerate else VeraMotion.EaseOut),
+                        label = "preview chrome fade",
+                    )
+                    Center(Modifier.align(Alignment.Center).graphicsLayer { alpha = chromeDragAlpha }, big = sideways)
                     Bottom(Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomBarHeightPx = it.height }, sideways)
                 }
             }
@@ -737,9 +799,14 @@ class PhoneControls(
                     VeraCinemaArc(size = if (barVisible) 34.dp else 28.dp, strokeWidth = 2.2.dp, color = Color(accent))
                 }
             }
+            LighterOfferOverlay(sideways)
             SkipPillOverlay(sideways, Modifier.align(Alignment.BottomEnd))
             UpNextCardOverlay(sideways, Modifier.align(if (sideways) Alignment.BottomEnd else Alignment.BottomCenter))
             val open = page
+            if (open == Page.Subtitles || open == Page.SubtitlesMore) DisposableEffect(Unit) {
+                borrowedSubs?.menu(true)
+                onDispose { borrowedSubs?.menu(false) }
+            }
             val sheet = rememberVeraPulledSheet(open != null) { page = null; poke() }
             if (open != null || sheet.here) {
                 // the video darkens as the sheet comes up and clears with it; tapping beside the sheet closes it
@@ -905,7 +972,14 @@ class PhoneControls(
             // the time sits just over the bar, the buttons level with it (as YouTube's do).
             // Vera (REV 129): [time] [· part · ends]  [Next] | [CC] [Upright/Sideways]; 48 dp to tap each, and on a
             // 360 dp phone at 1.3x text the time itself never shortens (only the part and end time do)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val calm = VeraCalm.current()
+            val hideRowForPreview = seekPreview() != SeekPreviewFrame.None
+            val rowDragAlpha by animateFloatAsState(
+                targetValue = if (hideRowForPreview) 0f else 1f,
+                animationSpec = if (calm) snap() else tween(if (hideRowForPreview) VeraMotion.Dur.Exit else VeraMotion.Dur.Ui, easing = if (hideRowForPreview) VeraMotion.Accelerate else VeraMotion.EaseOut),
+                label = "preview row fade",
+            )
+            Row(Modifier.fillMaxWidth().graphicsLayer { alpha = rowDragAlpha }, verticalAlignment = Alignment.CenterVertically) {
                 val label = partLabel(exo.currentPosition / 1000.0, duration / 1000.0, sideways)
                 val sep = if (sideways) "  ·  " else " · "
                 val extra = (if (label.isNotEmpty()) "$sep$label" else "") + (if (showClock && duration > 0) "$sep" + endsAt() else "")
@@ -967,7 +1041,75 @@ class PhoneControls(
                     poke()
                 }
             }
-            SeekBar(duration)
+            SeekBar(duration, sideways)
+        }
+    }
+
+    /**
+     * The offer to switch to a lighter stream. On the loading screen it's under the title's words upright, and in the bottom
+     * left corner sideways, where Lumi (in the middle) doesn't come. Over the video it's in that corner too, above the bar
+     * and clear of Skip. The "taking too long" screen has buttons of its own: not there.
+     */
+    @Composable
+    private fun androidx.compose.foundation.layout.BoxScope.LighterOfferOverlay(sideways: Boolean) {
+        val calm = VeraCalm.current()
+        val current = lighterOffer
+        val last = remember { arrayOf<LighterOffer?>(null) }
+        if (current != null) last[0] = current
+        val show = current != null && !locked && page == null && !guide && transitionLabel == null && !curtainHeld && !curtainTimedOut
+        val underWords = !firstFrameRendered && !sideways
+        val lift by animateDpAsState(
+            targetValue = (if (shown && firstFrameRendered) 88.dp else if (sideways) 22.dp else 26.dp) + if (!sideways && skipOverlay != null) 54.dp else 0.dp,
+            animationSpec = if (calm) snap() else VeraMotion.fluid(),
+            label = "offer lift",
+        )
+        val enter = if (calm) androidx.compose.animation.EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) + slideInVertically(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)) { it / 4 }
+        val exit = if (calm) androidx.compose.animation.ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate))
+        AnimatedVisibility(
+            visible = show && underWords,
+            modifier = Modifier.align(Alignment.TopCenter)
+                .offset { androidx.compose.ui.unit.IntOffset(0, curtainWordsEnd + 16.dp.roundToPx()) }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 16.dp),
+            enter = enter, exit = exit,
+        ) { last[0]?.let { LighterOfferPill(it, enabled = show) } }
+        AnimatedVisibility(
+            visible = show && !underWords && upNextOverlay == null,
+            modifier = Modifier.align(Alignment.BottomStart)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(start = if (sideways) 20.dp else 16.dp, end = 16.dp, bottom = lift),
+            enter = enter, exit = exit,
+        ) { last[0]?.let { LighterOfferPill(it, enabled = show) } }
+    }
+
+    @Composable
+    private fun LighterOfferPill(offer: LighterOffer, enabled: Boolean) {
+        val view = LocalView.current
+        val shape = RoundedCornerShape(26.dp)
+        Row(
+            Modifier.widthIn(max = 360.dp).heightIn(min = 52.dp).shadow(8.dp, shape).clip(shape)
+                .background(VeraTokens.CinemaGlass).border(1.dp, veraCinemaRimBrush, shape)
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                Modifier.weight(1f, fill = false).heightIn(min = 52.dp)
+                    .clickable(enabled = enabled, role = Role.Button) {
+                        VeraHaptics.tick(view)
+                        offer.onSwitch()
+                    }
+                    .padding(start = 20.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(offer.headline, color = VeraTokens.Video.Secondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(offer.text, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Box(
+                Modifier.size(48.dp).veraPress(0.9f).clip(CircleShape).clickable(enabled = enabled, role = Role.Button) { offer.onDismiss() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(VeraUiIcons.Close, contentDescription = "Not now", tint = VeraTokens.Video.Secondary, modifier = Modifier.size(18.dp))
+            }
         }
     }
 
@@ -1211,7 +1353,7 @@ class PhoneControls(
 
     /** The bar: tap or drag; split where the intro, recap and credits are; where a drag lands shows above it */
     @Composable
-    private fun SeekBar(duration: Long) {
+    private fun SeekBar(duration: Long, sideways: Boolean) {
         @Suppress("UNUSED_EXPRESSION") now // (read here, so this part redraws with the player)
         val calm = com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm.current()
         val view = androidx.compose.ui.platform.LocalView.current
@@ -1258,24 +1400,45 @@ class PhoneControls(
                     }
                     .pointerInput(duration) {
                         var lastSeg = -1
-                        detectHorizontalDragGestures(
+                        fun over() {
+                            dragging = null
+                            if (seekDragMs != null) {
+                                seekDragMs = null
+                                seekPreviews?.onDragEnd()
+                            }
+                            lastSeg = -1
+                        }
+                        // (the bar can go away under the finger, for the small window say, and then nobody says the drag ended)
+                        try { detectHorizontalDragGestures(
                             onDragStart = { o ->
                                 val f = (o.x / size.width).coerceIn(0f, 1f)
                                 dragging = f
+                                seekPreviews?.onDragStart((duration * f).toLong())
+                                seekDragMs = (duration * f).toLong()
                                 lastSeg = segOf(f)
                                 handler.removeCallbacks(autoHide)
                             },
-                            onDragEnd = { dragging?.let { exo.veraJump((duration * it).toLong()) }; dragging = null; lastSeg = -1; now = System.currentTimeMillis(); poke() },
-                            onDragCancel = { dragging = null; lastSeg = -1; poke() },
+                            onDragEnd = {
+                                dragging?.let { exo.veraJump((duration * it).toLong()) }
+                                over()
+                                now = System.currentTimeMillis()
+                                poke()
+                            },
+                            onDragCancel = {
+                                over()
+                                poke()
+                            },
                         ) { change, _ ->
                             val f = (change.position.x / size.width).coerceIn(0f, 1f)
                             dragging = f
+                            seekPreviews?.onDragMove((duration * f).toLong())
+                            seekDragMs = (duration * f).toLong()
                             val seg = segOf(f)
                             if (seg != lastSeg) {
                                 lastSeg = seg
                                 com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics.tick(view)
                             }
-                        }
+                        } } finally { over() }
                     },
             ) {
                 for ((a, b) in cuts.zipWithNext()) {
@@ -1289,8 +1452,40 @@ class PhoneControls(
                     }
                 }
                 Box(Modifier.offset(x = w * played - 10.dp, y = lineY - 10.dp).size(20.dp).graphicsLayer { scaleX = thumb.value / 20.dp; scaleY = scaleX }.clip(CircleShape).background(tint))
-                dragging?.let { f ->
-                    val dragMs = (duration * f).toLong()
+                val curDrag = dragging
+                val preview = seekPreview()
+                seekPreviews?.let { sp ->
+                    // (it fades out with what it showed last)
+                    val last = remember {
+                        object {
+                            var f = 0f
+                            var time = ""
+                            var part = ""
+                            var frame: SeekPreviewFrame = SeekPreviewFrame.None
+                        }
+                    }
+                    if (curDrag != null && preview != SeekPreviewFrame.None) {
+                        val dragMs = (duration * curDrag).toLong()
+                        last.f = curDrag
+                        last.time = clock(dragMs)
+                        last.part = partLabel(dragMs / 1000.0, duration / 1000.0, sideways)
+                        last.frame = preview
+                    }
+                    if (!sp.available) last.frame = SeekPreviewFrame.None
+                    SeekPreviewCard(
+                        frame = last.frame,
+                        timeText = last.time,
+                        partOrChapter = last.part,
+                        containerWidth = w,
+                        fraction = last.f,
+                        aspect = sp.aspect,
+                        sideways = sideways,
+                        bottomY = lineY - 24.dp,
+                        visible = curDrag != null && preview != SeekPreviewFrame.None,
+                    )
+                }
+                if (curDrag != null && preview == SeekPreviewFrame.None) {
+                    val dragMs = (duration * curDrag).toLong()
                     val chTitle = VeraChapters.chapterAt(chapters, dragMs)?.title.orEmpty()
                     if (chTitle.isEmpty()) {
                         Text(
@@ -1298,7 +1493,7 @@ class PhoneControls(
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
-                            modifier = Modifier.offset(x = (w * f - 28.dp).coerceIn(0.dp, w - 64.dp), y = (-30).dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 3.dp),
+                            modifier = Modifier.offset(x = (w * curDrag - 28.dp).coerceIn(0.dp, w - 64.dp), y = (-30).dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     } else {
                         var pillW by remember { mutableStateOf(96.dp) }
@@ -1314,7 +1509,7 @@ class PhoneControls(
                             modifier = Modifier
                                 .widthIn(max = (w - 16.dp).coerceAtLeast(64.dp))
                                 .onSizeChanged { pillW = with(density) { it.width.toDp() } }
-                                .offset(x = (w * f - pillW / 2).coerceIn(0.dp, (w - pillW).coerceAtLeast(0.dp)), y = (-32).dp)
+                                .offset(x = (w * curDrag - pillW / 2).coerceIn(0.dp, (w - pillW).coerceAtLeast(0.dp)), y = (-32).dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(Color.Black.copy(alpha = 0.7f))
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1338,6 +1533,7 @@ class PhoneControls(
                     Spacer(Modifier.width(12.dp))
                     Text(titleOf(p), color = VeraTokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
+                if (p == Page.Subtitles && borrowedSubs?.looking == true) VeraCinemaArc(Modifier.padding(end = 6.dp).semantics { contentDescription = "Looking for more subtitles" }, size = 16.dp, color = VeraTokens.TextSecondary)
                 if (p == Page.Subtitles) SubtitleSwitch()
                 if (p == Page.Audio && borrowed.looking) VeraCinemaArc(Modifier.padding(end = 18.dp).semantics { contentDescription = "Looking for more languages" }, size = 16.dp, color = VeraTokens.TextSecondary)
             }
@@ -1364,6 +1560,7 @@ class PhoneControls(
                 }
             }
             if (p == Page.Subtitles) Foot("Size and timing", SIZES.firstOrNull { it.first == sizeFactor }?.second.orEmpty(), Page.SubtitleStyle)
+            if (p == Page.Audio || p == Page.AudioMore) BorrowedTiming()
             if (p == Page.Audio) Foot("Sound", sound.mode.label, Page.Sound)
         }
     }
@@ -1429,13 +1626,36 @@ class PhoneControls(
     private fun showing(c: SubtitleChoice): Boolean = sync.shows(c.id) ?: c.isSelected
 
     private fun pickSubtitle(c: SubtitleChoice, isAutoPick: Boolean) {
+        // (on its way: another tap doesn't begin it anew)
+        if (c.url != null && c.url == borrowedSubs?.getting) return
         sync.pick(c.id)
         tracks.pickSubtitle(c, isAutoPick)
     }
 
     // Subtitles and Audio: one row a language, whatever file or copy it's from (VeraLanguageMenu)
 
-    private fun subtitleLanguages() = VeraLanguageMenu.subtitles(tracks.subtitleChoices(), subtitleMenu.wanted, dubLanguage = tracks.dubLanguage())
+    private fun subtitleLanguages(): List<MenuLanguage<SubtitleChoice>> {
+        val activeSub = borrowed.activeSubtitleKey
+        val visible = if (activeSub == null) tracks.subtitleChoices()
+        else tracks.subtitleChoices().filterNot { c ->
+            val same = borrowedSubs?.matchesTrack(c.url, activeSub.first, activeSub.second) == true
+            com.notdxbi.dxbi.tv.playback.BorrowRules.hideCopyRow(slotActive = true, sameCopy = same, sameTrack = same, rowSelected = c.isSelected)
+        }
+        return VeraLanguageMenu.subtitles(
+            visible,
+            subtitleMenu.wanted,
+            dubLanguage = tracks.dubLanguage(),
+            // (what comes in while a language's versions are open goes under them, not under the finger)
+            rank = { c, dub ->
+                com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.phoneMenuRank(
+                    c,
+                    sameLength = c.late?.sameLength == true,
+                    dub = dub,
+                    cameLate = c.url != null && c.url in cameLate,
+                )
+            },
+        )
+    }
 
     /** The version at the top of the menu: the viewer's first language, at its best */
     private fun firstSubtitle(all: List<MenuLanguage<SubtitleChoice>>) =
@@ -1450,7 +1670,8 @@ class PhoneControls(
     private fun pickAudio(v: AudioVersion) {
         when (v) {
             is AudioVersion.Track -> {
-                if (v.borrowed) borrowed.pickAgain() else borrowed.pickOwn()
+                if (v.borrowed) return borrowed.pickAgain { tracks.pickAudio(v.option) }
+                borrowed.pickOwn()
                 tracks.pickAudio(v.option)
             }
             is AudioVersion.Elsewhere -> borrowed.pick(v.language)
@@ -1461,14 +1682,22 @@ class PhoneControls(
         val all = subtitleLanguages()
         val first = firstSubtitle(all)
         val on = tracks.subtitlesOn()
-        if (all.isEmpty()) item { Text("No subtitles found", color = VeraTokens.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
+        if (all.isEmpty()) item { Text(if (borrowedSubs?.looking == true) "Looking for subtitles…" else "No subtitles found", color = VeraTokens.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) }
         languageRows(
             all, subtitleMenu, more, Page.SubtitlesMore,
             // (what a jump back shows wasn't picked, so it still can be)
             plays = { on && !tracks.replayingSubtitles && showing(it) },
             enabled = { true },
             getting = false,
-            status = { null },
+            status = { c ->
+                val u = c.url ?: return@languageRows null
+                when {
+                    borrowedSubs?.getting == u -> VersionStatus.GETTING
+                    borrowedSubs != null && u in borrowedSubs.failed -> VersionStatus.FAILED
+                    else -> null
+                }
+            },
+            counts = { com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.tapCounts(android.os.SystemClock.uptimeMillis(), subtitleRowsMovedAt) },
         ) { c -> pickSubtitle(c, isAutoPick = c === first) }
     }
 
@@ -1481,7 +1710,7 @@ class PhoneControls(
             enabled = { it !is AudioVersion.Track || it.option.isSupported },
             getting = borrowed.getting != null,
             status = {
-                when ((it as? AudioVersion.Elsewhere)?.language) {
+                when (if (it is AudioVersion.Track && it.borrowed) borrowed.has else (it as? AudioVersion.Elsewhere)?.language) {
                     null -> null
                     borrowed.getting -> VersionStatus.GETTING
                     in borrowed.failed -> VersionStatus.FAILED
@@ -1489,13 +1718,19 @@ class PhoneControls(
                 }
             },
         ) { v -> pickAudio(v) }
+        // (last: that's where they come, so no row moves when it's gone. While it looks, the arc at the top says so.)
+        val note = if (more || borrowed.looking) "" else borrowed.note()
+        if (note.isNotEmpty()) item(key = "other copies") {
+            Text(note, color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.padding(start = 48.dp, end = 18.dp, top = 6.dp, bottom = 10.dp))
+        }
     }
 
     /** A page of languages: the menu's own, or with [more] those under More languages. [menu] and [openLanguage] are the
-     *  same on both, so going from one to the other changes nothing the viewer did */
+     *  same on both, so going from one to the other changes nothing the viewer did. [counts]: false while rows are moving. */
     private fun <T> androidx.compose.foundation.lazy.LazyListScope.languageRows(
         all: List<MenuLanguage<T>>, menu: LanguageMenu, more: Boolean, morePage: Page,
-        plays: (T) -> Boolean, enabled: (T) -> Boolean, getting: Boolean, status: (T) -> VersionStatus?, pick: (T) -> Unit,
+        plays: (T) -> Boolean, enabled: (T) -> Boolean, getting: Boolean, status: (T) -> VersionStatus?,
+        counts: () -> Boolean = { true }, pick: (T) -> Unit,
     ) {
         val playing = all.firstOrNull { l -> l.versions.any { plays(it.of) } }?.key
         menu.look(all, playing)
@@ -1507,9 +1742,9 @@ class PhoneControls(
                 language, on, open = openLanguage == language.key, enabled = can,
                 status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
                 plays = plays, versionEnabled = enabled, versionStatus = status,
-                onVersion = { v -> if (!plays(v) || getting) pick(v) },
+                onVersion = { v -> if (counts() && (!plays(v) || getting)) pick(v) },
             ) {
-                when (VeraLanguageMenu.tap(on, getting, language.versions.size)) {
+                if (counts()) when (VeraLanguageMenu.tap(on, getting, language.versions.size)) {
                     VeraLanguageMenu.Tap.PLAY -> { openLanguage = null; menu.look(all, language.key); pick(best) }
                     VeraLanguageMenu.Tap.KEEP -> language.versions.first { plays(it.of) }.let { pick(it.of) }
                     VeraLanguageMenu.Tap.VERSIONS -> openLanguage = if (openLanguage == language.key) null else language.key
@@ -1519,7 +1754,7 @@ class PhoneControls(
         }
         val under = menu.more(all).size
         if (!more && under > 0) item(key = "more languages") {
-            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).veraPress(0.982f).clickable { menu.sort(all); page = morePage }.padding(start = 48.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).veraPress(0.982f).clickable { if (counts()) { menu.sort(all); page = morePage } }.padding(start = 48.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("More languages", color = VeraTokens.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
                 Text("$under", color = VeraTokens.TextSecondary, fontSize = 13.sp)
                 Icon(VeraUiIcons.ChevronRight, contentDescription = null, tint = VeraTokens.TextTertiary, modifier = Modifier.size(20.dp))
@@ -1626,6 +1861,22 @@ class PhoneControls(
                     Stepper("%+.2f s".format(delay / 1000f), { sync.shift(-250) }) { sync.shift(+250) }
                     if (if (sync.on && sync.possible) sync.says == SyncSays.HELD else delay != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.CenterVertically).padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable { sync.again(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
                 }
+            }
+        }
+    }
+
+    /** − and + for sound from another copy, while that plays: under the languages, where it was chosen */
+    @kotlin.OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    @Composable
+    private fun BorrowedTiming() {
+        @Suppress("UNUSED_EXPRESSION") changes
+        if (borrowed.has == null || tracks.audioOptions().none { it.id == BorrowTrack.ID && it.isSelected }) return
+        val timing = borrowed.timing
+        Box(Modifier.fillMaxWidth().height(1.dp).background(VeraTokens.Divider))
+        Setting("Timing") {
+            FlowRow(verticalArrangement = Arrangement.Center) {
+                Stepper("%+.2f s".format(timing.laterMs / 1000f), { timing.shift(-BorrowTiming.STEP_MS) }, said = Said("Sound earlier", "Sound later", BorrowTiming.said(timing.laterMs))) { timing.shift(BorrowTiming.STEP_MS) }
+                if (timing.laterMs != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.CenterVertically).padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable(onClickLabel = "Sound as the file has it", role = Role.Button) { timing.reset(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
             }
         }
     }
@@ -1815,13 +2066,17 @@ class PhoneControls(
         }
     }
 
+    /** What TalkBack says for −, + and the value */
+    private class Said(val less: String, val more: String, val value: String)
+
     /** − value + */
     @Composable
-    private fun Stepper(value: String, onLess: () -> Unit, onMore: () -> Unit) {
+    private fun Stepper(value: String, onLess: () -> Unit, said: Said? = null, onMore: () -> Unit) {
+        fun Modifier.says(what: String?) = if (what == null) this else clearAndSetSemantics { contentDescription = what; role = Role.Button }
         Row(Modifier.height(32.dp).clip(CircleShape).border(1.dp, VeraTokens.BorderStrong, CircleShape), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onLess(); picked() }, contentAlignment = Alignment.Center) { Text("−", color = VeraTokens.TextPrimary, fontSize = 17.sp) }
-            Text(value, color = VeraTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 64.dp))
-            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onMore(); picked() }, contentAlignment = Alignment.Center) { Text("+", color = VeraTokens.TextPrimary, fontSize = 17.sp) }
+            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onLess(); picked() }, contentAlignment = Alignment.Center) { Text("−", color = VeraTokens.TextPrimary, fontSize = 17.sp, modifier = Modifier.says(said?.less)) }
+            Text(value, color = VeraTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 64.dp).then(if (said == null) Modifier else Modifier.clearAndSetSemantics { contentDescription = said.value; liveRegion = LiveRegionMode.Polite }))
+            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onMore(); picked() }, contentAlignment = Alignment.Center) { Text("+", color = VeraTokens.TextPrimary, fontSize = 17.sp, modifier = Modifier.says(said?.more)) }
         }
     }
 

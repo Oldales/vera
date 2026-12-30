@@ -132,7 +132,7 @@ internal fun veraStreamNow(stream: JSONObject, subtitles: List<LateSubtitle>, ne
     val now = JSONObject(stream.toString())
     val all = now.optJSONArray("subtitles") ?: JSONArray().also { now.put("subtitles", it) }
     val have = (0 until all.length()).mapNotNullTo(HashSet()) { all.optJSONObject(it)?.optString("url") }
-    for (s in subtitles) if (have.add(s.url)) all.put(JSONObject().put("url", s.url).put("lang", s.lang).put("label", s.label).put("source", s.source))
+    for (s in subtitles) if (have.add(s.url) && !s.url.startsWith("borrow-sub://")) all.put(JSONObject().put("url", s.url).put("lang", s.lang).put("label", s.label).put("source", s.source))
     if (next == null) now.remove("next") else now.put("next", next)
     return now.put("skips", JSONArray().apply {
         for (s in skips) put(JSONObject().put("type", s.type).put("start", s.start).put("end", if (s.end < 0) JSONObject.NULL else s.end))
@@ -145,6 +145,8 @@ data class LateSubtitle(
     val label: String,
     val source: String = "addon",
     val start: Boolean = false,
+    val mimeType: String? = null,
+    val sameLength: Boolean = false,
 )
 
 data class SelectedSubtitle(
@@ -193,6 +195,10 @@ interface PlayerHost {
     fun reload(choose: (ExoPlayer) -> Unit) {}
     /** Real format for an active reload-free standby slot (late subtitle or borrowed audio); null hides inactive slots. */
     fun standbyFormat(id: String): androidx.media3.common.Format? = null
+    /** Vera: subtitles found while the video plays, in another copy of it: they join those to choose from */
+    fun addLateSubtitles(more: List<LateSubtitle>) {}
+    /** Vera: none of another copy may be shown any more; one that is on goes off */
+    fun dropBorrowedSubtitles() {}
     /** The viewer picked a subtitle or turned them off: one still on its way isn't wanted any more */
     fun userSubtitleAction() {}
 }
@@ -231,8 +237,22 @@ interface PlayerHooks {
     fun player(builder: ExoPlayer.Builder, sources: androidx.media3.exoplayer.source.DefaultMediaSourceFactory) {}
     /** Vera: the player's videos, with a sound track that isn't in the file (BorrowSource) */
     fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory = own
+    /** Vera: sound from another copy, for the TV's [PlayerControls]; null in the web TV app */
+    val borrowed: com.notdxbi.dxbi.tv.playback.BorrowedAudio? get() = null
     /** Real display format for an active borrowed-audio standby slot; null for inactive slots. */
     fun standbyFormat(id: String): androidx.media3.common.Format? = null
+    /** Vera: [url] is one of another copy's subtitles, which only [readBorrowedSubtitle] can read */
+    fun isBorrowedSubtitle(url: String): Boolean = false
+    /** It's here already, so reading it asks nothing of anyone */
+    fun isBorrowedSubtitleLoaded(url: String): Boolean = false
+    /** Off the main thread. [signStage] gets its fonts before this answers. Null for one that can't be had, or wasn't [borrowedSubtitlePicked]. */
+    fun readBorrowedSubtitle(url: String, signStage: com.notdxbi.dxbi.tv.playback.VeraSignStage?, signLines: com.notdxbi.dxbi.tv.playback.VeraSignLines): com.notdxbi.dxbi.tv.playback.VeraSubtitleFile? = null
+    /** The viewer picked [url]; null: another subtitle, or none */
+    fun borrowedSubtitlePicked(url: String?) {}
+    /** One that was picked couldn't be had */
+    fun borrowedSubtitleFailed(url: String): Boolean = false
+    /** Vera: what the sound goes through first (BorrowShift). Asked once, after [sources]. */
+    val soundShift: androidx.media3.common.audio.AudioProcessor? get() = null
     /** Vera: the language of the sound that plays, when it isn't the video's own; else null */
     val heard: String? get() = null
     /** True when the hook deals with [error] itself; [close] closes as the player would have */

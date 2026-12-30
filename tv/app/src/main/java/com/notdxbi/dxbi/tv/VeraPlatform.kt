@@ -1,7 +1,9 @@
 package com.notdxbi.dxbi.tv
 
 import android.content.Context
+import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.StreamOption
+import com.notdxbi.dxbi.tv.playback.BorrowTextIndex
 import org.json.JSONObject
 
 /** Where a stream the page hands over goes. The screens set this on their own request; the page passes the name on. */
@@ -46,4 +48,13 @@ internal interface VeraPlatform {
 
     /** Signed out, or another account: what the downloads kept about the last one goes */
     fun signedOut(context: Context)
+
+    /** The account the screens are on now, for the player over them; null without native screens, or when they're gone */
+    fun stremio(): Stremio? = null
+
+    /** An MKV's text subtitles, on a device that borrows those too: the phone */
+    fun indexBorrowSubtitles(
+        body: Long, first: Long, fileSize: Long, scale: Long,
+        tracks: ByteArray, cues: ByteArray, durationMs: Long, attachmentsAt: Long,
+    ): BorrowTextIndex? = null
 }

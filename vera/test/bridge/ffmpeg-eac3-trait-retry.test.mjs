@@ -25,7 +25,8 @@ test("on a phone, E-AC3 and E-AC3-JOC skip the phone's decoders (FFmpeg plays th
   assert.match(audio, /val selector = if \(!phone \|\| !androidx\.media3\.decoder\.ffmpeg\.FfmpegLibrary\.isAvailable\(\)\) mediaCodecSelector else /);
   assert.match(audio, /mimeType == MimeTypes\.AUDIO_E_AC3 \|\| mimeType == MimeTypes\.AUDIO_E_AC3_JOC\) emptyList\(\)/);
   assert.match(audio, /else mediaCodecSelector\.getDecoderInfos\(mimeType, secure, tunneling\)/);
-  assert.match(audio, /super\.buildAudioRenderers\(context, extensionRendererMode, selector, enableDecoderFallback, audioSink, eventHandler, eventListener, out\)/);
+  assert.match(audio, /super\.buildAudioRenderers\(context, extensionRendererMode, selector, enableDecoderFallback, audioSink, eventHandler, eventListener, own\)/);
+  assert.match(audio, /VeraMediaCodecAudioRenderer\(context, codecAdapterFactory, selector, enableDecoderFallback, eventHandler, eventListener, audioSink\)/);
   // (FFmpeg stays a fallback after the phone's decoders, for the picture and every other sound)
   assert.match(player, /\.setExtensionRendererMode\(DefaultRenderersFactory\.EXTENSION_RENDERER_MODE_ON\)/);
 });

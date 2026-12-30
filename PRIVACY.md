@@ -61,6 +61,7 @@ When you use **Share your setup**:
 - **What's never in it:** links, addon addresses, keys, passwords, file names, what you searched for, or your Stremio session token. Links and keys are taken out of what you write in a report.
 - Entries are deleted after 30 days, or at once with **Delete my data**.
 - A server you host yourself keeps none unless you set `ENABLE_REMOTE_LOG = "true"` there. Without it the server answers with HTTP `403` and the apps drop what was waiting.
+- The Android phone app keeps a small file on the phone about sound borrowed from another copy: whether it was in time, as numbers, without the title, link, file or profile. It's never sent, holds 200 lines at most, says nothing about 18+ titles, and goes when you sign out or use **Delete my data** on that phone.
 
 ## 5. Deleting Your Data, Retention & Idle-Account Cleanup
 
@@ -71,6 +72,9 @@ When you use **Share your setup**:
   - Cloudflare keeps restore points of every D1 database for [7 days (free plan) or 30 days (paid plan)](https://developers.cloudflare.com/d1/reference/time-travel/). Deleted data leaves those once they expire. Vera has no way to clear them sooner.
 - **Sync data:** an hourly cron checks `account_activity.last_seen` and prunes everything listed under "Exact data stored per Stremio account" for accounts with no sync activity for **120 days** (configurable between 90 and 180 days on self-hosted instances), at most a week later than that. Nothing is removed from your devices: one you open again later uploads its own copy again. This cleanup covers only that data; Share your setup records follow the times below.
 - **Until then** synced data stays as long as the account is in use. Deleting a profile clears that profile's data on the server. Turning Cloud sync off stops uploads but does not delete what is already stored; use **Delete my data**, or it goes with the idle cleanup above.
+- **Pictures over the seek bar (Android phone and tablet, only on the device):** with *Seek previews* on, the phone keeps small pictures of videos you
+  watched in the app's cache, 24 MB at most and per profile, none of titles marked 18+. They're never uploaded. Signing out, **Delete my data** on that
+  phone, deleting the profile there or turning the setting off deletes them.
 - **Encrypted setup envelopes:** deleted immediately when applied, or after 14 days if uncollected (or immediately when the link stops).
 - **Codes:** removed one day after they expire. **Wrong-code counts:** removed after about 2 to 3 hours.
 - **Links:** kept while active. A stopped link is removed 60 days after it stopped once cleaned up, or at most 90 days after stopping (14 days for legacy v1 migrated rows).

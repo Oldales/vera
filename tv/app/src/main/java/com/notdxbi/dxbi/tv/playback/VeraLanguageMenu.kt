@@ -83,15 +83,16 @@ object VeraLanguageMenu {
 
     // ---- Subtitles
 
-    /** A whole one before signs only, then the one known to fit this video [best]; when [dubLanguage] matches the
-     *  row's language, dub-matching tracks (borrowed copy, then explicit dub/CC/SDH) come ahead of regular full tracks
-     *  (`LanguageMenuSpec.lean`). [from]: where one is from, in words */
+    /** A whole one before signs only, then the one known to fit this video [best], then by [rank] (by default
+     *  [VeraSubtitles.subtitleFar], which puts dub-matching tracks first when [dubLanguage] matches the row's language:
+     *  borrowed copy, then explicit dub/CC/SDH, then regular full tracks; `LanguageMenuSpec.lean`). [from]: where one is from, in words */
     fun <T : VeraSubtitleInfo> subtitles(
         all: List<T>,
         wanted: List<String>,
         best: (T) -> Boolean = { false },
         from: (T) -> String = ::source,
         dubLanguage: String? = null,
+        rank: (T, Boolean) -> Int = VeraSubtitles::subtitleFar,
     ): List<MenuLanguage<T>> {
         val key = keys(wanted + all.mapNotNull { it.lang })
         val dubKey = VeraSubtitleStart.spoken(dubLanguage)
@@ -107,7 +108,7 @@ object VeraLanguageMenu {
             Sorted(
                 MenuVersion(c, title ?: origin, if (title != null) origin else ""),
                 if (signs) 1 else 0,
-                if (best(c)) -1 else VeraSubtitles.subtitleFar(c, dub),
+                if (best(c)) -1 else rank(c, dub),
             )
         }
     }

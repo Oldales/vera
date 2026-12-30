@@ -151,6 +151,13 @@ describe("the next episode goes on in the language that was heard", () => {
       assert.equal(veraStreamPicker.pick.langMatch(name, name), true);
     }
   });
+
+  test("Indian languages are read from a copy's name, and its subtitles aren't", () => {
+    const p = plugin();
+    const says = (name) => [...p.item(name, 1).d.langs].filter((l) => VERA_AUDIO_NAMES[l]);
+    assert.deepEqual(says("Show.S01E0N.1080p.WEB-DL.[Tamil + Telugu + Hindi + Malayalam + Kannada].x264-AAA.mkv").sort(), ["Hindi", "Kannada", "Malayalam", "Tamil", "Telugu"]);
+    assert.deepEqual(says("Show.S01E0N.1080p.WEB-DL.English.Urdu.Subs.Bengali.ESub.x264-AAA.mkv"), ["English"]);
+  });
 });
 
 describe("the page passes on what the player heard", () => {

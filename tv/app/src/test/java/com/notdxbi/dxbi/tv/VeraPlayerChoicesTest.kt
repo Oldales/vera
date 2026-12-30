@@ -79,9 +79,11 @@ class VeraPlayerChoicesTest {
         assertEquals(VeraSubtitles.FROM_ADDON, VeraSubtitles.sourceOf("addon:7"))
         // (Media3 puts the group's number before a side-loaded file's id)
         assertEquals(VeraSubtitles.FROM_ADDON, VeraSubtitles.sourceOf("1:addon:late:-42"))
+        assertEquals(VeraSubtitles.FROM_OTHER_COPY, VeraSubtitles.sourceOf("copy:late:99"))
         assertEquals(VeraSubtitles.WITH_STREAM, VeraSubtitles.lateSource("stream"))
         assertEquals(VeraSubtitles.FROM_ADDON, VeraSubtitles.lateSource("addon"))
-        assertEquals(listOf("In the file", "With this stream", "From a subtitle addon"), VeraSubtitles.SOURCE_NAMES)
+        assertEquals(VeraSubtitles.FROM_OTHER_COPY, VeraSubtitles.lateSource("copy"))
+        assertEquals(listOf("In the file", "With this stream", "From a subtitle addon", "From another copy"), VeraSubtitles.SOURCE_NAMES)
     }
 
     @Test

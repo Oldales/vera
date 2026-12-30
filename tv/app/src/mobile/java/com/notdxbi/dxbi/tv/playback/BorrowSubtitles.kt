@@ -1,313 +1,810 @@
 package com.notdxbi.dxbi.tv.playback
 
-import androidx.annotation.OptIn
-import androidx.media3.common.C
-import androidx.media3.common.Format
+import android.util.Log
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.decoder.DecoderInputBuffer
-import androidx.media3.exoplayer.FormatHolder
-import androidx.media3.exoplayer.source.SampleStream
-import androidx.media3.extractor.text.CueEncoder
-import androidx.media3.extractor.text.CuesWithTiming
-import androidx.media3.extractor.text.SubtitleParser
+import java.io.IOException
 import java.util.Locale
-import java.util.TreeMap
+import java.util.zip.DataFormatException
+import java.util.zip.Inflater
+
+/** What may be offered, and how much of another copy is ever held (`vera/proofs/BorrowSubtitleSpec.lean`) */
+@androidx.annotation.OptIn(UnstableApi::class)
+object BorrowSubtitleRules {
+    const val SCHEME = "borrow-sub://"
+    /** Copies nobody had opened yet, for one video, whether or not they could be read */
+    const val MAX_NEW_COPIES = 2
+    /** One of those is begun again when the menu closed on it */
+    const val MAX_STARTS = 3
+
+    /** Rows that came in moved the others: a tap this soon after was meant for another one */
+    const val SETTLE_ROWS_MS = 600L
+    fun tapCounts(nowMs: Long, movedMs: Long): Boolean = nowMs - movedMs >= SETTLE_ROWS_MS
+
+    // Whole within these, or refused: never a part of a file as if it were all
+    const val MOST_BLOCK = 1 shl 20
+    const val MOST_RAW = 16 shl 20
+    const val MOST_TEXT = 10 shl 20
+    const val MOST_LINES = 20_000
+    /** Of all tracks together */
+    const val MOST_CUES = 200_000
+    const val MOST_TRACKS = 64
+    const val MOST_HEADER = 256 shl 10
+    const val MOST_INDEX = 8 shl 20
+
+    /** One request asks for this much at most, unless a single piece is larger */
+    const val ASK_BYTES = 2 shl 20
+    /** Read around each line's place: most fit in it */
+    const val WINDOW = 512
+
+    const val MOST_FONT = 16L shl 20
+    const val MOST_FONTS = 24L shl 20
+    /** All of a file's attachments when they are no more than this, else those whose name the subtitles ask for */
+    const val ALL_ATTACHMENTS = 4L shl 20
+    /** With a font that no attachment is named after: the others too, up to this much */
+    const val FONTS_UNNAMED = 8L shl 20
+    const val MOST_FONT_ASKS = 80
+    const val MOST_ATTACHMENTS = 512
+    private const val MOST_FAMILIES = 500
+
+    private val CODECS = mapOf(
+        "S_TEXT/UTF8" to MimeTypes.APPLICATION_SUBRIP,
+        "S_TEXT/ASS" to MimeTypes.TEXT_SSA,
+        "S_TEXT/SSA" to MimeTypes.TEXT_SSA,
+        "S_TEXT/WEBVTT" to MimeTypes.TEXT_VTT,
+    )
+
+    /** Null for pictures and anything else that isn't text */
+    fun mimeOf(codecId: String): String? = CODECS[codecId]
+
+    fun isBorrowedUrl(url: String?): Boolean = url != null && url.startsWith(SCHEME)
+
+    /** [copy]: a number of its own for this video, so nothing of a link gets into it */
+    fun urlFor(copy: Int, track: Long): String = "$SCHEME$copy/$track"
+
+    /** Its place within a language (the lowest first): of the same length before an addon's file, else after it */
+    fun menuRank(source: Int, sameLength: Boolean): Int = when (source) {
+        VeraSubtitles.FROM_OTHER_COPY -> if (sameLength) 3 else 6
+        else -> source * 2
+    }
+
+    /** Phone menu rank (`LanguageMenuSpec.lean` / `BorrowSubtitleSpec.lean`):
+     *  - rows that arrived while a language's versions were open stay last (`LATE_RANK`)
+     *  - on a dub in the same language: borrowed copy, then dub/CC/SDH, then regular (`VeraSubtitles.subtitleFar`)
+     *  - otherwise: same-length copy before addon (`menuRank`), with plain before SDH within each place */
+    const val LATE_RANK = 100
+    fun phoneMenuRank(c: VeraSubtitleInfo, sameLength: Boolean, dub: Boolean, cameLate: Boolean): Int = when {
+        cameLate -> LATE_RANK
+        dub -> VeraSubtitles.subtitleFar(c, dub = true)
+        c.borrowed -> 14
+        else -> menuRank(c.source, sameLength) * 2 + if (VeraSubtitles.isDubCaption(c)) 1 else 0
+    }
+
+    /** One of another length is only right once Auto-sync has found its timing, and only when it's still the same cut */
+    fun offersLength(filmMs: Long, copyMs: Long, autoSync: Boolean): Boolean = BorrowRules.sameLength(filmMs, copyMs) ||
+        autoSync && filmMs > 0 && copyMs > 0 && kotlin.math.abs(filmMs - copyMs) <= filmMs / 10
+
+    /** [without]: lines that don't say how long they show */
+    fun enough(lines: Int, without: Int): Boolean = without < lines && 10L * without <= lines
+
+    // ---- Fonts
+
+    /** A family's name as it's compared: "@Noto Sans" and "NotoSans" are one */
+    fun familyKey(name: String): String = name.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+    private fun fileKey(name: String): String = familyKey(name.replace(FONT_FILE, ""))
+
+    /** The families the styles and the lines of [ass] name */
+    fun families(ass: String): Set<String> {
+        val out = LinkedHashSet<String>()
+        var styles = false
+        var column = -1
+        for (raw in ass.lineSequence()) {
+            val line = raw.trim()
+            if (line.startsWith('[')) {
+                styles = line.startsWith("[V4", ignoreCase = true)
+                column = -1
+            } else if (styles && line.startsWith("Format:", ignoreCase = true)) {
+                column = line.substringAfter(':').split(',').indexOfFirst { it.trim().equals("Fontname", ignoreCase = true) }
+            } else if (styles && column >= 0 && line.startsWith("Style:", ignoreCase = true)) {
+                line.substringAfter(':').split(',').getOrNull(column)?.let { if (out.size < MOST_FAMILIES) out += familyKey(it) }
+            }
+        }
+        for (m in FN_TAG.findAll(ass)) if (out.size < MOST_FAMILIES) out += familyKey(m.groupValues[1])
+        out -= ""
+        return out
+    }
+
+    private fun named(file: String, family: String) =
+        file == family || family.length >= 3 && file.contains(family) || file.length >= 4 && family.contains(file)
+
+    /** Those to get for [ass], in the file's order. By name, as what a font calls itself is inside it. */
+    fun pickFonts(all: List<BorrowAttachment>, ass: String, most: Long = minOf(MOST_FONTS, Runtime.getRuntime().maxMemory() / 8)): List<BorrowAttachment> {
+        val fonts = all.filter { it.size in 1..minOf(MOST_FONT, most) }
+        val wanted = families(ass)
+        val by = fonts.associateWith { f -> fileKey(f.name).let { key -> wanted.filter { named(key, it) } } }
+        val found = by.values.flatten().toSet()
+        val picked = LinkedHashSet<BorrowAttachment>()
+        var sum = 0L
+        for (f in fonts) if (by.getValue(f).isNotEmpty() && sum + f.size <= most) { picked += f; sum += f.size }
+        if (!found.containsAll(wanted)) for (f in fonts.sortedBy { it.size }) {
+            if (f !in picked && sum + f.size <= minOf(most, FONTS_UNNAMED)) { picked += f; sum += f.size }
+        }
+        return fonts.filter { it in picked }
+    }
+
+    private val FN_TAG = Regex("""\\fn([^\\}\r\n]+)""")
+    private val FONT_FILE = Regex("""\.(ttf|otf|ttc|otc|woff2?)$""", RegexOption.IGNORE_CASE)
+}
+
+/** A track's lines as the file's index has them: when, and where in the file. Numbers side by side, as there can be very many. */
+class BorrowCues {
+    var size = 0
+        private set
+    private var all = LongArray(4 * 64)
+
+    fun add(timeUs: Long, cluster: Long, place: Long, lengthUs: Long) {
+        if (4 * size == all.size) all = all.copyOf(all.size * 2)
+        val at = 4 * size++
+        all[at] = timeUs
+        all[at + 1] = cluster
+        all[at + 2] = place
+        all[at + 3] = lengthUs
+    }
+
+    fun timeUs(i: Int) = all[4 * i]
+    fun cluster(i: Int) = all[4 * i + 1]
+    /** Counted from where the cluster's own contents begin */
+    fun place(i: Int) = all[4 * i + 2]
+    /** -1: the index doesn't say */
+    fun lengthUs(i: Int) = all[4 * i + 3]
+}
+
+/** A text subtitle track of another copy. [packed]: its lines are zlib. [before]: bytes every one of them begins with. */
+class BorrowSubtitleTrack(
+    val number: Long, val codecId: String, val mime: String, val lang: String, val label: String,
+    val header: ByteArray, val packed: Boolean, val before: ByteArray, val cues: BorrowCues,
+) {
+    val ass get() = codecId == "S_TEXT/ASS" || codecId == "S_TEXT/SSA"
+}
+
+data class BorrowAttachment(val name: String, val mime: String, val at: Long, val size: Long)
+
+/** What an MKV's front and index say of its subtitles. [attachmentsAt]: -1 when it has none. */
+class BorrowSubtitleIndex(val durationMs: Long, val fileSize: Long, val scale: Long, val tracks: List<BorrowSubtitleTrack>, val attachmentsAt: Long) : BorrowTextIndex
 
 /**
- * Vera: a text subtitle track extracted alongside Borrow Audio from the same borrowed copy
- * (`BorrowAudioSpec.lean` section 8). Raw subtitle blocks from [BorrowMkv] / [BorrowMp4] are
- * parsed into Media3 encoded cues and served through a standby text slot (`VeraStandbySlots.BORROW_TEXT_IDS`)
- * via [VeraTextLines] so switching and timing shifts need no reload.
- *
- * Each open [Stream] keeps an O(1) `unread` queue (mirroring `VeraTextTracks`) updated as blocks arrive,
- * and [seeking] clears stale cues and resets `ended` whenever [BorrowTrack] initiates an asynchronous
- * seek so backward seeks never latch EOF or emit stale future cues ahead of newly arriving lines.
+ * An MKV's text subtitles without its video: where each line is comes from the file's index, and only those places are read. A
+ * track that isn't in the index has none of its lines there, and isn't offered. Nothing of the file is trusted: what is broken or
+ * too large throws [BorrowRefused].
  */
-@OptIn(UnstableApi::class)
-class BorrowSubtitles(
-    private val rawFormat: Format,
-    private val parsers: SubtitleParser.Factory = VeraSubtitleClean.parserFactory(signs = true),
-    private val encode: (List<Cue>, Long) -> ByteArray = CueEncoder()::encode,
-    fallbackLanguage: String? = null,
-) {
-    /** Display format exposed to [ExoTrackPlayerAdapter] and [DelayedText] when its standby slot is active. */
-    val format: Format = rawFormat.buildUpon()
-        .setId(VeraStandbySlots.BORROWED_SUBTITLE_ID)
-        .setSampleMimeType(MimeTypes.APPLICATION_MEDIA3_CUES)
-        .setCodecs(rawFormat.sampleMimeType)
-        .apply {
-            if (VeraSubtitleStart.spoken(rawFormat.language).isEmpty() && !fallbackLanguage.isNullOrEmpty()) {
-                setLanguage(fallbackLanguage)
-            }
-        }
-        .setSelectionFlags(rawFormat.selectionFlags and C.SELECTION_FLAG_DEFAULT.inv())
-        .build()
+@androidx.annotation.OptIn(UnstableApi::class)
+object BorrowSubtitleMkv {
+    private const val SEGMENT = 0x18538067L
+    private const val SEEK_HEAD = 0x114D9B74L
+    private const val INFO = 0x1549A966L
+    private const val TRACKS = 0x1654AE6BL
+    private const val CUES = 0x1C53BB6BL
+    private const val ATTACHMENTS = 0x1941A469L
+    private const val CLUSTER = 0x1F43B675L
+    private const val UNKNOWN = -1L
+    private const val TAG = "VeraBorrowSub"
+    /** An index is mostly smaller, and then comes in one request */
+    private const val INDEX_FIRST = 256 * 1024
 
-    private val lock = Object()
-    private val cues = TreeMap<Long, ArrayList<VeraSubtitleFile.EncodedCue>>()
-    private val streams = ArrayList<Stream>(1)
-    private var totalBytes = 0
-    private var ended = false
-    private var closed = false
-    private var seekEpoch = 0L
-    private var awaitingSeek = false
-    private val parser: SubtitleParser? by lazy {
-        if (parsers.supportsFormat(rawFormat)) parsers.create(rawFormat) else null
-    }
-
-    /** Called when [BorrowTrack] starts an asynchronous seek: drops stale cues, resets EOF, and ignores in-flight pre-seek blocks until [seekReady]. */
-    fun beginSeek(): Long = synchronized(lock) {
-        if (closed) return seekEpoch
-        seekEpoch++
-        awaitingSeek = true
-        cues.clear()
-        totalBytes = 0
-        ended = false
-        for (stream in streams) stream.clearUnreadLocked()
-        seekEpoch
-    }
-
-    /** Called on [BorrowTrack]'s loader thread immediately after `reader.seek` finishes for [epoch]. */
-    fun seekReady(epoch: Long) = synchronized(lock) {
-        if (!closed && epoch == seekEpoch) awaitingSeek = false
-    }
-
-    /** Called on [BorrowTrack]'s background loader thread as blocks arrive from the borrowed file. */
-    fun add(sample: BorrowSubSample) {
-        val epoch = synchronized(lock) {
-            if (closed || awaitingSeek) return
-            seekEpoch
-        }
-        val encoded = parseSample(sample)
-        if (encoded.isEmpty()) return
-        synchronized(lock) {
-            if (closed || awaitingSeek || epoch != seekEpoch) return
-            for (cue in encoded) {
-                val bucket = cues.getOrPut(cue.startUs) { ArrayList(1) }
-                if (bucket.any { it.endUs == cue.endUs && it.data.contentEquals(cue.data) }) continue
-                bucket += cue
-                totalBytes += cue.data.size
-                for (stream in streams) stream.offerLocked(cue)
-            }
-            while (totalBytes > MAX_BYTES && cues.size > 1) {
-                val firstKey = cues.firstKey()
-                val removed = cues.remove(firstKey) ?: break
-                totalBytes -= removed.sumOf { it.data.size }
-            }
-        }
-    }
-
-    fun markEnded(epoch: Long = seekEpoch) = synchronized(lock) {
-        if (!closed && !awaitingSeek && epoch == seekEpoch) ended = true
-    }
-
-    fun close() = synchronized(lock) {
-        closed = true
-        cues.clear()
-        totalBytes = 0
-        for (stream in streams) stream.clearUnreadLocked()
-        streams.clear()
-    }
-
-    val over: Boolean get() = synchronized(lock) { closed }
-
-    /** Snapshot count for tests. */
-    internal fun cueCount(): Int = synchronized(lock) { cues.values.sumOf { it.size } }
-
-    private fun parseSample(sample: BorrowSubSample): List<VeraSubtitleFile.EncodedCue> {
-        val p = parser ?: return emptyList()
-        val mime = rawFormat.sampleMimeType ?: return emptyList()
-        if (sample.data.isEmpty()) return emptyList()
-        val durUs = if (sample.durationUs > 0 && sample.durationUs != C.TIME_UNSET) sample.durationUs else DEFAULT_DURATION_US
-        val parsed = ArrayList<CuesWithTiming>(2)
-        try {
-            when (mime) {
-                MimeTypes.APPLICATION_SUBRIP -> {
-                    val text = decodeCueText(sample.data) ?: return emptyList()
-                    val wrapped = "1\n00:00:00,000 --> 00:00:01,000\n$text\n\n".toByteArray(Charsets.UTF_8)
-                    p.parse(wrapped, 0, wrapped.size, SubtitleParser.OutputOptions.allCues()) { cwt ->
-                        if (cwt.cues.isNotEmpty()) parsed += CuesWithTiming(cwt.cues, sample.timeUs, durUs)
-                    }
-                }
-                MimeTypes.TEXT_VTT -> {
-                    val text = decodeCueText(sample.data) ?: return emptyList()
-                    val wrapped = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n$text\n\n".toByteArray(Charsets.UTF_8)
-                    p.parse(wrapped, 0, wrapped.size, SubtitleParser.OutputOptions.allCues()) { cwt ->
-                        if (cwt.cues.isNotEmpty()) parsed += CuesWithTiming(cwt.cues, sample.timeUs, durUs)
-                    }
-                }
-                MimeTypes.TEXT_SSA -> {
-                    val text = decodeText(sample.data) ?: return emptyList()
-                    val line = if (text.startsWith("Dialogue:", ignoreCase = true)) text
-                    else "Dialogue: ${ssaTime(sample.timeUs)},${ssaTime(sample.timeUs + durUs)},$text"
-                    val bytes = line.toByteArray(Charsets.UTF_8)
-                    p.parse(bytes, 0, bytes.size, SubtitleParser.OutputOptions.allCues()) { cwt ->
-                        if (cwt.cues.isNotEmpty()) {
-                            val start = if (cwt.startTimeUs != C.TIME_UNSET) cwt.startTimeUs else sample.timeUs
-                            val dur = if (cwt.durationUs > 0 && cwt.durationUs != C.TIME_UNSET) cwt.durationUs else durUs
-                            parsed += CuesWithTiming(cwt.cues, start, dur)
-                        }
-                    }
-                }
-                MimeTypes.APPLICATION_TX3G -> {
-                    // (a 2-byte empty sample clears the previous tx3g cue; durationUs already ends it)
-                    if (sample.data.size <= 2) return emptyList()
-                    p.parse(sample.data, 0, sample.data.size, SubtitleParser.OutputOptions.allCues()) { cwt ->
-                        if (cwt.cues.isNotEmpty()) parsed += CuesWithTiming(cwt.cues, sample.timeUs, durUs)
-                    }
-                }
-                MimeTypes.APPLICATION_MP4VTT, MimeTypes.APPLICATION_TTML -> {
-                    p.parse(sample.data, 0, sample.data.size, SubtitleParser.OutputOptions.allCues()) { cwt ->
-                        if (cwt.cues.isNotEmpty()) {
-                            val start = if (cwt.startTimeUs != C.TIME_UNSET) cwt.startTimeUs else sample.timeUs
-                            val dur = if (cwt.durationUs > 0 && cwt.durationUs != C.TIME_UNSET) cwt.durationUs else durUs
-                            parsed += CuesWithTiming(cwt.cues, start, dur)
-                        }
-                    }
-                }
-                else -> return emptyList()
-            }
-        } catch (_: RuntimeException) {
-            return emptyList()
-        }
-        return parsed.map { cwt ->
-            val dur = if (cwt.durationUs > 0 && cwt.durationUs != C.TIME_UNSET) cwt.durationUs else durUs
-            VeraSubtitleFile.EncodedCue(cwt.startTimeUs, cwt.startTimeUs + dur, encode(cwt.cues, dur))
-        }
-    }
-
-    private fun decodeText(data: ByteArray): String? {
-        var len = data.size
-        while (len > 0 && data[len - 1] == 0.toByte()) len--
-        if (len <= 0) return null
-        val enc = VeraSubtitleClean.detectEncoding(data, 0, len, format.language)
-        return String(data, enc.bomLen, len - enc.bomLen, enc.charset).trim().ifEmpty { null }
-    }
-
-    /** Decodes raw MKV SRT/VTT block text and collapses blank lines so single-cue wrapping never truncates text. */
-    private fun decodeCueText(data: ByteArray): String? =
-        decodeText(data)?.replace(BLANK_LINE_RE, "\n")
-
-    /** SampleStream served by [BorrowSource.Period] for the active borrowed subtitle slot. */
-    inner class Stream(fromUs: Long, delayUs: Long) : VeraTextLines {
-        private var told = false
-        private var sinceUs = fromUs - PICTURE_US
-        private val unread = ArrayDeque<VeraSubtitleFile.EncodedCue>()
-
-        override var delayUs = delayUs
+    /** The parts in a stretch of [b], one after another; one inside another is walked by another of these */
+    private class Parts(private val b: ByteArray, private var at: Int, private var to: Int) {
+        var id = 0L
+            private set
+        var from = 0
+            private set
+        var end = 0
             private set
 
-        override val file get() = format.id
+        fun over(parts: Parts): Parts { at = parts.from; to = parts.end; return this }
+
+        fun next(): Boolean {
+            if (at >= to) return false
+            val ids = width(b, at, to, 4)
+            id = number(b, at, ids)
+            val sizes = width(b, at + ids, to, 8)
+            val size = size(b, at + ids, sizes)
+            from = at + ids + sizes
+            if (size > to - from) throw BorrowRefused("a part is broken")
+            end = if (size == UNKNOWN) to else from + size.toInt()
+            at = end
+            return true
+        }
+
+        fun number(): Long {
+            if (end - from > 8) throw BorrowRefused("a number is broken")
+            return number(b, from, end - from).also { if (it < 0) throw BorrowRefused("a number is broken") }
+        }
+        fun bytes(most: Int): ByteArray { if (end - from > most) throw BorrowRefused("a part is too large"); return b.copyOfRange(from, end) }
+        fun text(): String {
+            var end = minOf(end, from + 1024)
+            while (end > from && b[end - 1] == 0.toByte()) end--
+            return String(b, from, end - from, Charsets.UTF_8).filterNot(Char::isISOControl).trim()
+        }
+        fun real(): Double = when (end - from) {
+            4 -> java.lang.Float.intBitsToFloat(number(b, from, 4).toInt()).toDouble()
+            8 -> java.lang.Double.longBitsToDouble(number(b, from, 8))
+            else -> throw BorrowRefused("a number is broken")
+        }
+    }
+
+    /** How many bytes an id or a size at [at] takes; its first byte says so */
+    private fun width(b: ByteArray, at: Int, to: Int, most: Int): Int {
+        val n = if (at < to) Integer.numberOfLeadingZeros(b[at].toInt() and 0xFF) - 23 else 99
+        if (n > most || at + n > to) throw BorrowRefused("a part is broken")
+        return n
+    }
+
+    private fun number(b: ByteArray, at: Int, length: Int): Long {
+        var v = 0L
+        for (i in at until at + length) v = (v shl 8) or (b[i].toLong() and 0xFF)
+        return v
+    }
+
+    private fun size(b: ByteArray, at: Int, width: Int): Long {
+        val mask = (1L shl (7 * width)) - 1
+        val v = number(b, at, width) and mask
+        return if (v == mask) UNKNOWN else v
+    }
+
+    /** What stands at the beginning of [b]: its id, how long its contents are and where they begin */
+    private class Head(val id: Long, val size: Long, val length: Int)
+
+    private fun head(b: ByteArray, at: Int = 0): Head {
+        val ids = width(b, at, b.size, 4)
+        val sizes = width(b, at + ids, b.size, 8)
+        return Head(number(b, at, ids), size(b, at + ids, sizes), ids + sizes)
+    }
+
+    private fun micros(value: Long, scale: Long): Long {
+        if (value < 0 || value > Long.MAX_VALUE / 4 / scale) throw BorrowRefused("a time is broken")
+        return value * scale / 1000
+    }
+
+    private fun plus(a: Long, b: Long): Long {
+        if (a < 0 || b < 0 || a > Long.MAX_VALUE - b) throw BorrowRefused("a place is broken")
+        return a + b
+    }
+
+    // ---- The index
+
+    /** For a copy that was opened for its sound: subtitles that make no sense don't cost it that */
+    internal fun indexOrNull(body: Long, first: Long, fileSize: Long, scale: Long, tracks: ByteArray, cues: ByteArray, durationMs: Long, attachmentsAt: Long): BorrowSubtitleIndex? = try {
+        index(body, first, fileSize, scale, tracks, cues, durationMs, attachmentsAt)
+    } catch (e: BorrowRefused) {
+        Log.i(TAG, "its subtitles can't be read: ${BorrowLog.words(e)}")
+        null
+    } catch (e: OutOfMemoryError) {
+        Log.w(TAG, "its subtitles take too much memory")
+        null
+    }
+
+    /**
+     * What [tracks] and [cues] (their contents) say. [body]: where the segment's contents begin, which places count from. [first]:
+     * no cluster is in front of it. Null when there's no text track in the index.
+     */
+    fun index(body: Long, first: Long, fileSize: Long, scale: Long, tracks: ByteArray, cues: ByteArray, durationMs: Long, attachmentsAt: Long): BorrowSubtitleIndex? {
+        if (durationMs <= 0 || scale <= 0 || fileSize <= 0) return null
+        val found = LinkedHashMap<Long, BorrowSubtitleTrack>()
+        val entry = Parts(tracks, 0, tracks.size)
+        while (entry.next()) if (entry.id == 0xAEL) {
+            val track = track(tracks, entry) ?: continue
+            if (found.size == BorrowSubtitleRules.MOST_TRACKS) throw BorrowRefused("too many subtitle tracks")
+            found[track.number] = track
+        }
+        if (found.isEmpty()) return null
+
+        val lacking = HashSet<Long>()
+        var all = 0
+        val cue = Parts(cues, 0, cues.size)
+        val say = Parts(cues, 0, 0)
+        val where = Parts(cues, 0, 0)
+        while (cue.next()) if (cue.id == 0xBBL) {
+            var time = -1L
+            say.over(cue)
+            while (say.next()) if (say.id == 0xB3L) time = say.number()
+            if (time < 0) continue
+            say.over(cue)
+            while (say.next()) if (say.id == 0xB7L) {
+                var number = -1L
+                var cluster = -1L
+                var place = -1L
+                var length = -1L
+                where.over(say)
+                while (where.next()) when (where.id) {
+                    0xF7L -> number = where.number()
+                    0xF1L -> cluster = where.number()
+                    0xF0L -> place = where.number()
+                    0xB2L -> length = where.number()
+                }
+                val track = found[number] ?: continue
+                // (without its place in the cluster, all of that would have to be read)
+                if (cluster < 0 || place < 0) { lacking += number; continue }
+                val at = plus(body, cluster)
+                if (at < first || at >= fileSize || place >= fileSize) throw BorrowRefused("a line is outside the file")
+                if (++all > BorrowSubtitleRules.MOST_CUES) throw BorrowRefused("too many lines")
+                if (track.cues.size == BorrowSubtitleRules.MOST_LINES) { lacking += number; continue }
+                track.cues.add(micros(time, scale), at, place, if (length < 0) -1 else micros(length, scale))
+            }
+        }
+        val whole = found.values.filter { it.cues.size > 0 && it.number !in lacking }
+        return if (whole.isEmpty()) null else BorrowSubtitleIndex(durationMs, fileSize, scale, whole, attachmentsAt)
+    }
+
+    /** Null when it isn't text, or packed in a way that can't be undone here */
+    private fun track(b: ByteArray, entry: Parts): BorrowSubtitleTrack? {
+        val say = Parts(b, 0, 0).over(entry)
+        var number = 0L
+        var type = 0L
+        var codec = ""
+        var enabled = true
+        // (a file that leaves it out means English, by the format's own rule)
+        var lang = "eng"
+        var tag = ""
+        var name = ""
+        var header = ByteArray(0)
+        var large = false
+        var packed = false
+        var before = ByteArray(0)
+        while (say.next()) when (say.id) {
+            0xD7L -> number = say.number()
+            0x83L -> type = say.number()
+            0x86L -> codec = say.text()
+            0xB9L -> enabled = say.number() != 0L
+            0x22B59CL -> lang = say.text()
+            0x22B59DL -> tag = say.text()
+            0x536EL -> name = say.text()
+            0x63A2L -> if (say.end - say.from > BorrowSubtitleRules.MOST_HEADER) large = true else header = say.bytes(BorrowSubtitleRules.MOST_HEADER)
+            0x6D80L -> {
+                val one = Parts(b, 0, 0).over(say)
+                var count = 0
+                while (one.next()) if (one.id == 0x6240L) {
+                    if (++count > 1) return null
+                    val coding = Parts(b, 0, 0).over(one)
+                    while (coding.next()) when (coding.id) {
+                        0x5032L -> if (coding.number() != 1L) return null
+                        0x5033L -> if (coding.number() != 0L) return null
+                        0x5034L -> {
+                            var way = 0L
+                            val pack = Parts(b, 0, 0).over(coding)
+                            while (pack.next()) when (pack.id) {
+                                0x4254L -> way = pack.number()
+                                0x4255L -> before = pack.bytes(4096)
+                            }
+                            when (way) { 0L -> { packed = true; before = ByteArray(0) }; 3L -> {}; else -> return null }
+                        }
+                    }
+                }
+            }
+        }
+        if (type != 0x11L || number <= 0 || !enabled || large) return null
+        val mime = BorrowSubtitleRules.mimeOf(codec) ?: return null
+        val spoken = tag.ifEmpty { lang }.takeIf { LANGUAGE.matches(it) } ?: "und"
+        return BorrowSubtitleTrack(number, codec, mime, spoken, name.take(120), header, packed, before, BorrowCues())
+    }
+
+    /** Reads a copy's front and index, mostly in two requests. Null when it has no text track that can be had. */
+    fun open(bytes: BorrowBytes): BorrowSubtitleIndex? {
+        val start = bytes.read(0, BorrowFile.HEAD)
+        if (start.size < 16 || number(start, 0, 4) != 0x1A45DFA3L) throw BorrowRefused("not an MKV")
+        val look = BorrowLook(bytes, start)
+        val top = head(start).let { it.length + it.size }.takeIf { it in 5..4096 && it + 12 <= start.size }?.toInt() ?: throw BorrowRefused("no header")
+        val body = top + (head(start, top).takeIf { it.id == SEGMENT } ?: throw BorrowRefused("no segment")).length.toLong()
+
+        var info: ByteArray? = null
+        var tracks: ByteArray? = null
+        var cues: ByteArray? = null
+        var cuesAt = -1L
+        var attachmentsAt = -1L
+        var place = body
+        // (what comes after the first two, often many fonts, is only passed while it's here already)
+        while (info == null || tracks == null || cues == null && cuesAt < 0 || place + 12 <= start.size) {
+            look.step("no index")
+            val part = head(look.at(place, 12))
+            if (part.id == CLUSTER) break
+            if (part.size == UNKNOWN) throw BorrowRefused("a part without a length")
+            fun whole(): ByteArray {
+                if (part.size > BorrowSubtitleRules.MOST_INDEX) throw BorrowRefused("its index is too large")
+                return look.at(plus(place, part.length.toLong()), part.size.toInt()).also { if (it.size.toLong() != part.size) throw BorrowRefused("it ends too soon") }
+            }
+            when (part.id) {
+                INFO -> info = whole()
+                TRACKS -> tracks = whole()
+                CUES -> cues = whole()
+                ATTACHMENTS -> attachmentsAt = place
+                SEEK_HEAD -> {
+                    val b = whole()
+                    val seek = Parts(b, 0, b.size)
+                    while (seek.next()) if (seek.id == 0x4DBBL) {
+                        var what = 0L
+                        var where = -1L
+                        val say = Parts(b, 0, 0).over(seek)
+                        while (say.next()) when (say.id) {
+                            0x53ABL -> what = say.number()
+                            0x53ACL -> where = say.number()
+                        }
+                        if (where >= 0 && what == CUES) cuesAt = plus(body, where)
+                        if (where >= 0 && what == ATTACHMENTS) attachmentsAt = plus(body, where)
+                    }
+                }
+            }
+            place = plus(place, plus(part.length.toLong(), part.size))
+        }
+        if (info == null || tracks == null || cues == null && cuesAt < 0) throw BorrowRefused("no index")
+
+        // Whether the host sends several places at once is seen from the same request
+        if (cues == null) {
+            if (cuesAt < 32 || cuesAt + 12 > bytes.size) throw BorrowRefused("no index")
+            val got = bytes.read(listOf(BorrowPiece(0, 16), BorrowPiece(cuesAt, minOf(INDEX_FIRST.toLong(), bytes.size - cuesAt).toInt())))[1]
+            val part = head(got).takeIf { it.id == CUES && it.size != UNKNOWN } ?: throw BorrowRefused("no index")
+            if (part.size > BorrowSubtitleRules.MOST_INDEX) throw BorrowRefused("its index is too large")
+            val end = part.length + part.size.toInt()
+            if (cuesAt + end > bytes.size) throw BorrowRefused("it ends too soon")
+            cues = got.copyOfRange(part.length, minOf(end, got.size))
+            if (end > got.size) cues += bytes.read(cuesAt + got.size, end - got.size)
+        } else if (bytes.size > 8192) bytes.read(listOf(BorrowPiece(0, 16), BorrowPiece(4096, 16)))
+
+        var scale = 1_000_000L
+        var lasts = 0.0
+        val fact = Parts(info, 0, info.size)
+        while (fact.next()) when (fact.id) {
+            0x2AD7B1L -> scale = fact.number()
+            0x4489L -> lasts = fact.real()
+        }
+        val durationMs = lasts * scale / 1_000_000
+        if (scale <= 0 || !(durationMs >= 1 && durationMs < 1e12)) throw BorrowRefused("it doesn't say how long it is")
+        return index(body, minOf(place, bytes.size), bytes.size, scale, tracks, cues, durationMs.toLong(), attachmentsAt)
+    }
+
+    // ---- The lines
+
+    /** Stretches of the file, read in as few requests as they go in. [places] in the file's order; those that touch are joined, as
+     *  no request asks for a byte twice. */
+    private class Spans(bytes: BorrowBytes, places: LongArray, lengths: IntArray) {
+        private val pieces = ArrayList<BorrowPiece>()
+        private val got = ArrayList<ByteArray>()
 
         init {
-            synchronized(lock) {
-                if (!closed) {
-                    streams.clear()
-                    streams += this
-                    refillLocked()
+            var from = 0L
+            var to = -1L
+            fun cut() {
+                while (from < to) {
+                    val length = minOf(to - from, BorrowSubtitleRules.MOST_BLOCK.toLong()).toInt()
+                    pieces += BorrowPiece(from, length)
+                    from += length
                 }
             }
+            for (i in places.indices) {
+                val end = minOf(plus(places[i], lengths[i].toLong()), bytes.size)
+                if (places[i] > to) { cut(); from = places[i]; to = end } else to = maxOf(to, end)
+            }
+            cut()
+            read(bytes, pieces, got::add)
         }
 
-        internal fun clearUnreadLocked() {
-            unread.clear()
+        /** Less than [length] at the end of the file */
+        fun at(place: Long, length: Int): ByteArray {
+            var i = pieces.binarySearchBy(place) { it.at }.let { if (it < 0) -it - 2 else it }
+            val first = pieces.getOrNull(i) ?: throw BorrowRefused("a place wasn't read")
+            val from = (place - first.at).toInt()
+            if (first.end - place >= length) return got[i].copyOfRange(from, from + length)
+            val out = java.io.ByteArrayOutputStream(length)
+            var skip = from
+            while (out.size() < length && i < pieces.size) {
+                if (skip > got[i].size) throw BorrowRefused("a place wasn't read")
+                out.write(got[i], skip, minOf(length - out.size(), got[i].size - skip))
+                skip = 0
+                if (i + 1 < pieces.size && pieces[i + 1].at != pieces[i].end) break
+                i++
+            }
+            return out.toByteArray()
         }
+    }
 
-        /** Detaches this stream when deselected or when the period leaves so evicted cues aren't retained. */
-        fun detach() = synchronized(lock) {
-            unread.clear()
-            streams.remove(this)
+    /** One request for each [bytes].read, so that one that's stopped costs only itself */
+    private fun read(bytes: BorrowBytes, pieces: List<BorrowPiece>, take: (ByteArray) -> Unit) {
+        var at = 0
+        while (at < pieces.size) {
+            var to = at
+            var sum = 0L
+            while (to < pieces.size && to - at < BorrowRules.SIDE_BY_SIDE && (to == at || sum + pieces[to].length <= BorrowSubtitleRules.ASK_BYTES)) sum += pieces[to++].length
+            val some = pieces.subList(at, to)
+            val got = bytes.read(some)
+            if (got.size != some.size) throw BorrowRefused("the link sent something else")
+            for (i in some.indices) if (got[i].size != some[i].length) throw BorrowRefused("a piece was cut off")
+            got.forEach(take)
+            at = to
         }
+    }
 
-        internal fun offerLocked(cue: VeraSubtitleFile.EncodedCue) {
-            if (cue.endUs <= sinceUs) return
-            val at = unread.indexOfLast { it.startUs <= cue.startUs } + 1
-            unread.add(at, cue)
-        }
+    private class Line(val startUs: Long, val endUs: Long, val text: String, val settings: String)
 
-        private fun refillLocked() {
-            unread.clear()
-            val from = (sinceUs - MAX_CUE_SPAN_US).coerceAtLeast(Long.MIN_VALUE)
-            for (bucket in cues.tailMap(from, true).values) {
-                for (cue in bucket) {
-                    if (cue.endUs > sinceUs) unread.addLast(cue)
-                }
+    /** All of [track] as a file of its own: SRT, ASS or WebVTT */
+    fun text(bytes: BorrowBytes, index: BorrowSubtitleIndex, track: BorrowSubtitleTrack): String {
+        val cues = track.cues
+        if (cues.size == 0) throw BorrowRefused("no lines")
+        val clusters = LongArray(cues.size, cues::cluster).distinct().sorted().toLongArray()
+        val heads = Spans(bytes, clusters, IntArray(clusters.size) { 12 }).let { spans ->
+            LongArray(clusters.size) { i ->
+                val head = head(spans.at(clusters[i], 12))
+                if (head.id != CLUSTER) throw BorrowRefused("a cluster isn't where the index says")
+                head.length.toLong()
             }
         }
-
-        override fun move(toUs: Long, delayUs: Long) {
-            synchronized(lock) {
-                sinceUs = toUs - PICTURE_US
-                refillLocked()
-            }
-            this.delayUs = delayUs
+        val places = LongArray(cues.size) { i ->
+            plus(cues.cluster(i) + heads[clusters.binarySearch(cues.cluster(i))], cues.place(i)).also { if (it + 3 > index.fileSize) throw BorrowRefused("a line is outside the file") }
         }
+        // (a line the index names twice is one line)
+        val order = places.indices.sortedBy { places[it] }.let { all -> all.filterIndexed { i, cue -> i == 0 || places[all[i - 1]] != places[cue] } }
 
-        override fun isReady(): Boolean = true
-
-        override fun maybeThrowError() = Unit
-
-        override fun readData(formatHolder: FormatHolder, buffer: DecoderInputBuffer, readFlags: Int): Int {
-            if (!told || readFlags and SampleStream.FLAG_REQUIRE_FORMAT != 0) {
-                formatHolder.format = format
-                told = true
-                return C.RESULT_FORMAT_READ
+        val lines = ArrayList<Line>(order.size)
+        var without = 0
+        var raw = 0L
+        var chars = 0L
+        for (some in order.chunked(2000)) {
+            val at = LongArray(some.size) { places[some[it]] }
+            val near = Spans(bytes, at, IntArray(some.size) { BorrowSubtitleRules.WINDOW })
+            val first = Array(some.size) { near.at(at[it], minOf(BorrowSubtitleRules.WINDOW.toLong(), index.fileSize - at[it]).toInt()) }
+            val sizes = IntArray(some.size) { i ->
+                val head = head(first[i])
+                if (head.id != 0xA0L && head.id != 0xA3L) throw BorrowRefused("a line isn't where the index says")
+                if (head.size == UNKNOWN || head.size > BorrowSubtitleRules.MOST_BLOCK) throw BorrowRefused("a line is too large")
+                val size = head.length + head.size.toInt()
+                if (at[i] + size > index.fileSize) throw BorrowRefused("a line is outside the file")
+                raw += size
+                if (raw > BorrowSubtitleRules.MOST_RAW) throw BorrowRefused("too much text")
+                size
             }
-            synchronized(lock) {
-                if (closed) {
-                    buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM)
-                    return C.RESULT_BUFFER_READ
-                }
-                val peek = readFlags and SampleStream.FLAG_PEEK != 0
-                val next = if (peek) unread.firstOrNull() else unread.removeFirstOrNull()
-                if (next == null) {
-                    if (ended) {
-                        buffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM)
-                        return C.RESULT_BUFFER_READ
+            val long = some.indices.filter { sizes[it] > first[it].size }
+            if (long.isNotEmpty()) {
+                val rest = Spans(bytes, LongArray(long.size) { at[long[it]] + first[long[it]].size }, IntArray(long.size) { sizes[long[it]] - first[long[it]].size })
+                for (i in long) first[i] = first[i] + rest.at(at[i] + first[i].size, sizes[i] - first[i].size)
+            }
+            for (i in some.indices) {
+                val line = line(first[i], sizes[i], track, cues.timeUs(some[i]), cues.lengthUs(some[i]), index.scale, (BorrowSubtitleRules.MOST_TEXT - chars).toInt())
+                if (line == null) { without++; continue }
+                chars += line.text.length + 1
+                if (chars > BorrowSubtitleRules.MOST_TEXT) throw BorrowRefused("too much text")
+                lines += line
+            }
+        }
+        if (!BorrowSubtitleRules.enough(order.size, without)) throw BorrowRefused("most lines don't say how long they show")
+        lines.sortBy { it.startUs }
+        val text = StringBuilder()
+        val some = when {
+            track.ass -> ass(track.header, lines, text)
+            track.codecId == "S_TEXT/WEBVTT" -> vtt(track.header, lines, text)
+            else -> srt(lines, text)
+        }
+        if (some == 0) throw BorrowRefused("no lines")
+        if (text.length > BorrowSubtitleRules.MOST_TEXT) throw BorrowRefused("too much text")
+        return text.toString()
+    }
+
+    /** Null when neither it nor the index says how long it shows */
+    private fun line(b: ByteArray, size: Int, track: BorrowSubtitleTrack, timeUs: Long, indexUs: Long, scale: Long, most: Int): Line? {
+        val all = Parts(b, 0, size).also { it.next() }
+        var from = all.from
+        var to = all.end
+        var lengthUs = -1L
+        var settings = ""
+        if (all.id == 0xA0L) {
+            from = -1
+            val part = Parts(b, 0, 0).over(all)
+            while (part.next()) when (part.id) {
+                0xA1L -> { from = part.from; to = part.end }
+                0x9BL -> lengthUs = micros(part.number(), scale)
+                // (what WebVTT says of a line's place comes next to it)
+                0x75A1L -> if (track.codecId == "S_TEXT/WEBVTT") {
+                    val more = Parts(b, 0, 0).over(part)
+                    while (more.next()) if (more.id == 0xA6L) {
+                        val one = Parts(b, 0, 0).over(more)
+                        while (one.next()) if (one.id == 0xA5L) settings = String(b, one.from, minOf(one.end - one.from, 1024), Charsets.UTF_8).lineSequence().first().trim()
                     }
-                    return C.RESULT_NOTHING_READ
                 }
-                buffer.setFlags(C.BUFFER_FLAG_KEY_FRAME)
-                buffer.timeUs = next.startUs
-                if (readFlags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) {
-                    buffer.ensureSpaceForWrite(next.data.size)
-                    buffer.data!!.put(next.data)
-                }
-                return C.RESULT_BUFFER_READ
             }
+            if (from < 0) throw BorrowRefused("a line is broken")
         }
-
-        override fun skipData(positionUs: Long): Int = 0
+        if (lengthUs <= 0) lengthUs = indexUs
+        val width = width(b, from, to, 8)
+        if (size(b, from, width) != track.number) throw BorrowRefused("a line of another track")
+        val text = from + width + 3
+        if (text > to) throw BorrowRefused("a line is broken")
+        if (b[text - 1].toInt() and 6 != 0) throw BorrowRefused("several lines in one")
+        if (lengthUs <= 0) return null
+        val said = if (track.packed) inflate(b, text, to - text, minOf(BorrowSubtitleRules.MOST_BLOCK, most)) else track.before + b.copyOfRange(text, to)
+        var end = said.size
+        while (end > 0 && said[end - 1] == 0.toByte()) end--
+        return Line(timeUs, plus(timeUs, lengthUs), String(said, 0, end, Charsets.UTF_8).replace("\u0000", ""), settings.takeIf { "-->" !in it }.orEmpty())
     }
 
-    companion object {
-        const val ID = VeraStandbySlots.BORROWED_SUBTITLE_ID
-        private const val PICTURE_US = 250_000L
-        private const val MAX_CUE_SPAN_US = 60_000_000L
-        private const val DEFAULT_DURATION_US = 5_000_000L
-        private const val MAX_BYTES = 4 shl 20
-        private val BLANK_LINE_RE = Regex("""\r?\n[ \t]*(\r?\n)+""")
-
-        private val SUPPORTED_MIMES = setOf(
-            MimeTypes.APPLICATION_SUBRIP,
-            MimeTypes.TEXT_SSA,
-            MimeTypes.TEXT_VTT,
-            MimeTypes.APPLICATION_TX3G,
-            MimeTypes.APPLICATION_MP4VTT,
-            MimeTypes.APPLICATION_TTML,
-        )
-
-        fun supports(mimeType: String?): Boolean = mimeType in SUPPORTED_MIMES
-
-        internal fun ssaTime(timeUs: Long): String {
-            val cs = timeUs.coerceAtLeast(0L) / 10_000L
-            val h = cs / 360_000L
-            val m = (cs / 6_000L) % 60L
-            val s = (cs / 100L) % 60L
-            val c = cs % 100L
-            return "%d:%02d:%02d.%02d".format(Locale.ROOT, h, m, s, c)
+    /** All of it, and never more than [most]: a few bytes can say they are a gigabyte */
+    internal fun inflate(b: ByteArray, from: Int, length: Int, most: Int): ByteArray {
+        val inflater = Inflater()
+        try {
+            inflater.setInput(b, from, length)
+            val out = java.io.ByteArrayOutputStream()
+            val some = ByteArray(4096)
+            while (!inflater.finished()) {
+                val n = inflater.inflate(some)
+                if (n == 0 && !inflater.finished()) throw BorrowRefused("a packed line is broken")
+                if (out.size() + n > most) throw BorrowRefused("a packed line is too large")
+                out.write(some, 0, n)
+            }
+            return out.toByteArray()
+        } catch (e: DataFormatException) {
+            throw BorrowRefused("a packed line is broken")
+        } finally {
+            inflater.end()
         }
     }
+
+    // ---- As a file. Each says how many lines it wrote.
+
+    /** An empty line would end it there */
+    private fun kept(text: String) = text.lineSequence().map(String::trimEnd).filter(String::isNotEmpty).joinToString("\n")
+
+    private fun srt(lines: List<Line>, out: StringBuilder): Int {
+        var n = 0
+        for (line in lines) {
+            val text = kept(line.text).ifEmpty { continue }
+            out.append(++n).append('\n').time(line.startUs, ',', 3).append(" --> ").time(line.endUs, ',', 3).append('\n').append(text).append("\n\n")
+        }
+        return n
+    }
+
+    private fun vtt(header: ByteArray, lines: List<Line>, out: StringBuilder): Int {
+        val head = String(header, Charsets.UTF_8).trim('\uFEFF', '\u0000', ' ', '\r', '\n')
+        out.append(if (head.startsWith("WEBVTT")) head else "WEBVTT").append("\n\n")
+        var n = 0
+        for (line in lines) {
+            val text = kept(line.text).ifEmpty { continue }
+            n++
+            out.time(line.startUs, '.', 3).append(" --> ").time(line.endUs, '.', 3)
+            if (line.settings.isNotEmpty()) out.append(' ').append(line.settings)
+            out.append('\n').append(text).append("\n\n")
+        }
+        return n
+    }
+
+    /** A line in an MKV is `ReadOrder, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text`: by the first it goes back to its
+     *  place in the file it came from, which says what lies over what */
+    private fun ass(header: ByteArray, lines: List<Line>, out: StringBuilder): Int {
+        // (the lines' columns are always these, and they have to be the last thing in the file)
+        var events = false
+        for (line in String(header, Charsets.UTF_8).trim('\uFEFF', '\u0000').lineSequence()) {
+            if (line.trimStart().startsWith('[')) events = line.trim().equals("[Events]", ignoreCase = true)
+            if (!events) out.append(line.trimEnd()).append('\n')
+        }
+        out.append("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+        val placed = ArrayList<Pair<Long, Line>>(lines.size)
+        for (line in lines) line.text.substringBefore(',', "").trim().toLongOrNull()?.let { placed += it to line }
+        placed.sortBy { it.first }
+        var n = 0
+        for ((_, line) in placed) {
+            val from = line.text.indexOf(',') + 1
+            val comma = line.text.indexOf(',', from)
+            if (comma < 0) continue
+            n++
+            out.append("Dialogue: ").append(line.text, from, comma).append(',').time(line.startUs, '.', 2).append(',').time(line.endUs, '.', 2).append(',')
+            out.append(line.text.substring(comma + 1).trimEnd('\r', '\n').replace("\r\n", "\\N").replace("\n", "\\N").replace("\r", "\\N")).append('\n')
+        }
+        if (!BorrowSubtitleRules.enough(lines.size, lines.size - n)) throw BorrowRefused("its lines have no columns")
+        return n
+    }
+
+    /** `00:01:02,345`, or `0:01:02.34` with two [digits] */
+    private fun StringBuilder.time(us: Long, point: Char, digits: Int): StringBuilder {
+        fun two(n: Long) { if (n < 10) append('0'); append(n) }
+        val seconds = us / 1_000_000
+        if (digits == 3) two(seconds / 3600) else append(seconds / 3600)
+        append(':'); two(seconds / 60 % 60)
+        append(':'); two(seconds % 60)
+        append(point)
+        val part = us % 1_000_000
+        if (digits == 3) { if (part < 100_000) append('0'); two(part / 1000) } else two(part / 10_000)
+        return this
+    }
+
+    // ---- Fonts
+
+    /** Places in a file, from what was read around them before when that's enough. [asks]: how many more requests it may take. */
+    private class Near(private val bytes: BorrowBytes, private var asks: Int) {
+        private var got = ByteArray(0)
+        private var from = 0L
+
+        fun at(place: Long, length: Int): ByteArray {
+            if (place < 0 || length < 0 || plus(place, length.toLong()) > bytes.size) throw BorrowRefused("it ends too soon")
+            if (place < from || place + length > from + got.size) load(place, maxOf(length, 1024))
+            val at = (place - from).toInt()
+            return got.copyOfRange(at, at + length)
+        }
+
+        fun load(place: Long, length: Int) {
+            if (--asks < 0) throw BorrowRefused("too many attachments")
+            got = bytes.read(place, minOf(length.toLong(), bytes.size - place).toInt())
+            from = place
+        }
+
+        fun head(place: Long, end: Long): Head = head(at(place, minOf(12L, end - place).toInt()))
+    }
+
+    /** What is attached to the file, without reading it. One request for each, or one for all when they're small. */
+    private fun attachments(bytes: BorrowBytes, at: Long, size: Long, near: Near): List<BorrowAttachment> {
+        val out = ArrayList<BorrowAttachment>()
+        val end = at + size
+        var place = at
+        while (place < end) {
+            val file = near.head(place, end)
+            val fileEnd = plus(place + file.length, file.size)
+            if (file.size == UNKNOWN || fileEnd > end) throw BorrowRefused("an attachment is broken")
+            if (file.id == 0x61A7L) {
+                var name = ""
+                var mime = ""
+                var data: Head? = null
+                var dataAt = 0L
+                var part = place + file.length
+                while (part < fileEnd) {
+                    val head = near.head(part, fileEnd)
+                    val from = part + head.length
+                    if (head.size == UNKNOWN || plus(from, head.size) > fileEnd) throw BorrowRefused("an attachment is broken")
+                    fun text() = if (head.size > 1024) "" else String(near.at(from, head.size.toInt()), Charsets.UTF_8).trim('\u0000', ' ')
+                    when (head.id) {
+                        0x466EL -> name = text()
+                        0x4660L -> mime = text()
+                        0x465CL -> { data = head; dataAt = from }
+                    }
+                    part = from + head.size
+                    // (what comes after the font itself says nothing that's needed)
+                    if (data != null && name.isNotEmpty() && mime.isNotEmpty()) break
+                }
+                if (data != null && isFont(name, mime)) {
+                    if (out.size == BorrowSubtitleRules.MOST_ATTACHMENTS) throw BorrowRefused("too many attachments")
+                    out += BorrowAttachment(name, mime, dataAt, data.size)
+                }
+            }
+            place = fileEnd
+        }
+        return out
+    }
+
+    /** The fonts [ass] needs. What can't be had is left out: the lines then show in another font. [late]: it took long enough. */
+    fun fonts(bytes: BorrowBytes, index: BorrowSubtitleIndex, ass: String, late: () -> Boolean = { false }): List<Pair<String, ByteArray>> {
+        val out = ArrayList<Pair<String, ByteArray>>()
+        val at = index.attachmentsAt
+        if (at < 0) return out
+        try {
+            val near = Near(bytes, BorrowSubtitleRules.MOST_FONT_ASKS)
+            val head = near.head(at, index.fileSize)
+            val from = at + head.length
+            if (head.id != ATTACHMENTS || head.size == UNKNOWN || plus(from, head.size) > index.fileSize) throw BorrowRefused("the attachments are broken")
+            val small = head.size <= BorrowSubtitleRules.ALL_ATTACHMENTS
+            if (small && head.size > 0) near.load(from, head.size.toInt())
+            val picked = BorrowSubtitleRules.pickFonts(attachments(bytes, from, head.size, near), ass)
+            if (small) {
+                for (f in picked) out += f.name to near.at(f.at, f.size.toInt())
+                return out
+            }
+            var i = 0
+            while (i < picked.size && !late()) {
+                var to = i
+                var sum = 0L
+                while (to < picked.size && (to == i || sum + picked[to].size <= BorrowSubtitleRules.ASK_BYTES)) sum += picked[to++].size
+                read(bytes, picked.subList(i, to).map { BorrowPiece(it.at, it.size.toInt()) }) { out += picked[i++].name to it }
+            }
+            if (i < picked.size) Log.i(TAG, "${picked.size - i} fonts came too late")
+        } catch (e: BorrowStopped) {
+            throw e
+        } catch (e: IOException) {
+            Log.i(TAG, "${out.size} fonts, then: ${BorrowLog.words(e)}")
+        }
+        return out
+    }
+
+    private val LANGUAGE = Regex("""[A-Za-z]{2,3}([-_][A-Za-z0-9]{1,8}){0,4}""")
 }

@@ -54,6 +54,33 @@ class VeraStartingHandoffTest {
         assertNull(directPlay2.statusText)
     }
 
+    /** A player still on its loading screen makes way for a lighter stream: the next one goes on with that screen */
+    @Test
+    fun aPlayerThatNeverShowedAPictureHandsItsScreenToTheNext() {
+        val lumi = LumiStagePhysics()
+        VeraStarting.carry("https://img/film.jpg", "Switching to 1080p…", lumi)
+        now += 9_000L // (the page's link checks take up to 8 s)
+        val next = VeraStarting.takeHandoff()
+        assertEquals("the 40 s are the new stream's own", 10_000L, next.sinceMs)
+        assertEquals("https://img/film.jpg", next.backdropUrl)
+        assertEquals("Switching to 1080p…", next.statusText)
+        assertSame(lumi, next.lumiStage)
+        assertNull("once", VeraStarting.takeHandoff().statusText)
+
+        // Given up, too late, or another title started meanwhile: nothing of it is left
+        VeraStarting.carry(null, "Switching to 1080p…", lumi)
+        VeraStarting.dropCarried()
+        assertNull(VeraStarting.takeHandoff().statusText)
+        VeraStarting.carry(null, "Switching to 1080p…", lumi)
+        now += 40_001L
+        assertNull(VeraStarting.takeHandoff().statusText)
+        VeraStarting.carry(null, "Switching to 1080p…", lumi)
+        VeraStarting.begin("Finding streams…")
+        assertEquals("Finding streams…", VeraStarting.takeHandoff().statusText)
+        VeraStarting.end()
+        assertNull(VeraStarting.takeHandoff().statusText)
+    }
+
     @Test
     fun probeOrdering_snapEndBeforeTake_consumesSnapshotOnceAndClears() {
         // Probe path: begin -> snapEnd() runs BEFORE PhoneControls is constructed

@@ -37,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.notdxbi.dxbi.tv.playback.SeekPreviewCache
+import com.notdxbi.dxbi.tv.playback.SeekPreviewPrefs
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.playback.VeraNetBudget
 import com.notdxbi.dxbi.tv.playback.VeraNetSpeed
@@ -167,6 +169,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     var gestureOn by remember { mutableStateOf(VeraGestures.state(context)) }
     // (the player's gestures guide: seen on this phone, or waiting for the next video)
     var guideSeen by remember { mutableStateOf(VeraGestures.guideSeen(context)) }
+    var seekPreviewsOn by remember { mutableStateOf(SeekPreviewPrefs.on(context)) }
     val veraTheme by VeraLook.theme
     val veraAccentKey by Dx.veraAccentKey
     val veraPremium by VeraLook.premium
@@ -190,6 +193,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
 
     fun own(key: String): Setting? = when {
         key == "playIn" -> Setting(key, "select", "Play videos in", "Vera's player, or another app on this phone (VLC, mpv, MX Player…).", "", listOf(false to "Vera's player", true to "Another app (ask which)"), other)
+        key == "player.seekPreviews" -> Setting(key, "toggle", "Seek previews", "A small picture above your finger while dragging on Wi-Fi.", "", emptyList(), seekPreviewsOn)
         key.startsWith("gesture.") -> VeraGestures.ALL.firstOrNull { it.key == key.removePrefix("gesture.") }?.let { g ->
             Setting(key, "toggle", if (g.key == "resumeSame") "Continue Watching: same stream" else g.label, g.description, "", emptyList(), gestureOn[g.key] == true)
         }
@@ -251,6 +255,12 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     fun pick(s: Setting, v: Any?) {
         when {
             s.key == "playIn" -> stremio.setPlayInOtherApp(v == true)
+            s.key == "player.seekPreviews" -> {
+                val on = v == true
+                SeekPreviewPrefs.set(context, on)
+                seekPreviewsOn = on
+                if (!on) scope.launch(kotlinx.coroutines.Dispatchers.IO) { SeekPreviewCache.clearAll(context.cacheDir) }
+            }
             s.key == "look.theme" -> (v as? String)?.let { id ->
                 VeraLook.choose(id)
                 // (a Stremio theme is that profile's in Stremio too; Vera's black is Vera's alone)
@@ -578,12 +588,17 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                     deleteBusy = true
                     deleteError = ""
                     scope.launch {
+                        // (they only make dragging faster: they go whatever the server answers)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SeekPreviewCache.clearAll(context.cacheDir) }
                         val result = stremio.veraCall("phone.veraDeleteData", "delete", deleteAccount) as? JSONObject
                         // (Cloud sync is off now, also when the server's answer never came)
                         settings.read(NOT_ON_PHONE)
                         deleteBusy = false
-                        if (result?.optBoolean("deleted") == true) deleteDone = result.optString("text")
-                        else deleteError = result?.optString("error").orEmpty().ifEmpty { "Vera didn't hear back. Check Cloud sync, then try again." }
+                        if (result?.optBoolean("deleted") == true) {
+                            deleteDone = result.optString("text")
+                            // (kept on this phone only, and it goes along)
+                            com.notdxbi.dxbi.tv.playback.BorrowSyncLog.clear(com.notdxbi.dxbi.tv.playback.BorrowSyncLog.file(context))
+                        } else deleteError = result?.optString("error").orEmpty().ifEmpty { "Vera didn't hear back. Check Cloud sync, then try again." }
                     }
                 },
             )

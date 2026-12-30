@@ -87,6 +87,8 @@
   "dx": {
     "phone.veraAudioFrom": {"copies": [], "link": ""},
     "phone.veraAudioElsewhere": [{"name": "German", "code": "deu", "region": ""}, {"name": "Italian", "code": "ita", "region": ""}, {"name": "Japanese", "code": "jpn", "region": ""}, {"name": "Portuguese (Brazil)", "code": "por", "region": "brazil"}, {"name": "Spanish", "code": "spa", "region": ""}, {"name": "Spanish (Latino)", "code": "spa", "region": "latin"}],
+    "phone.veraSubtitleCopies": [],
+    "phone.veraPrepareSwitch": {"probesUsed": 1, "picked": {"link": "https://lab.invalid/file/video.mp4?720", "label": "720p", "res": 720, "mbps": 0.7, "lightestFallback": false, "sameRes": false}},
     "phone.veraIllustrated": ["https://api.dicebear.com/9.x/lorelei/png?seed=Ada&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/lorelei/png?seed=Kit&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/lorelei/png?seed=Sol&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/notionists/png?seed=Ada&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/notionists/png?seed=Kit&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/notionists/png?seed=Sol&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/open-peeps/png?seed=Ada&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/open-peeps/png?seed=Kit&size=512&backgroundColor=3f7a68", "https://api.dicebear.com/9.x/open-peeps/png?seed=Sol&size=512&backgroundColor=3f7a68"],
     "phone.veraAvatarShows": [{"key": "tt99999911", "name": "North Station", "poster": ""}, {"key": "tt99999913", "name": "Little Robots", "poster": ""}],
     "phone.veraProfiles": {

@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Handler
@@ -40,8 +41,11 @@ import com.notdxbi.dxbi.tv.tvui.TvApp
 import com.notdxbi.dxbi.tv.tvui.TvPageLoad
 import com.notdxbi.dxbi.tv.tvui.focus.TvHost
 import com.notdxbi.dxbi.tv.tvui.tvWeak
+import com.notdxbi.dxbi.tv.playback.BorrowRules
+import com.notdxbi.dxbi.tv.playback.BorrowedAudio
 import com.notdxbi.dxbi.tv.playback.VeraNetSpeed
 import com.notdxbi.dxbi.tv.playback.VeraPlayback
+import com.notdxbi.dxbi.tv.playback.VeraPlayerPrefs
 
 /**
  * dx.bi TV has none of the phone app's UI parts (they're src/mobile's); TV playback hooks join through [TvPlayerHooks].
@@ -52,6 +56,9 @@ object Phone {
     /** The screens' way into the page (null while the page is what shows) */
     private var engine: Engine? = null
     private var page: TvPageLoad? = null
+    /** The account of the screens ([TvApp] puts it here): the player over them asks it who watches. Null on the web TV app. */
+    @Volatile
+    internal var stremio: Stremio? = null
 
     /** What the remote's keys go to while the native screens are up ([TvApp] puts it here) */
     internal var remote: TvHost? = null
@@ -83,7 +90,7 @@ object Phone {
     }
 
     /** Pictures kept in memory: less on the many TVs with 1.5 to 2 GB, where Android takes the page's memory back first */
-    private fun pictureMemory(context: Context): Long {
+    internal fun pictureMemory(context: Context): Long {
         val heap = Runtime.getRuntime().maxMemory()
         return if (tvWeak(context)) minOf(40L * 1024 * 1024, heap / 8) else minOf(80L * 1024 * 1024, heap / 6)
     }
@@ -210,11 +217,34 @@ object Phone {
 @UnstableApi
 private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : PlayerHooks {
     private val veraPlayback by lazy { VeraPlayback(host, stream, saved = false, tv = true) }
+    private val prefs by lazy { VeraPlayerPrefs(host.activity, stream.optString("viewer"), stream.optString("veraTitle").ifEmpty { stream.optString("metaId") }) }
+    private val borrowLimits by lazy {
+        val heap = Runtime.getRuntime().maxMemory()
+        val lowRam = host.activity.getSystemService(ActivityManager::class.java)?.isLowRamDevice != false
+        BorrowRules.tvLimits(tvWeak(host.activity), heap, BorrowRules.tvHeld(lowRam, heap, Phone.pictureMemory(host.activity)))
+    }
+    /** Languages the video doesn't have, from another copy: only over native screens, whose page knows the copies */
+    private val borrowedAudio: BorrowedAudio by lazy {
+        BorrowedAudio(
+            host, stream, prefs, listener = null,
+            possible = veraPlayback.streaming && borrowLimits.room,
+            onWait = veraPlayback::reloading,
+            limits = borrowLimits,
+            lineBps = veraPlayback::lineBps,
+            filmBps = veraPlayback::filmBps,
+        )
+    }
     private var session: MediaSession? = null
 
+    override val borrowed: BorrowedAudio? get() = if (BuildConfig.NATIVE_TV) borrowedAudio else null
+    override val heard: String? get() = if (BuildConfig.NATIVE_TV) borrowedAudio.heard else null
+    override fun sources(own: androidx.media3.exoplayer.source.MediaSource.Factory): androidx.media3.exoplayer.source.MediaSource.Factory =
+        if (BuildConfig.NATIVE_TV) borrowedAudio.sources(own) else own
+    override fun standbyFormat(id: String) = if (BuildConfig.NATIVE_TV) borrowedAudio.slotFormat(id) else null
     override fun dataSource(online: DataSource.Factory): DataSource.Factory = veraPlayback.dataSource(online)
     override fun started(exo: ExoPlayer, controls: Controls) {
         veraPlayback.started(exo)
+        if (BuildConfig.NATIVE_TV) borrowedAudio.start(exo)
         if (host.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             ensureSession(exo)
         }
@@ -240,13 +270,14 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
     override fun subtitleId(source: String, index: Int): String = "$source:$index"
     override fun http(builder: OkHttpClient.Builder): OkHttpClient = veraPlayback.http(builder)
     override fun player(builder: ExoPlayer.Builder, sources: DefaultMediaSourceFactory) = veraPlayback.player(builder, sources)
-    override fun failed(error: PlaybackException, close: (PlaybackException) -> Unit): Boolean = veraPlayback.failed(error, close)
+    override fun failed(error: PlaybackException, close: (PlaybackException) -> Unit): Boolean = borrowed?.failed(error) == true || veraPlayback.failed(error, close)
     override fun failureStats(): Map<String, Any>? = veraPlayback.withFailure()
     override fun bandwidthFailed(): Boolean = veraPlayback.gaveUpOnBandwidth()
     override fun closing(positionMs: Long, durationMs: Long) = veraPlayback.closing(positionMs, durationMs)
     override fun reloading() = veraPlayback.reloading()
     override val waiting: Boolean get() = veraPlayback.waiting
     override fun release() {
+        if (BuildConfig.NATIVE_TV) borrowedAudio.release()
         veraPlayback.release()
         session?.release()
         session = null
