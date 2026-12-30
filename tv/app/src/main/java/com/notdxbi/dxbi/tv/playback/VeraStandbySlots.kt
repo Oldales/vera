@@ -28,20 +28,27 @@ import androidx.media3.exoplayer.trackselection.ExoTrackSelection
  */
 @OptIn(UnstableApi::class)
 object VeraStandbySlots {
+    /** Track ids exposed by Borrow Audio and its paired subtitle track. */
+    const val BORROWED_AUDIO_ID = "vera:borrowed"
+    const val BORROWED_SUBTITLE_ID = "vera:borrowed:sub"
+
     const val PREFIX = "vera:slot:"
     const val TEXT_PREFIX = "vera:slot:text:"
     const val BORROW_PREFIX = "vera:slot:borrow:"
     const val BORROW_FF_PREFIX = "vera:slot:borrow:ff:"
     const val BORROW_MC_PREFIX = "vera:slot:borrow:mc:"
+    const val BORROW_TEXT_PREFIX = "vera:slot:btext:"
 
     val TEXT_IDS = listOf("${TEXT_PREFIX}0", "${TEXT_PREFIX}1")
     val BORROW_FF_IDS = listOf("${BORROW_FF_PREFIX}0", "${BORROW_FF_PREFIX}1")
     val BORROW_MC_IDS = listOf("${BORROW_MC_PREFIX}0", "${BORROW_MC_PREFIX}1")
+    val BORROW_TEXT_IDS = listOf("${BORROW_TEXT_PREFIX}0", "${BORROW_TEXT_PREFIX}1")
 
     fun isStandbyId(id: String?): Boolean = id != null && id.startsWith(PREFIX)
     fun isTextSlot(id: String?): Boolean = id != null && id.startsWith(TEXT_PREFIX)
     fun isBorrowSlot(id: String?): Boolean = id != null && id.startsWith(BORROW_PREFIX)
     fun isBorrowFfSlot(id: String?): Boolean = id != null && id.startsWith(BORROW_FF_PREFIX)
+    fun isBorrowTextSlot(id: String?): Boolean = id != null && id.startsWith(BORROW_TEXT_PREFIX)
 
     /**
      * `MediaCodecAudioRenderer` checks `audioSink.supportsFormat` (HDMI passthrough on TV) before consulting
@@ -60,7 +67,11 @@ object VeraStandbySlots {
     fun nextSlot(currentId: String?, pair: List<String>): String =
         if (currentId == pair[0]) pair[1] else pair[0]
 
-    fun textSlotGroups(): List<TrackGroup> = TEXT_IDS.map { id ->
+    fun textSlotGroups(): List<TrackGroup> = cueSlotGroups(TEXT_IDS)
+
+    fun borrowTextSlotGroups(): List<TrackGroup> = cueSlotGroups(BORROW_TEXT_IDS)
+
+    private fun cueSlotGroups(ids: List<String>): List<TrackGroup> = ids.map { id ->
         TrackGroup(
             id,
             Format.Builder()

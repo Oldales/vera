@@ -610,7 +610,7 @@ class PlayerControls(
     }
 
     private fun subtitleRows(page: TrackPage) {
-        val all = VeraLanguageMenu.subtitles(subtitleChoices(), languages.wanted)
+        val all = VeraLanguageMenu.subtitles(subtitleChoices(), languages.wanted, dubLanguage = tracks.dubLanguage())
         val asked = askedSubtitle.takeIf { loading() }
         val on = asked != null || tracks.subtitlesOn()
         val listed = asked != null && shownSubtitles.any { it.id == asked }

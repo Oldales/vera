@@ -34,6 +34,7 @@ class BorrowTrack(
     private val maxBehindBytes: Long = DEFAULT_BEHIND_BYTES,
     /** Which files it's from, for the viewer's timing ([BorrowTiming.files]) */
     val files: String = "",
+    val subtitles: BorrowSpokenText? = null,
     private val lost: (IOException) -> Unit,
 ) {
     val format: Format = format.buildUpon().setId(ID).setSelectionFlags(0).build()
@@ -66,6 +67,7 @@ class BorrowTrack(
     /** How much video the player has buffered ahead, in milliseconds */
     private var filmBufMs = Long.MAX_VALUE
     private var jump: Long? = null
+    private var subSeekEpoch = 0L
     private var wanted = false
     private var resetReader = false
     private var playingFromUs = Long.MAX_VALUE
@@ -85,6 +87,7 @@ class BorrowTrack(
 
     fun close() {
         synchronized(lock) { closed = true; samples.clear(); at = 0; behindBytes = 0L }
+        subtitles?.close()
         stop()
     }
 
@@ -118,9 +121,12 @@ class BorrowTrack(
     val laterUs: Long get() = synchronized(lock) { wantUs }
 
     /** The viewer wants it this much later than its file says. Nothing is asked for again: what's loaded stays. */
-    fun move(laterUs: Long) = synchronized(lock) {
-        if (laterUs != wantUs) retell = true
-        wantUs = laterUs
+    fun move(laterUs: Long) {
+        synchronized(lock) {
+            if (laterUs != wantUs) retell = true
+            wantUs = laterUs
+        }
+        subtitles?.shift(laterUs)
     }
 
     /**
@@ -209,6 +215,7 @@ class BorrowTrack(
             from = inFile
             jump = inFile
             begun = true
+            subSeekEpoch = subtitles?.beginSeek() ?: 0L
             resetRead()
         }
     }
@@ -254,6 +261,7 @@ class BorrowTrack(
         val ahead: Long
         val filmBuf: Long
         val to: Long?
+        val epoch: Long
         synchronized(lock) {
             while (!stopped && !wanted && !resetReader) lock.wait()
             if (stopped) return
@@ -261,6 +269,7 @@ class BorrowTrack(
             resetReader = false
             reading = wanted
             to = if (reading) jump else null
+            epoch = subSeekEpoch
             if (reading) {
                 jump = null
                 link?.again()
@@ -271,13 +280,18 @@ class BorrowTrack(
         if (reset) reader.rest()
         if (!reading) return
         try {
-            to?.let { reader.seek(it); listener?.jumped() }
+            to?.let {
+                reader.seek(it)
+                listener?.jumped()
+                subtitles?.seekReady(epoch)
+            }
             val more = reader.read(ahead / 1000, filmBuf)
             synchronized(lock) {
                 if (stopped || jump != null) return
                 if (more != null) { failingSince = 0; take(more) }
                 tell()
                 ended = reader.ended
+                if (ended) subtitles?.markEnded(epoch)
                 if (!resetReader && (more == null || ended)) lock.wait(REST_MS)
             }
         } catch (e: BorrowStopped) {
@@ -403,7 +417,7 @@ class BorrowTrack(
 
     companion object {
         /** The track's id in the player's lists */
-        const val ID = "vera:borrowed"
+        const val ID = VeraStandbySlots.BORROWED_AUDIO_ID
         /** What's kept behind the player, on phone and TV (12 MiB, 3 MiB with little memory), counting real heap overhead. */
         const val DEFAULT_BEHIND_BYTES = 12L shl 20
         const val LOW_RAM_BEHIND_BYTES = 3L shl 20

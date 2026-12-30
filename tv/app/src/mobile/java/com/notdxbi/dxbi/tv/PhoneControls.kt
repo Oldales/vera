@@ -1634,12 +1634,28 @@ class PhoneControls(
 
     // Subtitles and Audio: one row a language, whatever file or copy it's from (VeraLanguageMenu)
 
-    private fun subtitleLanguages() = VeraLanguageMenu.subtitles(
-        tracks.subtitleChoices(),
-        subtitleMenu.wanted,
-        // (what comes in while a language's versions are open goes under them, not under the finger)
-        rank = { c -> if (c.url != null && c.url in cameLate) 9 else com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.menuRank(c.source, c.late?.sameLength == true) },
-    )
+    private fun subtitleLanguages(): List<MenuLanguage<SubtitleChoice>> {
+        val activeSub = borrowed.activeSubtitleKey
+        val visible = if (activeSub == null) tracks.subtitleChoices()
+        else tracks.subtitleChoices().filterNot { c ->
+            val same = borrowedSubs?.matchesTrack(c.url, activeSub.first, activeSub.second) == true
+            com.notdxbi.dxbi.tv.playback.BorrowRules.hideCopyRow(slotActive = true, sameCopy = same, sameTrack = same, rowSelected = c.isSelected)
+        }
+        return VeraLanguageMenu.subtitles(
+            visible,
+            subtitleMenu.wanted,
+            dubLanguage = tracks.dubLanguage(),
+            // (what comes in while a language's versions are open goes under them, not under the finger)
+            rank = { c, dub ->
+                com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.phoneMenuRank(
+                    c,
+                    sameLength = c.late?.sameLength == true,
+                    dub = dub,
+                    cameLate = c.url != null && c.url in cameLate,
+                )
+            },
+        )
+    }
 
     /** The version at the top of the menu: the viewer's first language, at its best */
     private fun firstSubtitle(all: List<MenuLanguage<SubtitleChoice>>) =

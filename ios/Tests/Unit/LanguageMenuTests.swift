@@ -5,8 +5,8 @@ import XCTest
 final class LanguageMenuTests: XCTestCase {
     private typealias Sub = PlayerControlsModel.RankedSubtitle
 
-    private func sub(_ lang: String, _ title: String = "", _ source: PlayerControlsModel.SubtitleSource = .inFile, forced: Bool = false) -> Sub {
-        Sub(trackId: 0, lang: lang, title: title, forced: forced, source: source, selected: false)
+    private func sub(_ lang: String, _ title: String = "", _ source: PlayerControlsModel.SubtitleSource = .inFile, forced: Bool = false, caption: Bool = false) -> Sub {
+        Sub(trackId: 0, lang: lang, title: title, forced: forced, source: source, selected: false, caption: caption)
     }
 
     private func rows(_ tags: String...) -> [MenuLanguage<Sub>] { LanguageMenu.subtitles(tags.map { sub($0) }, wanted: []) }
@@ -119,5 +119,36 @@ final class LanguageMenuTests: XCTestCase {
         XCTAssertEqual(LanguageMenu.tap(plays: false, count: 3), .play)
         XCTAssertEqual(LanguageMenu.tap(plays: true, count: 2), .versions)
         XCTAssertEqual(LanguageMenu.tap(plays: true, count: 1), .nothing)
+    }
+
+    func testOnADubInTheSameLanguageCaptionAndDubLabelsBeatRegularAndSignsStayLast() {
+        let regular = sub("en", "English", .inFile)
+        let addonDub = sub("en", "English (Dubtitles)", .fromAddon)
+        let fileSdh = sub("en", "English (SDH)", .inFile)
+        let signsDub = sub("en", "English Dub (Signs & Songs)", .inFile, forced: true)
+        let row = LanguageMenu.subtitles([signsDub, regular, addonDub, fileSdh], wanted: [], dubLanguage: "eng")[0]
+        XCTAssertEqual(row.versions.map(\.of), [fileSdh, addonDub, regular, signsDub])
+    }
+
+    func testNotOnADubKeepsRegularAheadOfSdhWithinASource() {
+        let fileSdh = sub("en", "English [SDH]", .inFile, caption: true)
+        let fileRegular = sub("en", "English", .inFile)
+        let streamSdh = sub("en", "English (SDH)", .withStream)
+        let addonRegular = sub("en", "English", .fromAddon)
+        for dub in [nil, "fra"] as [String?] {
+            let row = LanguageMenu.subtitles([addonRegular, streamSdh, fileSdh, fileRegular], wanted: [], dubLanguage: dub)[0]
+            XCTAssertEqual(row.versions.map(\.of), [fileRegular, fileSdh, streamSdh, addonRegular])
+        }
+    }
+
+    func testHearingImpairedFlagWithoutALabelShowsSdhAndWinsOnADub() {
+        let plain = sub("en", "", .inFile)
+        let flagged = sub("en", "", .inFile, caption: true)
+        let dubRow = LanguageMenu.subtitles([plain, flagged], wanted: [], dubLanguage: "en")[0]
+        XCTAssertEqual(dubRow.versions.map(\.of), [flagged, plain])
+        XCTAssertEqual(titles(dubRow), ["SDH | In the file", "In the file"])
+        XCTAssertEqual(PlayerControlsModel.dubLanguage(audioLang: "en", originalLanguage: "ja"), "eng")
+        XCTAssertNil(PlayerControlsModel.dubLanguage(audioLang: "en", originalLanguage: "en"))
+        XCTAssertNil(PlayerControlsModel.dubLanguage(audioLang: "en", originalLanguage: ""))
     }
 }

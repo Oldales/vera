@@ -1521,4 +1521,104 @@ theorem same_one_hears : heardBy [.mediacodec, .mediacodec, .ffmpeg] = heardBy [
 /-- Made after them all, it would have been another one. -/
 theorem made_last_changes_it : heardBy [.mediacodec, .ffmpeg, .mediacodec] ≠ heardBy [.mediacodec, .ffmpeg] := by decide
 
+/-! ## 10. Matching subtitles from the borrowed copy
+
+  When the borrowed copy also carries a full text subtitle track in the borrowed language (on the phone, where the TV's
+  fixed memory budget is not in effect), it is read alongside the borrowed audio and offered through a standby text slot
+  while that borrowed audio plays. Bitmap subtitles, signs-only tracks, and other languages are skipped, and the borrowed
+  subtitle disappears as soon as playback returns to the video's own sound or the borrowed audio is lost. -/
+
+structure BorrowSubCandidate where
+  text : Bool       -- supported text format (SRT, ASS, VTT, TX3G, MP4VTT, TTML), never bitmap
+  sameLang : Bool   -- in the borrowed audio language
+  full : Bool       -- not signs-only, forced, or commentary
+  caption : Bool    -- explicit dub / CC / SDH
+  regionRank : Nat  -- 0 = exact region match, 1 = unspecified, 2 = other region
+  deriving DecidableEq
+
+def borrowsSub (c : BorrowSubCandidate) : Bool := c.text && c.sameLang && c.full
+
+def borrowSubRank (c : BorrowSubCandidate) : Nat :=
+  (if c.caption then 0 else 4) + min c.regionRank 2
+
+/-- Only full text subtitles in the borrowed language may be borrowed. -/
+theorem borrowed_sub_requires_text_full_same_lang (c : BorrowSubCandidate) (h : borrowsSub c = true) :
+    c.text = true ∧ c.sameLang = true ∧ c.full = true := by
+  simp [borrowsSub] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+/-- Among eligible borrowed subtitle tracks, an explicit caption/SDH track beats a plain one regardless of region. -/
+theorem borrowed_sub_caption_first (a b : BorrowSubCandidate) (ha : a.caption = true) (hb : b.caption = false) :
+    borrowSubRank a < borrowSubRank b := by
+  simp [borrowSubRank, ha, hb]
+  omega
+
+/-- A borrowed subtitle slot is offered only while its borrowed audio is active and selected. -/
+def subActive (p : Player) (audioSlot selectedAudio : Option Nat) (hasSub : Bool) : Bool :=
+  match p.sound, audioSlot with
+  | .borrowed _, some slot => selectedAudio == some slot && hasSub
+  | _, _ => false
+
+/-- Returning to the video's own audio or losing the borrowed sound deactivates the borrowed subtitle at once. -/
+theorem borrowed_sub_gone_when_own_or_lost (p : Player) (slot selected : Option Nat) (t : Nat) (hasSub : Bool)
+    (h : p.sound = .borrowed t) :
+    subActive (step p .pickOwn) slot selected hasSub = false ∧
+    subActive (step p (.lost t)) slot selected hasSub = false := by
+  cases slot <;> simp [subActive, step, h]
+
+/-- While the borrowed audio's standby subtitle slot is active, hide the duplicate *From another copy* row for the
+    same copy and track (unless the viewer already has that row selected). -/
+def hideCopyRow (slotActive sameCopy sameTrack rowSelected : Bool) : Bool :=
+  slotActive && sameCopy && sameTrack && !rowSelected
+
+theorem duplicate_row_hidden_when_slot_active :
+    hideCopyRow true true true false = true := rfl
+
+theorem copy_row_kept_when_slot_inactive (sameCopy sameTrack rowSelected : Bool) :
+    hideCopyRow false sameCopy sameTrack rowSelected = false := by
+  simp [hideCopyRow]
+
+theorem different_copy_or_track_never_hidden (slotActive rowSelected : Bool) :
+    hideCopyRow slotActive false true rowSelected = false ∧
+    hideCopyRow slotActive true false rowSelected = false := by
+  simp [hideCopyRow]
+
+theorem selected_copy_row_never_hidden (slotActive sameCopy sameTrack : Bool) :
+    hideCopyRow slotActive sameCopy sameTrack true = false := by
+  simp [hideCopyRow]
+
+/-- Lines from the borrowed copy share the borrowed audio's timing shift (`audioLaterUs`, positive = later),
+    on top of the viewer's own subtitle delay (`subDelayUs`). -/
+def subCueVideoTime (fileTimeUs audioLaterUs subDelayUs : Int) : Int :=
+  fileTimeUs + audioLaterUs + subDelayUs
+
+/-- Shifting borrowed sound by `delta` moves its lines by the exact same `delta`. -/
+theorem sub_moves_with_borrowed_audio (t later subDelay delta : Int) :
+    subCueVideoTime t (later + delta) subDelay = subCueVideoTime t later subDelay + delta := by
+  simp [subCueVideoTime]; omega
+
+/-- Shifting borrowed audio and shifting back restores the exact original time. -/
+theorem sub_shift_roundtrip (t later subDelay : Int) :
+    subCueVideoTime t (later - later) subDelay = subCueVideoTime t 0 subDelay := by
+  simp [subCueVideoTime]
+
+/-- On failover to a spare copy that also carries a matching subtitle, an active borrowed subtitle stays on
+    (re-targeted to the spare's slot) rather than turning subtitles off. -/
+inductive TextAction | keepSpare | clearDisable | leaveAlone deriving DecidableEq
+
+def playTextAction (borrowSubSelected isFailover spareHasSub : Bool) : TextAction :=
+  if !borrowSubSelected then .leaveAlone
+  else if isFailover && spareHasSub then .keepSpare
+  else .clearDisable
+
+theorem failover_with_spare_sub_keeps_subtitles :
+    playTextAction true true true = .keepSpare := rfl
+
+theorem non_borrow_sub_untouched (isFailover spareHasSub : Bool) :
+    playTextAction false isFailover spareHasSub = .leaveAlone := rfl
+
+theorem switch_language_or_missing_spare_clears (spareHasSub : Bool) :
+    playTextAction true false spareHasSub = .clearDisable ∧
+    playTextAction true true false = .clearDisable := ⟨rfl, rfl⟩
+
 end BorrowAudio

@@ -165,6 +165,8 @@ interface PlayerHost {
     val seekFlash: TextView
     fun seek(direction: Int)
     fun shiftSubtitles(byMs: Long): Long
+    /** Thread-safe raw subtitle delay in microseconds (safe to read from ExoPlayer's playback thread). */
+    val subtitleDelayUs: Long get() = 0L
     /** The dialogue's size, as a part of the picture's height (signs keep their file's) */
     fun subtitleTextSize(fraction: Float) {}
     fun flash(text: String, forMs: Long)

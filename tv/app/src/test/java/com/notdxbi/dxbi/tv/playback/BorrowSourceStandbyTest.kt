@@ -78,10 +78,10 @@ class BorrowSourceStandbyTest {
     fun `activating first and second borrowed languages alternates standby slots with zero reload`() {
         val dummyFactory = fake<androidx.media3.exoplayer.source.MediaSource.Factory> { name, _ -> error(name) }
         val source = BorrowSource(dummyFactory, hasFfmpeg = true)
-        val period = BorrowSource.Period(inner, source.standbyGroups, source::activeFor)
+        val period = BorrowSource.Period(inner, source.standbyGroups, source::activeFor, source.textStandbyGroups, source::activeTextFor)
 
-        // Period exposes 2 FFmpeg + 2 MediaCodec standby slots upfront
-        assertEquals(innerGroups.length + 4, period.trackGroups.length)
+        // Period exposes 2 FFmpeg + 2 MediaCodec audio slots + 2 borrowed text standby slots upfront
+        assertEquals(innerGroups.length + 6, period.trackGroups.length)
 
         val french = borrowTrack("fr", MimeTypes.AUDIO_E_AC3)
         val spanish = borrowTrack("es", MimeTypes.AUDIO_AAC)
@@ -209,5 +209,97 @@ class BorrowSourceStandbyTest {
         assertEquals(C.RESULT_FORMAT_READ, streams[2]!!.readData(holder, buf, 0))
         assertEquals(C.RESULT_BUFFER_READ, streams[2]!!.readData(holder, buf, 0))
         assertEquals(5 * s, buf.timeUs)
+    }
+
+    @Test
+    fun `standby borrowed subtitle slots alternate, serve cues, and clear when returning to own audio`() {
+        val dummyFactory = fake<androidx.media3.exoplayer.source.MediaSource.Factory> { name, _ -> error(name) }
+        var delayUs = 0L
+        val source = BorrowSource(dummyFactory, hasFfmpeg = true, delayUs = { delayUs })
+        val period = BorrowSource.Period(inner, source.standbyGroups, source::activeFor, source.textStandbyGroups, source::activeTextFor, delayUs = { delayUs })
+        val jvmParsers = object : androidx.media3.extractor.text.SubtitleParser.Factory {
+            override fun supportsFormat(format: Format) = BorrowSpokenText.supports(format.sampleMimeType)
+            override fun getCueReplacementBehavior(format: Format) = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
+            override fun create(format: Format) = object : androidx.media3.extractor.text.SubtitleParser {
+                override fun getCueReplacementBehavior() = Format.CUE_REPLACEMENT_BEHAVIOR_MERGE
+                override fun parse(
+                    data: ByteArray, offset: Int, length: Int,
+                    outputOptions: androidx.media3.extractor.text.SubtitleParser.OutputOptions,
+                    output: androidx.media3.common.util.Consumer<androidx.media3.extractor.text.CuesWithTiming>,
+                ) {
+                    val cue = androidx.media3.common.text.Cue.Builder().setText(String(data, offset, length)).build()
+                    output.accept(androidx.media3.extractor.text.CuesWithTiming(listOf(cue), C.TIME_UNSET, C.TIME_UNSET))
+                }
+            }
+        }
+        val encode: (List<androidx.media3.common.text.Cue>, Long) -> ByteArray = { list, _ ->
+            list.firstOrNull()?.text?.toString().orEmpty().toByteArray()
+        }
+
+        // Inactive borrowed text slots are hidden from menus
+        assertNull(source.formatFor(VeraStandbySlots.BORROW_TEXT_IDS[0]))
+        assertNull(source.formatFor(VeraStandbySlots.BORROW_TEXT_IDS[1]))
+
+        val frSub = BorrowSpokenText(
+            Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_SUBRIP).setLanguage("fr").setLabel("French [CC]").setRoleFlags(C.ROLE_FLAG_CAPTION).build(),
+            jvmParsers,
+            encode,
+        )
+        frSub.add(BorrowSubSample(4_000_000L, 4_000_000L, "Bonjour le doublage".toByteArray()))
+        val slot0 = source.activateSubtitle(frSub)!!
+        assertEquals(VeraStandbySlots.BORROW_TEXT_IDS[0], slot0.id)
+        assertEquals(VeraStandbySlots.BORROWED_SUBTITLE_ID, source.formatFor(slot0.id)?.id)
+        assertEquals("fr", source.formatFor(slot0.id)?.language)
+        assertNull(source.formatFor(VeraStandbySlots.BORROW_TEXT_IDS[1]))
+
+        val streams = arrayOfNulls<SampleStream>(3)
+        period.selectTracks(
+            arrayOf(selection(innerGroups[0]), selection(innerGroups[1]), selection(slot0)),
+            booleanArrayOf(false, false, false),
+            streams,
+            BooleanArray(3),
+            5_000_000L,
+        )
+        assertEquals("inner never receives borrowed text slot", listOf("select 12-"), calls)
+        assertTrue(streams[2] is BorrowSpokenText.Stream)
+
+        val holder = FormatHolder()
+        val buf = DecoderInputBuffer(DecoderInputBuffer.BUFFER_REPLACEMENT_MODE_NORMAL)
+        assertEquals(C.RESULT_FORMAT_READ, streams[2]!!.readData(holder, buf, 0))
+        assertEquals(VeraStandbySlots.BORROWED_SUBTITLE_ID, holder.format?.id)
+        assertEquals(C.RESULT_BUFFER_READ, streams[2]!!.readData(holder, buf, 0))
+        assertEquals(4_000_000L, buf.timeUs)
+
+        // Switching to a spare copy in the same language alternates to btext:1 and keeps serving cues without reload
+        val spareSub = BorrowSpokenText(
+            Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_SUBRIP).setLanguage("fr").setLabel("French").build(),
+            jvmParsers,
+            encode,
+        )
+        spareSub.add(BorrowSubSample(5_000_000L, 3_000_000L, "Bonjour de secours".toByteArray()))
+        val slot1 = source.activateSubtitle(spareSub)!!
+        assertEquals(VeraStandbySlots.BORROW_TEXT_IDS[1], slot1.id)
+        assertNull("old borrowed text slot is hidden", source.formatFor(slot0.id))
+        assertEquals("fr", source.formatFor(slot1.id)?.language)
+
+        calls.clear()
+        period.selectTracks(
+            arrayOf(selection(innerGroups[0]), selection(innerGroups[1]), selection(slot1)),
+            booleanArrayOf(true, true, false),
+            streams,
+            BooleanArray(3),
+            5_000_000L,
+        )
+        assertEquals(listOf("select 12-"), calls)
+        assertTrue(streams[2] is BorrowSpokenText.Stream)
+        assertEquals(C.RESULT_FORMAT_READ, streams[2]!!.readData(holder, buf, 0))
+        assertEquals(C.RESULT_BUFFER_READ, streams[2]!!.readData(holder, buf, 0))
+        assertEquals(5_000_000L, buf.timeUs)
+
+        // Clearing on pickOwn hides the slot from menus cleanly
+        source.clearSubtitle()
+        assertNull(source.formatFor(slot1.id))
+        frSub.close()
+        spareSub.close()
     }
 }

@@ -47,10 +47,110 @@ class BorrowSubtitlesFlowTest {
         val menu = VeraLanguageMenu.subtitles(
             listOf(diffCopy, addon, sameCopy, stream, file),
             wanted = listOf("eng"),
-            rank = { c -> BorrowSubtitleRules.menuRank(c.source, c.late?.sameLength == true) },
+            rank = { c, dub -> BorrowSubtitleRules.phoneMenuRank(c, c.late?.sameLength == true, dub, cameLate = false) },
         )
         assertEquals(1, menu.size)
         assertEquals(listOf("f", "s", "c1", "a", "c2"), menu[0].versions.map { it.of.id })
+    }
+
+    @Test
+    fun phoneMenuRankOrdersDubAndNonDubAndKeepsCameLateLast() {
+        val filePlain = SubtitleChoice("f", lang = "eng", label = "English", source = VeraSubtitles.IN_FILE)
+        val fileSdh = SubtitleChoice("fs", lang = "eng", label = "English [SDH]", source = VeraSubtitles.IN_FILE, isCaption = true)
+        val sameCopyPlain = SubtitleChoice(
+            "c1", lang = "eng", label = "English", source = VeraSubtitles.FROM_OTHER_COPY, isLate = true,
+            late = LateSubtitle("borrow-sub://1/3", "eng", "English", "copy", mimeType = MimeTypes.APPLICATION_SUBRIP, sameLength = true),
+        )
+        val sameCopySdh = SubtitleChoice(
+            "c1s", lang = "eng", label = "English [SDH]", source = VeraSubtitles.FROM_OTHER_COPY, isLate = true, isCaption = true,
+            late = LateSubtitle("borrow-sub://1/4", "eng", "English [SDH]", "copy", mimeType = MimeTypes.APPLICATION_SUBRIP, sameLength = true),
+        )
+        val addonPlain = SubtitleChoice("a", lang = "eng", label = "English", source = VeraSubtitles.FROM_ADDON, isLate = true)
+        val borrowedSlot = SubtitleChoice(VeraStandbySlots.BORROWED_SUBTITLE_ID, lang = "eng", label = "English", source = VeraSubtitles.IN_FILE, isBorrowed = true)
+        val lateRow = SubtitleChoice(
+            "late", lang = "eng", label = "English [CC]", url = "borrow-sub://2/5", source = VeraSubtitles.FROM_OTHER_COPY, isLate = true, isCaption = true,
+            late = LateSubtitle("borrow-sub://2/5", "eng", "English [CC]", "copy", mimeType = MimeTypes.APPLICATION_SUBRIP, sameLength = true),
+        )
+        val cameLate = setOf("borrow-sub://2/5")
+
+        // Non-dub: file (plain < SDH) < same-length copy (plain < SDH) < addon < cameLate
+        val nonDub = VeraLanguageMenu.subtitles(
+            listOf(lateRow, addonPlain, sameCopySdh, sameCopyPlain, fileSdh, filePlain),
+            wanted = listOf("eng"),
+            dubLanguage = null,
+            rank = { c, dub -> BorrowSubtitleRules.phoneMenuRank(c, c.late?.sameLength == true, dub, c.url != null && c.url in cameLate) },
+        ).single()
+        assertEquals(listOf("f", "fs", "c1", "c1s", "a", "late"), nonDub.versions.map { it.of.id })
+
+        // Dub in English: borrowed slot first, then SDH/CC (file, then other copy), then regular, and cameLate stays last!
+        val dub = VeraLanguageMenu.subtitles(
+            listOf(lateRow, filePlain, addonPlain, sameCopySdh, fileSdh, borrowedSlot),
+            wanted = listOf("eng"),
+            dubLanguage = "eng",
+            rank = { c, isDub -> BorrowSubtitleRules.phoneMenuRank(c, c.late?.sameLength == true, isDub, c.url != null && c.url in cameLate) },
+        ).single()
+        assertEquals(listOf(VeraStandbySlots.BORROWED_SUBTITLE_ID, "fs", "c1s", "f", "a", "late"), dub.versions.map { it.of.id })
+    }
+
+    @Test
+    fun sameBorrowedCopyTrackIsNotListedTwiceWhileSlotIsActive() {
+        val offered = ArrayList<LateSubtitle>()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val copy = BorrowCopySpec("https://host.example/movie.mkv", emptyMap())
+        val index = BorrowSubtitleIndex(
+            durationMs = 120_000L, fileSize = 1_000_000L, scale = 1_000_000L,
+            tracks = listOf(
+                BorrowSubtitleTrack(3L, "S_TEXT/UTF8", MimeTypes.APPLICATION_SUBRIP, "fra", "French [CC]", ByteArray(0), false, ByteArray(0), BorrowCues()),
+                BorrowSubtitleTrack(4L, "S_TEXT/UTF8", MimeTypes.APPLICATION_SUBRIP, "eng", "English", ByteArray(0), false, ByteArray(0), BorrowCues()),
+            ),
+            attachmentsAt = -1L,
+        )
+        val borrowedSubs = BorrowedSubtitles(
+            possible = true,
+            scope = scope,
+            host = object : BorrowSubtitleHost {
+                override val filmMs = 120_000L
+                override val autoSync = false
+                override fun allowed() = true
+                override suspend fun copies(opened: List<String>) = listOf(copy)
+                override fun link(copy: BorrowCopySpec, size: Long, onBlocked: () -> Unit) = null
+                override fun permits(url: String, led: String?, dispositions: List<String>) = true
+                override fun found(subtitles: List<LateSubtitle>) { offered += subtitles }
+                override fun lost() {}
+            },
+        )
+        borrowedSubs.remember(copy, index, 1_000_000L, null, emptyList())
+        borrowedSubs.menu(true)
+        // Offer synchronously via a second look after remember; SETTLE_MS is skipped if copies already known, so wait briefly.
+        val deadline = System.nanoTime() + 2_000_000_000L
+        while (offered.size < 2 && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals(2, offered.size)
+
+        val frCopyUrl = offered.first { it.lang == "fra" }.url
+        val enCopyUrl = offered.first { it.lang == "eng" }.url
+        assertTrue(borrowedSubs.matchesTrack(frCopyUrl, copy.url, 3L))
+        assertFalse(borrowedSubs.matchesTrack(enCopyUrl, copy.url, 3L))
+        assertFalse(borrowedSubs.matchesTrack(frCopyUrl, "https://other.example/movie.mkv", 3L))
+
+        val slotChoice = SubtitleChoice(VeraStandbySlots.BORROWED_SUBTITLE_ID, lang = "fra", label = "French [CC]", source = VeraSubtitles.IN_FILE, isCaption = true, isBorrowed = true)
+        val frCopyChoice = SubtitleChoice("copy:late:1", lang = "fra", label = "French [CC]", url = frCopyUrl, source = VeraSubtitles.FROM_OTHER_COPY, isLate = true)
+        val enCopyChoice = SubtitleChoice("copy:late:2", lang = "eng", label = "English", url = enCopyUrl, source = VeraSubtitles.FROM_OTHER_COPY, isLate = true)
+        val all = listOf(slotChoice, frCopyChoice, enCopyChoice)
+
+        // With the standby slot active for (copy.url, 3L), the duplicate French From-another-copy row is hidden while English stays.
+        val visibleActive = all.filterNot { c ->
+            val same = borrowedSubs.matchesTrack(c.url, copy.url, 3L)
+            BorrowRules.hideCopyRow(slotActive = true, sameCopy = same, sameTrack = same, rowSelected = c.isSelected)
+        }
+        assertEquals(listOf(VeraStandbySlots.BORROWED_SUBTITLE_ID, "copy:late:2"), visibleActive.map { it.id })
+
+        // Once playback returns to own audio (slot inactive), the French From-another-copy row is visible again.
+        val visibleInactive = listOf(frCopyChoice, enCopyChoice).filterNot { c ->
+            val same = borrowedSubs.matchesTrack(c.url, copy.url, 3L)
+            BorrowRules.hideCopyRow(slotActive = false, sameCopy = same, sameTrack = same, rowSelected = c.isSelected)
+        }
+        assertEquals(listOf("copy:late:1", "copy:late:2"), visibleInactive.map { it.id })
+        borrowedSubs.release()
     }
 
     @Test

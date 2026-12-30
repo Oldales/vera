@@ -289,7 +289,7 @@ struct PlayerSettingsSheet: View {
     private var subtitleLanguages: (all: [MenuLanguage<PlayerControlsModel.RankedSubtitle>], menu: LanguageMenu) {
         let menu = menus.subtitles ?? LanguageMenu(wanted: playback.subtitleMenuLanguages)
         menus.subtitles = menu
-        return (LanguageMenu.subtitles(playback.rankedSubtitles, wanted: menu.wanted), menu)
+        return (LanguageMenu.subtitles(playback.rankedSubtitles, wanted: menu.wanted, dubLanguage: playback.dubLanguage), menu)
     }
 
     @ViewBuilder

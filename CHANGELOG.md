@@ -68,6 +68,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   - While casting nothing changes for what is picked for a TV. A Profile 7 video this phone showed as HDR10 goes to the TV only through
     the phone, never from its own link; when the phone can't send it, Vera says so and the phone plays on (`CastRun.kt`, `CastLoadSpec.lean`).
 
+- **Dub-matching subtitles (Android phone, tablet & TV, iPhone & iPad):** when the playing audio is a dub (a different
+  language than the title's original language, or borrowed from another copy via Borrow Audio on Android phone) and you pick
+  subtitles in that same language, Vera ranks dub-matching tracks first: the borrowed copy's own matching full text
+  subtitle track (read alongside borrowed audio from MKV/MP4 through reload-free standby text slots, `BorrowSpokenText.kt`,
+  `BorrowSource.kt`, `BorrowMkv.kt`, `BorrowMp4.kt`), then explicit dub / CC / SDH / hearing-impaired tracks (using Media3
+  caption/SDH `roleFlags`, Matroska `FlagHearingImpaired`, mpv `hearing-impaired`, and track labels), then regular full
+  tracks, keeping signs-only tracks last (`LanguageMenuSpec.lean`, `BorrowAudioSpec.lean`). On original-language audio,
+  regular full subtitles stay ahead of SDH/CC within each source.
 - **Problem logs on the public sync server:** `vera-sync-public` now keeps the problem logs of people who switched on *Send problem
   logs to Vera* (still off by default), for 30 days. It still has room for 20,000 people a day: `LOG_DAILY_ROWS` caps what logs may
   write a day, 15,000 rows there, and when a day is full an app waits for the next one instead of asking again every few minutes
