@@ -192,6 +192,8 @@ final class PlayerControlsTests: XCTestCase {
         cut.hear(try bars("150 150 0 0 1920 1080"), now: 303.95)
         cut.settle(now: 304)
         XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 305)
+        cut.settle(now: 310)
         // a dark moment that passes changes nothing
         cut.hear(try bars("300 300 0 0 1920 1080"), now: 400)
         cut.hear(try bars("138 138 0 0 1920 1080"), now: 402)
@@ -200,6 +202,26 @@ final class PlayerControlsTests: XCTestCase {
         // nor does a pixel or two
         cut.hear(try bars("136 136 0 0 1920 1080"), now: 600)
         XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+    }
+
+    /** A dissolve goes by narrower bars on its way. mpv says each width once, so the last one has to be remembered */
+    func testBarsThatStayAllGoInTheEnd() throws {
+        var cut = PlayerControlsModel.BlackBars()
+        cut.hear(try bars("0 0 0 0 1920 1080"), now: 0)
+        cut.hear(try bars("20 20 0 0 1920 1080"), now: 10)
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 11)
+        cut.settle(now: 14)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 20.0 / 1080, accuracy: 0.0001)
+        cut.settle(now: 17)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 20.0 / 1080, accuracy: 0.0001, "they stay as long as any")
+        cut.settle(now: 18)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+        XCTAssertNil(cut.upright.waiting)
+        // and it opens up at once while the rest is waited for
+        cut.hear(try bars("200 200 0 0 1920 1080"), now: 20)
+        cut.hear(try bars("0 0 0 0 1920 1080"), now: 21)
+        cut.settle(now: 30)
+        XCTAssertEqual(cut.upright.width, 0)
     }
 
     func testBlackBarsScaleFillsTheScreenWithThePictureOnly() throws {

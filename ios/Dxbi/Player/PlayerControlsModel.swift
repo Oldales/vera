@@ -167,9 +167,9 @@ enum PlayerControlsModel {
         static let sliver = 0.004
         static let hold: TimeInterval = 4
 
-        /** One way: what is cut, and wider bars that are waited for (how wide at least, and since when) */
+        /** One way: what is cut, and wider bars that are waited for (how wide at least, since when, and how wide at last) */
         struct Cut: Equatable {
-            struct Wider: Equatable { var width: Double; var since: TimeInterval }
+            struct Wider: Equatable { var width: Double; var since: TimeInterval; var last: Double }
             private(set) var width: Double?
             private(set) var waiting: Wider?
 
@@ -179,7 +179,7 @@ enum PlayerControlsModel {
                     width = measured
                     waiting = nil
                 } else if cut + BlackBars.sliver < measured {
-                    waiting = Wider(width: min(waiting?.width ?? measured, measured), since: waiting?.since ?? now)
+                    waiting = Wider(width: min(waiting?.width ?? measured, measured), since: waiting?.since ?? now, last: measured)
                 } else {
                     waiting = nil
                 }
@@ -188,7 +188,8 @@ enum PlayerControlsModel {
             mutating func settle(now: TimeInterval) {
                 guard let waiting, waiting.since + BlackBars.hold <= now else { return }
                 width = waiting.width
-                self.waiting = nil
+                // (each width is said once: wider ones still, from later on, are waited for in their turn)
+                self.waiting = waiting.width + BlackBars.sliver < waiting.last ? Wider(width: waiting.last, since: now, last: waiting.last) : nil
             }
         }
 
@@ -202,7 +203,7 @@ enum PlayerControlsModel {
             sideways.hear(bars.sideways, now: now)
         }
 
-        /** Asked once a second */
+        /** Asked once a second while the video plays; [now] goes on only then, as a paused picture says nothing about the next */
         mutating func settle(now: TimeInterval) {
             upright.settle(now: now)
             sideways.settle(now: now)

@@ -181,6 +181,11 @@ final class MPVTests: XCTestCase {
         defer { player.quit() }
         XCTAssertTrue(player.canMeasureBars, "Remove black bars needs Vera's build of MPVKit (avfoundation-measure-bars)")
         XCTAssertEqual(player.optionValue("avfoundation-measure-bars"), "no")
+        for on in [true, false] {
+            player.measureBars(on)
+            for _ in 0..<100 where player.optionValue("avfoundation-measure-bars") != (on ? "yes" : "no") { Thread.sleep(forTimeInterval: 0.02) }
+            XCTAssertEqual(player.optionValue("avfoundation-measure-bars"), on ? "yes" : "no")
+        }
     }
 
     // MARK: - Sound modes

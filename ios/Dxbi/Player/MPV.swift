@@ -457,6 +457,8 @@ final class MPV {
     private static let barsProperty = "user-data/avfoundation/bars"
     /** The video output looks at a frame about 2.5 times a second, and says so when the bars are others: only while that's used */
     func measureBars(_ on: Bool) {
+        // (what it said may not be so any more when it's on again: it says it anew then, paused too)
+        if !on { bars = nil }
         if canMeasureBars { property("avfoundation-measure-bars", on ? "yes" : "no") }
     }
 

@@ -543,10 +543,12 @@ def evenBar (one other : Nat) : Nat := min one other
 theorem even_bar_is_never_more_than_either (a b : Nat) : evenBar a b ≤ a ∧ evenBar a b ≤ b :=
   ⟨Nat.min_le_left a b, Nat.min_le_right a b⟩
 
-/-- One axis: what is cut now, and wider bars that are waited for (how wide at least, and since when). -/
+/-- One axis: what is cut now, and wider bars that are waited for: how wide at least, since when, and how wide at last.
+    The video output says a width once, so the last one is kept. The time only goes on while the video plays: a paused
+    picture says nothing about the next one. -/
 structure BarCut where
   cut : Option Nat
-  waiting : Option (Nat × Nat)
+  waiting : Option (Nat × Nat × Nat)
   deriving DecidableEq, Repr
 
 def noCut : BarCut := { cut := none, waiting := none }
@@ -559,15 +561,18 @@ def hearBars (st : BarCut) (m now : Nat) : BarCut :=
     if m + barSliver < c then { cut := some m, waiting := none }
     else if c + barSliver < m then
       match st.waiting with
-      | none => { cut := some c, waiting := some (m, now) }
-      | some (w, since) => { cut := some c, waiting := some (min w m, since) }
+      | none => { cut := some c, waiting := some (m, now, m) }
+      | some (w, since, _) => { cut := some c, waiting := some (min w m, since, m) }
     else { cut := some c, waiting := none }
 
-/-- Looked at once a second: wider bars that stayed are cut. -/
+/-- Looked at once a second: wider bars that stayed are cut. Wider ones still, from later on, have to stay as long. -/
 def settleBars (st : BarCut) (now : Nat) : BarCut :=
   match st.waiting with
   | none => st
-  | some (w, since) => if since + barHoldMs ≤ now then { cut := some w, waiting := none } else st
+  | some (w, since, last) =>
+    if since + barHoldMs ≤ now then
+      { cut := some w, waiting := if w + barSliver < last then some (last, now, last) else none }
+    else st
 
 theorem first_bars_are_cut_at_once (m now : Nat) : (hearBars noCut m now).cut = some m := rfl
 
@@ -583,7 +588,7 @@ theorem hearing_never_leaves_the_picture_cut (st : BarCut) (m now c : Nat)
       · split at h <;> (simp at h; omega)
       · simp at h; omega
 
-theorem wider_bars_wait (c m now : Nat) (w : Option (Nat × Nat)) (h : c + barSliver < m) :
+theorem wider_bars_wait (c m now : Nat) (w : Option (Nat × Nat × Nat)) (h : c + barSliver < m) :
     (hearBars { cut := some c, waiting := w } m now).cut = some c := by
   have h' : ¬ m + barSliver < c := by omega
   unfold hearBars
@@ -591,8 +596,8 @@ theorem wider_bars_wait (c m now : Nat) (w : Option (Nat × Nat)) (h : c + barSl
   cases w <;> rfl
 
 /-- What is waited for is never wider than the bars just heard of. -/
-theorem waiting_is_never_wider_than_heard (st : BarCut) (m now w since : Nat)
-    (h : (hearBars st m now).waiting = some (w, since)) : w ≤ m := by
+theorem waiting_is_never_wider_than_heard (st : BarCut) (m now w since last : Nat)
+    (h : (hearBars st m now).waiting = some (w, since, last)) : w ≤ m := by
   unfold hearBars at h
   split at h
   · simp at h
@@ -604,14 +609,22 @@ theorem waiting_is_never_wider_than_heard (st : BarCut) (m now w since : Nat)
         · simp at h; omega
       · simp at h
 
-theorem bars_that_did_not_stay_are_not_cut (c w since now : Nat) (h : now < since + barHoldMs) :
-    settleBars { cut := some c, waiting := some (w, since) } now = { cut := some c, waiting := some (w, since) } := by
+theorem bars_that_did_not_stay_are_not_cut (c w since last now : Nat) (h : now < since + barHoldMs) :
+    settleBars { cut := some c, waiting := some (w, since, last) } now = { cut := some c, waiting := some (w, since, last) } := by
   have h' : ¬ since + barHoldMs ≤ now := by omega
   simp [settleBars, h']
 
-theorem bars_that_stayed_are_cut (c w since now : Nat) (h : since + barHoldMs ≤ now) :
-    settleBars { cut := some c, waiting := some (w, since) } now = { cut := some w, waiting := none } := by
+theorem bars_that_stayed_are_cut (c w since last now : Nat) (h : since + barHoldMs ≤ now) :
+    (settleBars { cut := some c, waiting := some (w, since, last) } now).cut = some w := by
   simp [settleBars, h]
+
+/-- Narrower bars for a moment on the way there (a dissolve) don't leave the rest on the screen: bars that stay are all cut
+    after two waits, though the video output says nothing more. -/
+theorem steady_bars_go_in_the_end (c w since last t1 t2 : Nat) (h1 : since + barHoldMs ≤ t1) (h2 : t1 + barHoldMs ≤ t2) :
+    ∃ cut, (settleBars (settleBars { cut := some c, waiting := some (w, since, last) } t1) t2).cut = some cut ∧ last ≤ cut + barSliver := by
+  by_cases h : w + barSliver < last
+  · exact ⟨last, by simp [settleBars, h1, h2, h], by omega⟩
+  · exact ⟨w, by simp [settleBars, h1, h], by omega⟩
 
 /-- How much larger (in thousandths) the video is shown: until the picture between the bars reaches the screen's first
     edge, never smaller than it was and never more than twice. `shown` is the video on the screen, bars included. -/

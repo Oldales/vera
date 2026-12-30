@@ -33,6 +33,9 @@ final class PictureInPicture: NSObject {
     private var rangeStart: Double = 0
     private var sentPosition: Double = 0
 
+    /** The small window opens or closes */
+    var onShows: ((Bool) -> Void)?
+
     var active: Bool { controller?.isPictureInPictureActive ?? false }
     var possible: Bool { controller?.isPictureInPicturePossible ?? false }
 
@@ -51,6 +54,7 @@ final class PictureInPicture: NSObject {
 
     /** The player closed: no more picture in picture (iOS kept offering an empty one on leaving the app) */
     func end() {
+        onShows = nil
         controller?.canStartPictureInPictureAutomaticallyFromInline = false
         controller?.stopPictureInPicture()
         controller?.delegate = nil
@@ -115,6 +119,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         MainActor.assumeIsolated {
             VeraLaunchIntro.shared.setInPictureInPicture(true)
+            onShows?(true)
             opens()
         }
     }
@@ -127,10 +132,16 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
     }
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        MainActor.assumeIsolated { VeraLaunchIntro.shared.setInPictureInPicture(false) }
+        MainActor.assumeIsolated {
+            VeraLaunchIntro.shared.setInPictureInPicture(false)
+            onShows?(false)
+        }
     }
 
     nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        MainActor.assumeIsolated { VeraLaunchIntro.shared.setInPictureInPicture(false) }
+        MainActor.assumeIsolated {
+            VeraLaunchIntro.shared.setInPictureInPicture(false)
+            onShows?(false)
+        }
     }
 }
