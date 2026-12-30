@@ -171,6 +171,16 @@ class SubtitleSyncTest {
         assertFalse(SyncFile(talk.lines.map { SyncLine(it.from, it.to, "[door closes]") }).usable)
     }
 
+    /** One wrong time in a file must not cost all the memory there is */
+    @Test
+    fun aTimeNoVideoHasIsLeftOut() {
+        val size = SyncFile(talk.lines).states.map { it.size }
+        for (at in listOf(24 * 3600.0, 1e7, 3.6e12, Double.MAX_VALUE, Double.POSITIVE_INFINITY)) {
+            assertEquals(size, SyncFile(talk.lines + SyncLine(at, at + 2, "Hello")).states.map { it.size })
+        }
+        assertEquals(size, SyncFile(listOf(SyncLine(-5.0, -3.0, "Hello"), SyncLine(Double.NaN, Double.NaN, "Hello")) + talk.lines).states.map { it.size })
+    }
+
     // ---- The whole of it
 
     // (one that never fits by chance: about one in ten does somewhere, and then nothing is said)

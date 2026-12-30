@@ -9,7 +9,7 @@ import com.notdxbi.dxbi.tv.playback.SyncLine
 internal object SyncText {
     fun read(file: ByteArray): List<SyncLine> {
         val rows = text(file).replace("\r\n", "\n").replace('\r', '\n').split('\n')
-        val lines = if (rows.any { it.startsWith("Dialogue:") }) styled(rows) else plain(rows)
+        val lines = if (rows.any { it.trim().equals("[Events]", ignoreCase = true) }) styled(rows) else plain(rows)
         // (one shown in parts, as where a sign comes and goes over it, is one line)
         val out = ArrayList<SyncLine>(lines.size)
         val last = HashMap<String, Int>()

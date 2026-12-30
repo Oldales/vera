@@ -68,9 +68,10 @@ final class SoundEars: @unchecked Sendable {
 
     /**
      * The sound from [from] to [to] seconds of the video, which lasts [length]. [track]: the player's own number for it. Without
-     * samples when there is none there, or a hole in it: where the rest belongs couldn't be told then.
+     * samples when there is none there, or a hole in it: where the rest belongs couldn't be told then. [wanted] is asked while it
+     * reads: once it says no, the rest isn't got.
      */
-    func hear(from: Double, to: Double, length: Double, track: Int?) throws -> Heard {
+    func hear(from: Double, to: Double, length: Double, track: Int?, wanted: @Sendable () -> Bool) throws -> Heard {
         source.trouble = nil
         source.bytes.again()
         guard !isClosed else { throw SoundTrouble.stopped }
@@ -78,7 +79,7 @@ final class SoundEars: @unchecked Sendable {
         source.allow(Self.budget(size: try source.bytes.size(), seconds: to - from, length: length))
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("ears-\(UUID().uuidString).pcm")
         defer { try? FileManager.default.removeItem(at: file) }
-        try run(from: from, to: to, track: track, file: file.path)
+        try run(from: from, to: to, track: track, file: file.path, wanted: wanted)
         guard !isClosed else { throw SoundTrouble.stopped }
         let samples = (try? Data(contentsOf: file)) ?? Data()
         return Self.placed(Heard(from: from, samples: samples), to: to, length: length)
@@ -97,7 +98,7 @@ final class SoundEars: @unchecked Sendable {
         return min(2 * size, Int64(Double(size) * (seconds + 10) / length * 4) + (64 << 20))
     }
 
-    private func run(from: Double, to: Double, track: Int?, file: String) throws {
+    private func run(from: Double, to: Double, track: Int?, file: String, wanted: @Sendable () -> Bool) throws {
         guard let mpv = mpv_create() else { throw SoundTrouble.later("no second player") }
         // (what it wrote is all there only once it's gone; the source is let go after that)
         defer { withExtendedLifetime(source) { mpv_terminate_destroy(mpv) } }
@@ -119,6 +120,10 @@ final class SoundEars: @unchecked Sendable {
               mpv_command_string(mpv, "loadfile verasound://video") >= 0 else { throw SoundTrouble.later("the second player didn't start") }
         let end = Date().addingTimeInterval(Self.longest)
         while !isClosed {
+            guard wanted() else {
+                source.bytes.stop()
+                throw SoundTrouble.stopped
+            }
             guard Date() < end else {
                 source.bytes.stop()
                 throw SoundTrouble.later("it took too long")
