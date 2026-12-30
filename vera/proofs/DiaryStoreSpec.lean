@@ -573,16 +573,16 @@ theorem knows_stays {x y : Store α × Flat α} (h : Same nothing home x) (st : 
 
 /-- One round of a pull, for the lines of `i`. `x`: at its first answer, which has `recent` and the number `x.2.n`, the round's
     `upto`. `y`: at the answer with the part of `i`. `z`: whenever the device is done with it. Of the copies that came only
-    those up to that number count (`newestCopies`). Then it has everything that was last changed at that number or before. -/
+    those past the cursor and up to that number count (`newestCopies`), so a part with nothing past the cursor needn't come. Then it has everything that was last changed at that number or before. -/
 theorem pull_brings_it {x y z : Store α × Flat α} (h : Same nothing home x) (one : Moves nothing home x y)
     (two : Moves nothing home y z) (i : Nat) (d : Copy α) (cursor : Nat) (hc : cursor ≤ x.2.n)
     (k : Knows nothing i d cursor x.2) :
-    Knows nothing i (take d (((x.1.recent i).toList ++ (y.1.handed home i).toList).filter fun c => decide (c.seq ≤ x.2.n))) x.2.n z.2 := by
+    Knows nothing i (take d (((x.1.recent i).toList ++ (y.1.handed home i).toList).filter fun c => decide (cursor < c.seq ∧ c.seq ≤ x.2.n))) x.2.n z.2 := by
   have hy := same_always nothing home h one
   have hle := (moves_change nothing home h one).2.1
   have ky := knows_stays nothing home h one i d cursor hc k
   have old : nothing.seq < (y.2.lines i).seq → ∀ c ∈ ((x.1.recent i).toList ++ (y.1.handed home i).toList).filter
-      (fun c => decide (c.seq ≤ x.2.n)), Old c y.2 i := by
+      (fun c => decide (cursor < c.seq ∧ c.seq ≤ x.2.n)), Old c y.2 i := by
     intro some_ c hin
     rcases List.mem_append.mp (List.mem_filter.mp hin).1 with hr | hp
     · have e := recent_is_right nothing home x h i c (by simpa using hr)
@@ -596,10 +596,13 @@ theorem pull_brings_it {x y z : Store α × Flat α} (h : Same nothing home x) (
   · refine take_low _ d y.2.n ky.1 (fun c hin => ?_)
     have := (List.mem_filter.mp hin).2
     simp only [decide_eq_true_eq] at this
+    have := this.2
     omega
   · exact take_old y.2 i _ d (ky.2 some_).1 (old some_)
-  · refine take_right y.2 i _ d (ky.2 some_).1 (old some_) (Or.inr ?_)
-    refine List.mem_filter.mpr ⟨List.mem_append.mpr ?_, by simpa using hi⟩
+  · refine take_right y.2 i _ d (ky.2 some_).1 (old some_) ?_
+    by_cases hs : (y.2.lines i).seq ≤ cursor
+    · exact Or.inl ((ky.2 some_).2 hs)
+    refine Or.inr (List.mem_filter.mpr ⟨List.mem_append.mpr ?_, by simp only [decide_eq_true_eq]; omega⟩)
     rcases nothing_is_left_out nothing home h one i some_ hi with e | e
     · left; simp [e]
     · right; simp [e]

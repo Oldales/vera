@@ -27564,10 +27564,17 @@ function createDiaryQueue(_host, _parts) {
 //                                                 null when the request failed. results: queue.settle. Then run() when
 //                                                 there is something to pull (seq past the cursor, another salt, behind) or
 //                                                 something is still waiting. undefined: nothing, everything waits.
-//                                                 Its skew is saved first, as in run
+//                                                 Its skew is saved first, as in run.
+//                                                 cloud-sync.js calls it once for every body that along gave, in a finally:
+//                                                 also when the /sync never went, or the account, the server or the switch
+//                                                 changed meanwhile. Then the answer is null, whatever came
 //   run({ why }) -> Promise<boolean>              queued operations, then pulls (each a round, contract.js), then uploads.
 //                                                 One request at a time, and a /sync that went with lines is one: the run
-//                                                 starts once heard() is done with it. A Delete all pressed meanwhile would
+//                                                 starts once heard() has settled its results, or has none to settle, or
+//                                                 failed to. That is before the run that heard() may start itself, so
+//                                                 neither waits for the other. reset, endpointChanged and syncToggled(false)
+//                                                 end the wait too, and what heard() is told after that changes nothing.
+//                                                 A Delete all pressed meanwhile would
 //                                                 else be answered and off the outbox before those lines' answer, and nothing
 //                                                 would tell that one of them got a later time than the press (below).
 //                                                 Every answer's skew is saved before anything else in it is used.
