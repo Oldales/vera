@@ -1,0 +1,71 @@
+package com.notdxbi.dxbi.tv.playback
+
+import androidx.annotation.OptIn
+import androidx.media3.common.Format
+import androidx.media3.common.util.UnstableApi
+
+/**
+ * Mixes a borrowed sound into the video's own, which the player goes on reading: nothing in the player stops, empties or changes
+ * track (the phone's `BorrowMixer`). Null on a TV, which changes tracks. All but [plain] and [heard]: main thread.
+ */
+@OptIn(UnstableApi::class)
+interface BorrowMix {
+    /** What goes to the speaker is samples, not Dolby or DTS that a receiver decodes */
+    val plain: Boolean
+    fun plays(format: Format): Boolean
+    /** [track] is heard as soon as it's there, and what was heard until then goes on */
+    fun play(track: BorrowTrack)
+    /** The video's own sound again. The borrowed one stays ready until [rest]. */
+    fun own()
+    /** Nothing of [track] is decoded any more; what's decoded can still fade out */
+    fun rest(track: BorrowTrack)
+    /** The borrowed sound goes to the speaker now */
+    val heard: Boolean
+    /** It can't be decoded after all */
+    var onBroken: (BorrowTrack) -> Unit
+    fun close()
+}
+
+/** Pure, as proved in `vera/proofs/BorrowMixSpec.lean`, which counts fades in frames too */
+object BorrowMixRules {
+    /** A fade: too short to hear as one, long enough not to click */
+    const val FADE_MS = 20
+    /** After a jump the video's own isn't let through at once: the other copy is there in a moment */
+    const val WAIT_MS = 1_200L
+    /** The phone's sound output looks at the times again when they're this far off (`DefaultAudioSink`) */
+    const val DRIFT_MS = 200
+    const val EARLY_PLAYED_MS = 15_000L
+    const val EARLY_AHEAD_MS = 30_000L
+    /** A sound that isn't heard goes on loading for this long */
+    const val WARM_MS = 60_000L
+    const val WARM_MOBILE_MS = 10_000L
+
+    /** One frame further. [left]: frames there are from this one on. */
+    fun step(full: Int, gain: Int, left: Int, up: Boolean): Int = minOf(if (up) minOf(full, gain + 1) else maxOf(0, gain - 1), left)
+
+    fun goal(want: Boolean, there: Int, frames: Int, full: Int): Boolean = want && frames + full <= there
+
+    /** Whether the voices before this one get quieter. [begun]: this one was heard. */
+    fun sinks(want: Boolean, there: Boolean, begun: Boolean): Boolean = !want || there || begun
+
+    fun waits(want: Boolean, there: Boolean, first: Boolean, spent: Boolean, heldMs: Long): Boolean =
+        want && !there && first && !spent && heldMs < WAIT_MS
+
+    /** Which frame a piece begins at: [counted] on from the last one unless its time is really another ([tolerance] in frames) */
+    fun place(tolerance: Long, counted: Long, told: Long): Long = if (kotlin.math.abs(told - counted) <= tolerance) counted else told
+
+    fun mixes(mixer: Boolean, plain: Boolean, ownOn: Boolean, decodes: Boolean): Boolean = mixer && plain && ownOn && decodes
+
+    /** Whether the viewer's other language is got ready before they ask. [free]: not a connection that counts its data. */
+    fun early(mixer: Boolean, free: Boolean, lowMemory: Boolean, playing: Boolean, playedMs: Long, aheadMs: Long, done: Boolean, busy: Boolean): Boolean =
+        mixer && free && !lowMemory && playing && playedMs >= EARLY_PLAYED_MS && aheadMs >= EARLY_AHEAD_MS && !done && !busy
+
+    /** The first of the viewer's languages ([wanted], codes) that another copy has and this video doesn't */
+    fun which(wanted: List<String>, others: List<BorrowLanguage>): BorrowLanguage? =
+        wanted.firstNotNullOfOrNull { want ->
+            val code = VeraSubtitleStart.spoken(want)
+            if (code.isEmpty()) null else others.firstOrNull { VeraSubtitleStart.spoken(it.code) == code }
+        }
+
+    fun warm(free: Boolean, sinceMs: Long): Boolean = sinceMs < if (free) WARM_MS else WARM_MOBILE_MS
+}

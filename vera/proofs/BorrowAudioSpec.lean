@@ -1,7 +1,7 @@
 /- Audio from another copy of the same episode or film (phone player: BorrowRules.kt, BorrowedAudio.kt; page:
    vera/playback/borrow-audio.js). The viewer picks a language the video doesn't have. Another copy that does is looked
-   at: when its length matches, only its sound is read and played with the picture that's on; otherwise the player
-   switches to a copy with that language, as Quality does. The sound is read out of a file that mixes it with the
+   at: when its length matches, only its sound is read and played with the picture that's on (how: BorrowMixSpec.lean);
+   otherwise the viewer is asked, and only then the player switches to a copy with that language, as Quality does. The sound is read out of a file that mixes it with the
    picture, in many small pieces, and some hosts lock an address out that asks too often: how often it may ask is
    bounded here. Losing the borrowed sound always goes back to the video's own and never ends the video. -/
 namespace BorrowAudio
@@ -824,6 +824,7 @@ inductive Sound
 structure Player where
   sound : Sound := .own
   turn : Nat := 0
+  offer : Bool := false       -- "Only another stream has it": the viewer is asked
   playing : Bool := true      -- the player is open
   moved : Bool := false       -- it closed to go on with another copy
   deriving DecidableEq
@@ -833,20 +834,24 @@ inductive Event
   | pickOwn                   -- one of the video's own tracks
   | found (turn : Nat) (a : Answer)
   | lost (turn : Nat)         -- the other copy's link failed, or its sound didn't keep up
+  | yes                       -- the viewer takes the offer
+  | expired                   -- they let it pass
   deriving DecidableEq
 
 def step (p : Player) : Event → Player
-  | .pick => { p with sound := match p.sound with | .borrowed t => .borrowed t | _ => .getting (p.turn + 1), turn := p.turn + 1 }
-  | .pickOwn => { p with sound := .own, turn := p.turn + 1 }
+  | .pick => { p with sound := match p.sound with | .borrowed t => .borrowed t | _ => .getting (p.turn + 1), turn := p.turn + 1, offer := false }
+  | .pickOwn => { p with sound := .own, turn := p.turn + 1, offer := false }
   | .found t a =>
     if t ≠ p.turn ∨ !p.playing then p else
     match a with
     | .borrow _ => { p with sound := .borrowed t }
-    | .switch => { p with playing := false, moved := true }
+    | .switch => { p with sound := match p.sound with | .getting _ => .own | s => s, offer := true }
     | .stay => { p with sound := match p.sound with | .getting _ => .own | s => s }
   | .lost t => match p.sound with
     | .borrowed u => if t = u then { p with sound := .own } else p
     | _ => p
+  | .yes => if p.offer && p.playing then { p with playing := false, moved := true, offer := false } else p
+  | .expired => { p with offer := false }
 
 /-- An answer that comes after the viewer chose something else changes nothing. -/
 theorem late_answer_ignored (p : Player) (t : Nat) (a : Answer) (h : t ≠ p.turn) : step p (.found t a) = p := by
@@ -861,18 +866,42 @@ theorem lost_goes_on (p : Player) (t : Nat) (h : p.playing = true) :
     · exact h
   · intro hs; simp [step, hs]
 
-/-- The player only closes for the answer to the viewer's own last pick. -/
-theorem closes_only_to_switch (p : Player) (e : Event) (h : p.playing = true) (hc : (step p e).playing = false) :
-    e = .found p.turn .switch := by
+/-- The player only closes when the viewer says yes to going on with another stream. -/
+theorem closes_only_on_yes (p : Player) (e : Event) (h : p.playing = true) (hc : (step p e).playing = false) :
+    e = .yes ∧ p.offer = true := by
   cases e with
   | pick => simp [step, h] at hc
   | pickOwn => simp [step, h] at hc
   | found t a =>
     by_cases ht : t = p.turn
     · subst ht
-      cases a <;> simp [step, h] at hc ⊢
+      cases a <;> simp [step, h] at hc
     · simp [step, ht, h] at hc
   | lost t => have := (lost_goes_on p t h).1; simp [this] at hc
+  | yes =>
+    cases ho : p.offer
+    · simp [step, ho, h] at hc
+    · simp
+  | expired => simp [step, h] at hc
+
+/-- It's only asked after the viewer's own last pick, and what was heard goes on meanwhile. -/
+theorem asked_for_the_last_pick (p : Player) (e : Event) (h : p.offer = false) (ho : (step p e).offer = true) :
+    e = .found p.turn .switch ∧ ∀ t, p.sound = .borrowed t → (step p e).sound = .borrowed t := by
+  cases e with
+  | pick => simp [step] at ho
+  | pickOwn => simp [step] at ho
+  | found t a =>
+    by_cases ht : t = p.turn
+    · subst ht
+      cases hp : p.playing <;> cases a <;> simp [step, h, hp] at ho ⊢
+      intro t hs; simp [hs]
+    · simp [step, ht, h] at ho
+  | lost t => simp only [step] at ho; split at ho <;> (try split at ho) <;> simp_all
+  | yes => simp [step, h] at ho
+  | expired => simp [step] at ho
+
+/-- Another choice takes the question away. -/
+theorem another_pick_ends_it (p : Player) : (step p .pick).offer = false ∧ (step p .pickOwn).offer = false := ⟨rfl, rfl⟩
 
 /-- The video's own track is always one tap away. -/
 theorem own_always_works (p : Player) : (step p .pickOwn).sound = .own ∧ ∀ a, step (step p .pickOwn) (.found p.turn a) = step p .pickOwn := by
@@ -881,8 +910,8 @@ theorem own_always_works (p : Player) : (step p .pickOwn).sound = .own ∧ ∀ a
 
 /-! ## 6. The next episode
 
-  A borrowed language is remembered for the series. The next episode borrows it again on its own, but never switches the
-  video on its own. -/
+  A borrowed language is remembered for the series. The next episode borrows it again on its own, but never asks to switch
+  the video on its own. -/
 
 def byItself (a : Answer) : Answer := match a with | .switch => .stay | a => a
 

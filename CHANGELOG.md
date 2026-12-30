@@ -6,6 +6,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy without a hitch (Android phone and tablet):** the other copy's sound is now mixed into the video's own just
+  before the speaker instead of replacing the track the player reads, so the picture doesn't stop and there's no gap: a fade of
+  20 ms, about half a second after the tap (`BorrowMixer.kt`, `BorrowDonor.kt`, `BorrowMixSpec.lean`). Where the other copy has no sound the video's own
+  fades back in. On Wi-Fi the viewer's other language gets ready before they ask, only from streams the title page already has
+  and marks as ready. Opus and Vorbis, sound that goes to a receiver as Dolby or DTS, and Android TV still change the track.
+- **Asks before it goes on with another stream (Android phone and TV):** when no copy can lend its sound, the player no longer closes by itself to go on with another
+  stream. It says that only another stream has the language, and switches when that's tapped, or when the language is picked again
+  (`BorrowedAudio.offer`, `BorrowAudioSpec.lean` section 5).
 - **Night mode, a full Dialogue boost and Remove black bars (iPhone and iPad):** the player's Audio menu has *Night mode*, and
   *Dialogue boost* now evens out loud and quiet speech too: both use the Windows app's own filters. *Remove black bars* in
   Picture enlarges a film whose bars are part of the video until the picture reaches the screen's edges, up to twice the size. When

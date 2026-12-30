@@ -1,0 +1,368 @@
+package com.notdxbi.dxbi.tv.playback
+
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import java.io.IOException
+import java.util.concurrent.locks.LockSupport
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+import kotlin.math.sin
+
+/** How the video's own sound comes to the mixer, so how the other copy's has to be too */
+data class MixShape(val rate: Int, val channels: Int) {
+    fun frames(us: Long): Long = (us * rate / 1e6).roundToLong()
+    val fade: Int get() = rate * BorrowMixRules.FADE_MS / 1000
+}
+
+/**
+ * The last few seconds of a copy's decoded sound, by where they are in its file, in frames. One thread writes, the player's sound
+ * thread reads. Before a file's beginning there's silence.
+ */
+class MixRing(val shape: MixShape, private val size: Int = shape.rate * SECONDS) {
+    private val samples = ShortArray(size * shape.channels)
+    @get:Synchronized
+    var from = 0L
+        private set
+    @get:Synchronized
+    var to = 0L
+        private set
+    val empty: Boolean
+        @Synchronized get() = to <= from
+
+    /** Frames without a gap from [at] on */
+    @Synchronized
+    fun there(at: Long): Int = if (to <= from || at >= to || at < from && from > 0) 0 else (to - at).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+    @Synchronized
+    fun holds(at: Long): Boolean = to > from && at in from..to
+
+    /** As many of [frames] from [at] on as there are, to [into]; how many that was */
+    @Synchronized
+    fun read(at: Long, frames: Int, into: ShortArray): Int {
+        val n = minOf(frames, there(at))
+        var done = 0
+        if (n > 0 && at < 0) {
+            done = minOf(n.toLong(), -at).toInt()
+            into.fill(0, 0, done * shape.channels)
+        }
+        while (done < n) {
+            val p = ((at + done) % size).toInt()
+            val run = minOf(n - done, size - p)
+            samples.copyInto(into, done * shape.channels, p * shape.channels, (p + run) * shape.channels)
+            done += run
+        }
+        return n
+    }
+
+    /** Begins anew at [at] */
+    @Synchronized
+    fun restart(at: Long) { from = max(0, at); to = from }
+
+    /** What follows on; null: silence */
+    @Synchronized
+    fun add(more: ShortArray?, skip: Int, frames: Int) {
+        var done = 0
+        while (done < frames) {
+            val p = (to % size).toInt()
+            val run = minOf(frames - done, size - p)
+            if (more == null) samples.fill(0, p * shape.channels, (p + run) * shape.channels)
+            else more.copyInto(samples, p * shape.channels, (skip + done) * shape.channels, (skip + done + run) * shape.channels)
+            done += run
+            to += run
+        }
+        from = max(from, to - size)
+    }
+
+    companion object { const val SECONDS = 4 }
+}
+
+/**
+ * Sound of one kind as another: other channels, then another rate. What adds up to too much is rounded off softly. The frames that
+ * come out are where those that went in were: frame n of them is at n / [out]'s rate after the first.
+ */
+class MixChange(private val rate: Int, private val channels: Int, private val out: MixShape) {
+    private val gains = matrix(channels, out.channels)
+    private val same = channels == out.channels
+    private val up: Int
+    private val down: Int
+    init {
+        var a = rate
+        var b = out.rate
+        while (b != 0) { val c = a % b; a = b; b = c }
+        up = out.rate / a
+        down = rate / a
+    }
+    /** Frames on each side of a new one that make it */
+    private val half = if (up == down) 0 else HALF * max(1, (down + up - 1) / up)
+    private val filter = if (half == 0) FloatArray(0) else table(up, down, half)
+    /** The end of what went in, before it a side of silence */
+    private var kept = FloatArray(half * out.channels)
+    /** Which frame that went in is the first of [kept] */
+    private var keptAt = -half.toLong()
+    private var made = 0L
+
+    fun put(samples: ShortArray): ShortArray {
+        if (same && half == 0) return samples
+        val frames = samples.size / channels
+        val n = out.channels
+        val all = FloatArray(kept.size + frames * n)
+        kept.copyInto(all)
+        for (f in 0 until frames) for (o in 0 until n) {
+            var v = 0f
+            if (same) v = samples[f * channels + o].toFloat()
+            else for (c in 0 until channels) v += samples[f * channels + c] * gains[o * channels + c]
+            all[kept.size + f * n + o] = v
+        }
+        if (half == 0) return ShortArray(all.size) { soften(all[it]) }
+        val end = keptAt + all.size / n // (the first frame there isn't yet)
+        // the last one whose right side is there: at * down / up + half < end
+        val last = Math.floorDiv((end - half) * up - 1, down.toLong())
+        val count = (last - this.made + 1).coerceAtLeast(0).toInt()
+        val result = ShortArray(count * n)
+        for (k in 0 until count) {
+            val at = (this.made + k) * down
+            val whole = Math.floorDiv(at, up.toLong())
+            val row = Math.floorMod(at, up.toLong()).toInt() * half * 2
+            val first = ((whole - half + 1 - keptAt) * n).toInt()
+            for (o in 0 until n) {
+                var v = 0f
+                var i = first + o
+                for (t in 0 until half * 2) { v += all[i] * filter[row + t]; i += n }
+                result[k * n + o] = soften(v)
+            }
+        }
+        this.made += count
+        // (what the next one still needs)
+        val need = Math.floorDiv(this.made * down, up.toLong()) - half + 1
+        val drop = (need - keptAt).coerceIn(0, all.size.toLong() / n).toInt()
+        kept = all.copyOfRange(drop * n, all.size)
+        keptAt += drop
+        return result
+    }
+
+    companion object {
+        private const val HALF = 16
+        private const val KNEE = 26_000f
+        private const val LOUDEST = 32_767f
+        private const val SIDE = 0.707f
+
+        private fun soften(v: Float): Short {
+            val size = abs(v)
+            if (size <= KNEE) return v.roundToInt().toShort()
+            val over = (size - KNEE) / (LOUDEST - KNEE)
+            val soft = KNEE + (LOUDEST - KNEE) * (over / (1 + over))
+            return (if (v < 0) -soft else soft).roundToInt().toShort()
+        }
+
+        /** For each of [up] places between two frames, what the frames around it count for */
+        private fun table(up: Int, down: Int, half: Int): FloatArray {
+            val cut = 0.47 * minOf(1.0, up.toDouble() / down)
+            val made = FloatArray(up * half * 2)
+            for (p in 0 until up) {
+                var sum = 0.0
+                for (t in 0 until half * 2) {
+                    val x = t - half + 1 - p.toDouble() / up
+                    val wave = if (abs(x) < 1e-9) 2 * cut else sin(2 * PI * cut * x) / (PI * x)
+                    val v = wave * (0.5 + 0.5 * cos(PI * x / half)).coerceAtLeast(0.0)
+                    made[p * half * 2 + t] = v.toFloat()
+                    sum += v
+                }
+                for (t in 0 until half * 2) made[p * half * 2 + t] = (made[p * half * 2 + t] / sum).toFloat()
+            }
+            return made
+        }
+
+        // front left, right, centre, bass, back left, right, side left, right, one behind
+        private fun speakers(channels: Int): String = when (channels) {
+            1 -> "C"
+            2 -> "LR"
+            3 -> "LRC"
+            4 -> "LRlr"
+            5 -> "LRClr"
+            6 -> "LRCBlr"
+            7 -> "LRCBbxy"
+            else -> "LRCBlrxy"
+        }
+
+        /** What of each speaker of a sound with [from] goes to each of [to]: `to * from` numbers */
+        fun matrix(from: Int, to: Int): FloatArray {
+            val a = speakers(from)
+            val b = speakers(to)
+            val made = FloatArray(from * to)
+            fun give(c: Int, speaker: Char, gain: Float) { val o = b.indexOf(speaker); if (o >= 0 && o < to) made[o * from + c] += gain }
+            for (c in 0 until minOf(from, a.length)) {
+                val s = a[c]
+                when {
+                    s in b -> give(c, s, 1f)
+                    to == 1 -> if (s != 'B') give(c, 'C', if (from == 2) 0.5f else if (s in "LR") 0.5f else 0.35f)
+                    // (one sound for both ears is as loud in each)
+                    s == 'C' -> { val g = if (from == 1) 1f else SIDE; give(c, 'L', g); give(c, 'R', g) }
+                    s == 'l' || s == 'x' -> give(c, if ('l' in b) 'l' else if ('x' in b) 'x' else 'L', if ('l' in b || 'x' in b) 1f else SIDE)
+                    s == 'r' || s == 'y' -> give(c, if ('r' in b) 'r' else if ('y' in b) 'y' else 'R', if ('r' in b || 'y' in b) 1f else SIDE)
+                    s == 'b' -> if ('l' in b) { give(c, 'l', SIDE); give(c, 'r', SIDE) } else { give(c, 'L', 0.5f); give(c, 'R', 0.5f) }
+                }
+            }
+            return made
+        }
+    }
+}
+
+/** A [CastDecoder] that is closed after use */
+interface MixDecoder : CastDecoder { fun release() }
+
+/**
+ * Decodes a [BorrowTrack] beside the player, a little ahead of where the video is, on a thread of its own ([MixRing]). Times are
+ * those of the copy's file, in frames of [shape]. [broken]: its decoder can't go on (called once, on its thread).
+ */
+@OptIn(UnstableApi::class)
+class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, private val broken: () -> Unit) {
+    /** How it has to come out; null while the player's sound isn't samples */
+    @Volatile var shape: MixShape? = null
+    @Volatile var ring: MixRing? = null
+        private set
+    /** Where the mixer is */
+    @Volatile private var need = 0L
+    @Volatile private var closed = false
+    /** Everything the copy has from here on is decoded */
+    @Volatile var ended = false
+        private set
+
+    private val thread = Thread(::run, "vera-borrowed-mix").apply { isDaemon = true }
+
+    fun start() = thread.start()
+
+    fun close() { closed = true; LockSupport.unpark(thread) }
+
+    val over: Boolean get() = closed
+
+    /** The mixer is at [frame]. [hurry]: it lacks what comes there. */
+    fun at(frame: Long, hurry: Boolean) {
+        need = frame
+        if (hurry) LockSupport.unpark(thread)
+    }
+
+    private fun run() {
+        var decoder: MixDecoder? = null
+        try {
+            decoder = make()
+            Reading(decoder).go()
+        } catch (e: Exception) { // (Media3's decoders throw kinds of their own; the video has its own sound to go on with)
+            Log.w(BorrowLog.TAG, "the mixed sound can't be decoded: ${e.javaClass.simpleName}")
+            if (!closed) broken()
+        } catch (e: OutOfMemoryError) {
+            Log.w(BorrowLog.TAG, "no memory to mix a sound")
+            if (!closed) broken()
+        } finally {
+            closed = true
+            decoder?.release()
+        }
+    }
+
+    /** (on the thread) */
+    private inner class Reading(private val decoder: MixDecoder) {
+        private var turn = -1
+        /** Where the track began to be read, and whether the mixer has come near there since: after a jump it still says the old place */
+        private var asked = 0L
+        private var met = false
+        private var change: MixChange? = null
+        private var rate = 0
+        private var channels = 0
+        /** Since [firstUs], [taken] frames went in; the next one that comes out goes to [next] */
+        private var firstUs = 0L
+        private var taken = 0L
+        private var next = 0L
+
+        fun go() {
+            while (!closed) {
+                val shape = shape
+                if (shape == null) { rest(); continue }
+                var ring = ring
+                if (ring == null || ring.shape != shape) {
+                    ring = MixRing(shape)
+                    this@BorrowDonor.ring = ring
+                    // (what was read already has to come once more)
+                    if (turn >= 0) track.again()
+                    turn = -1
+                }
+                val now = track.turn
+                if (now != turn) begin(now, ring, shape)
+                val at = need
+                if (!met && at >= asked - shape.rate / 2 && at <= asked + 3L * shape.rate) met = true
+                val here = if (met) at else asked
+                val lack = met && here > ring.to
+                val from = if (ring.holds(here)) here else ring.from
+                if (!lack && !ring.empty && ring.to >= from + AHEAD_S * shape.rate) { drain(ring, shape); rest(); continue }
+                val s = track.take(turn, if (lack || ring.empty) (here - shape.rate / 10) * 1_000_000 / shape.rate else Long.MIN_VALUE)
+                if (s != null) {
+                    ended = false
+                    decoder.put(s.timeUs, s.data)
+                    drain(ring, shape)
+                } else {
+                    if (!ended && track.finished(turn)) {
+                        decoder.finish()
+                        ended = true
+                    }
+                    drain(ring, shape)
+                    rest()
+                }
+            }
+        }
+
+        private fun rest() = LockSupport.parkNanos(REST_NS)
+
+        private fun begin(now: Int, ring: MixRing, shape: MixShape) {
+            turn = now
+            asked = shape.frames(track.askedUs)
+            met = false
+            ended = false
+            decoder.reset()
+            change = null
+            // (what's there goes on; the same sound read once more is passed over)
+            if (!ring.holds(asked)) ring.restart(0)
+        }
+
+        private fun drain(ring: MixRing, shape: MixShape) {
+            while (!closed && track.turn == turn) add(decoder.take() ?: return, ring, shape)
+        }
+
+        private fun add(pcm: CastPcm, ring: MixRing, shape: MixShape) {
+            if (pcm.channels < 1 || pcm.rate < 1 || pcm.samples.isEmpty()) return
+            // (files round their times, so it goes by counting: `place` in the proof)
+            if (change == null || rate != pcm.rate || channels != pcm.channels || abs(pcm.timeUs - (firstUs + taken * 1_000_000 / rate)) > TORN_US) {
+                rate = pcm.rate
+                channels = pcm.channels
+                change = MixChange(rate, channels, shape)
+                firstUs = pcm.timeUs
+                taken = 0
+                next = shape.frames(pcm.timeUs)
+            }
+            val more = change!!.put(pcm.samples)
+            taken += pcm.samples.size / pcm.channels
+            val frames = more.size / shape.channels
+            if (frames == 0) return
+            if (ring.empty) ring.restart(if (next > asked && next - asked <= SILENT_S * shape.rate) asked else next)
+            val gap = next - ring.to
+            if (gap > SILENT_S * shape.rate) {
+                // (the copy has nothing there: the video's own is heard until it does)
+                while (!closed && track.turn == turn && ring.there(need) > shape.fade) rest()
+                ring.restart(next)
+            } else if (gap > 0) ring.add(null, 0, gap.toInt())
+            val skip = (ring.to - next).coerceIn(0, frames.toLong()).toInt()
+            ring.add(more, skip, frames - skip)
+            next += frames
+        }
+    }
+
+    private companion object {
+        const val AHEAD_S = 2
+        /** A shorter gap in the copy is silence */
+        const val SILENT_S = 0.5
+        const val TORN_US = 40_000L
+        const val REST_NS = 25_000_000L
+    }
+}

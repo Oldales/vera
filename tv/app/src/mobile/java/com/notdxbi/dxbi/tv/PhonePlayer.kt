@@ -149,6 +149,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
 
     private val veraSavedId = if (offlineId != null) null else stream.optString("url").takeIf { it.isNotEmpty() }?.let { u -> Downloads.items.value.firstOrNull { it.done && it.stream.optString("url") == u }?.id }
 
+    // Vera: lays such a sound over the video's own
+    private val mixer = com.notdxbi.dxbi.tv.playback.BorrowMixer()
+    override fun soundOutput(own: androidx.media3.exoplayer.audio.AudioSink) = if (borrowed.possible) mixer.sink(own) else own
+
     // Vera: languages the video doesn't have, from another copy
     override val borrowed: BorrowedAudio by lazy {
         BorrowedAudio(
@@ -161,6 +165,9 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             onSubtitles = { copy, index, link -> (index as? BorrowSubtitleIndex)?.let { borrowedSubs.remember(copy, it, link.size, link.ledUrl, link.lastDispositions) } },
             onWorking = ::subtitlesWait,
             limits = BorrowLimits(behindBytes = BorrowTrack.behindBudgetBytes(activity.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true)),
+            mix = mixer,
+            freeLine = { !veraPlayback.isMobileData() && activity.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false },
+            wantedLanguages = { listOf(prefs.audioLanguage.orEmpty(), stream.optString("audioLanguage"), stream.optString("audioLanguage2"), java.util.Locale.getDefault().language) },
             makeCheck = { BorrowSyncCheck(activity, adult = !BorrowSyncLog.mayWrite(stream)) { film?.sound } },
         )
     }
@@ -239,6 +246,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         veraPlayback.controls = controls
         veraPlayback.started(exo)
         sync.start(exo)
+        sync.mixed = { borrowed.mixed }
+        borrowed.onMixed = { sync.tracksChanged(); controls.tracks.onTracksChanged() }
         borrowed.start(exo)
         exo.addListener(waits)
         subtitlesWait()

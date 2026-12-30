@@ -33,10 +33,10 @@ function veraAudioPlays(x, { allowed, torrents }) {
 
 // One whose sound can be read on its own (BorrowAudioSpec `lends`): also a plain link to one file. [marked]: the list says of
 // some that they're ready, so one it doesn't say it of may first have to be downloaded by the debrid service, which opening
-// its link would start.
+// its link would start. [ready]: one that says it of itself, also when the list says it of none.
 function veraAudioLends(x, opts, marked) {
   const url = x && x.st && x.st.url;
-  return veraAudioPlays(x, opts) && (x.d.instant || !marked) && !x.torrent && typeof url === "string" && /^https?:\/\//i.test(url) && !/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(url);
+  return veraAudioPlays(x, opts) && (x.d.instant || !(marked || opts.ready)) && !x.torrent && typeof url === "string" && /^https?:\/\//i.test(url) && !/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(url);
 }
 
 // [{ name, code, region }], the viewer's own languages first, then by name

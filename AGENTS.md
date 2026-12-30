@@ -326,7 +326,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   made): it looks at each piece FFmpeg decoded and makes the same channels of it as before. And where the samples say it themselves,
   `VeraShapedRenderer` and `CastFfmpegDecoder` go on with a new decoder, so a film that turns to 5.1 plays as 5.1. The headers in `cpp/ffmpeg`
   are of the FFmpeg inside Jellyfin's `media3-ffmpeg-decoder`: when that moves on, change them and `VeraFfmpeg.VERSION` with it.
-- **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
+- **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, `BorrowMixSpec.lean`, how it works in [tv/README.md](tv/README.md)):
   `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side (on a small TV two are held at a time, and a bad one makes room for the next), `BorrowRules.kt` has the pure rules (which one
   plays, which is the spare), `BorrowTrack.kt` loads. On Android TV `VeraMediaCodecAudioRenderer` (`VeraStandbySlots.kt`) keeps
   `BORROW_FF_IDS` off `MediaCodecAudioRenderer` so HDMI passthrough never steals a standby slot, while the TV's own tracks stay untouched.
@@ -366,6 +366,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `VeraAudioTracks`) is never dropped from memory and has the playing track's limit, so going back needs no reload.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
+  **On the phone it's mixed in** (`BorrowMixSpec.lean`): `BorrowMixer.sink` wraps the player's sound output, `MixBlend` is the sum (no Android in it),
+  `BorrowDonor` decodes. The player then never selects the borrowed slot: ask `BorrowedAudio.mixed`, not `currentTracks`, for what is heard,
+  and tell whoever goes by the tracks through `onMixed`. As many samples must come out of `mix` as went in, and one the output
+  didn't take has to be offered again as the same buffer. A new language or timing is one more voice that rises while the last sinks: never change a voice's place.
+  `MixRing` goes by frames of the copy's own file; `laterUs` is only added where it's read. With the mixer the page's
+  answer SWITCH only sets `offer`: nothing but `takeOffer` closes the player. What loads before it's asked for passes `early`, and the page then looks nothing up.
 - **Subtitles on jump back** (`ReplaySubtitles.kt`, `PlayerTrackController.replayJump`, `ReplaySubtitlesSpec.lean`): only the ±10 s
   step starts one, and it ends at a place in the video. Nothing in it may save a choice or load the video again
   (`mayReloadText`). `subtitleFileOn` leaves a replay's file out, so sync and casting don't take it for the viewer's

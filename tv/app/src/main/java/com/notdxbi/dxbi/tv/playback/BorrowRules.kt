@@ -6,6 +6,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /** A language the video doesn't have and another copy says it does (vera/playback/borrow-audio.js) */
 data class BorrowLanguage(val name: String, val code: String, val region: String = "")
 
+/** [link]: the page's player link to the stream that has it */
+class BorrowOffer(val language: BorrowLanguage, val link: String)
+
 /** A sound track, as far as choosing one goes */
 data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false, val channels: Int = 0)
 
@@ -475,6 +478,7 @@ class BorrowFilmWatch {
  */
 class BorrowTurns {
     enum class Sound { OWN, GETTING, BORROWED }
+    /** SWITCH: only another stream has it, which the viewer is asked about ([BorrowedAudio.offer]) */
     enum class Answer { BORROW, SWITCH, STAY }
 
     var sound = Sound.OWN
@@ -498,8 +502,8 @@ class BorrowTurns {
         if (of != turn) return false
         when (answer) {
             Answer.BORROW -> { sound = Sound.BORROWED; plays = of }
-            Answer.SWITCH -> Unit
-            Answer.STAY -> if (sound == Sound.GETTING) sound = Sound.OWN
+            // (the video goes on: the viewer is asked first)
+            Answer.SWITCH, Answer.STAY -> if (sound == Sound.GETTING) sound = Sound.OWN
         }
         return true
     }

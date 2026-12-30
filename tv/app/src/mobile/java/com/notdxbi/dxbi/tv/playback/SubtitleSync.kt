@@ -144,9 +144,13 @@ class SubtitleSync(
     /** The player's own file, once it's read here */
     private var own: VeraSubtitleFile? = null
 
+    /** A borrowed sound is laid over the video's own, which the player says is on ([BorrowedAudio.mixed]) */
+    var mixed: () -> Boolean = { false }
+    fun tracksChanged() = look()
+
     private fun look() {
         val exo = exo ?: return
-        playing = exo.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }?.let { group ->
+        playing = if (mixed()) BorrowTrack.ID else exo.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }?.let { group ->
             (0 until group.length).firstOrNull(group::isTrackSelected)?.let {
                 val raw = group.getTrackFormat(it).id.orEmpty().removePrefix(OWN)
                 if (VeraStandbySlots.isBorrowSlot(raw)) BorrowTrack.ID else raw

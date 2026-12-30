@@ -104,7 +104,7 @@ kept awake for it while the video plays.
 ## Audio From Another Copy (phone player and native TV beta)
 
 The player's *Audio* menu also lists the languages the video doesn't have and other streams of the same title say they do. The picture
-stays and only the sound comes from the other file when the two fit; otherwise the player switches files.
+stays and only the sound comes from the other file when the two fit; otherwise the player asks before it switches files.
 
 1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
    already found and may play: the 18+ check, Wrong video, hidden streams and "not cached" all hold here too.
@@ -139,7 +139,19 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    the file is given up and the film goes on with its own sound.
    Sound that was heard stays for jumps back, by size: 12 MiB, or 3 MiB on a phone that gives an app under 384 MiB. Each piece of
    sound counts 64 bytes more than it holds, so many small Opus pieces don't take more than that.
-4. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
+4. **On the phone it's mixed in** (`BorrowMixer`, `BorrowDonor`, `BorrowMixSpec.lean`). The player goes on reading the video's own track, so
+   nothing in it stops, empties or loads again. Beside it a thread of its own decodes the other copy's sound with FFmpeg, about 2 seconds
+   ahead, and gives it the rate and channels of the video's (`MixChange`). Just before the phone's sound output each piece of the
+   video's own is faded over to the other one's in 20 ms, and as many samples come out as went in, so the player's clock and the picture
+   don't notice. It's heard about half a second after the tap: what the phone had already queued plays first. Where the other copy has
+   nothing, the video's own fades back in until it does. After a jump the output waits for the other one, 1.2 seconds at most. The one
+   that isn't heard any more goes on loading for a minute (10 seconds on mobile data), so going back and forth is as quick.
+   Changing the track, as in step 5, is what's left for a TV, for Opus and Vorbis, for sound that goes to a receiver as Dolby or DTS, and
+   while the video's own track isn't the one that's on.
+   **Before it's asked for** (`BorrowMixRules.early`): the first of the viewer's languages that another copy has and the video doesn't is opened
+   and loaded a little, once per video, after 15 seconds of playing with 30 seconds of video loaded. Only on a connection that doesn't count its data,
+   only from the list of streams the page already has, and only copies marked as ready there: nothing is looked up and no download is started for it.
+5. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from
    `VeraAudioTracks` (`AudioKeptSpec.lean`) with no reload either. If the borrowed copy also carries a full text subtitle track
@@ -148,8 +160,8 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    ranked first when picking subtitles in that language (`LanguageMenuSpec.lean`) and falling back to the best non-borrowed track in
    the same language when leaving that dub. On TV with borrow possible, single-audio films also keep their own audio track in
    `VeraAudioTracks` (`BorrowRules.tvRequireMultipleAudio`) so returning from a borrowed dub never reloads the video.
-5. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
-6. The audio preference is kept for that series or film, per profile. The next episode without it can borrow it again.
+6. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
+7. The audio preference is kept for that series or film, per profile. The next episode without it can borrow it again.
    Play Next keeps a prepared copy when it already matches the borrowed sound heard at close, or looks for a matching
    copy then. The close only reports sound from the active, selected borrowed slot after playback advanced on it.
    Losing a borrowed copy leaves the viewer's audio preference in place.
@@ -200,8 +212,10 @@ gets little memory, so `BorrowRules.tvLimits` sets what borrowing may take, all 
 
 Without that room (an app that gets 128 MiB) it isn't offered. With 192 MiB it just fits. A smaller lot means fewer places of an MKV
 read side by side, so more requests: the estimate a copy is chosen by counts that (`BorrowTvLotsTest`). The web TV app never borrows.
-When no copy can lend its sound, Vera goes on with one of those copies as the video, on a phone and a TV alike, but never with one
-that's gone (its server can't be reached, or answers 404): then the film plays on, and Vera says the language couldn't be had.
+When no copy can lend its sound, Vera offers to go on with one of those copies as the video, which starts the player anew. The phone has a
+button for it (*Only another stream has Spanish · Tap to switch*) and both menus say so in the language's row: picking it again switches.
+The film plays on meanwhile, and after 30 seconds the offer goes away. A copy whose server can't be reached or answers 404 is
+never offered: Vera then says the language couldn't be had.
 There's no *Timing* on TV yet, so `BorrowShift` isn't in its line of sound, and nothing is measured there (`BorrowSyncCheck` is the phone's).
 
 **What it can't do.** Streams in parts (HLS, DASH), torrents and downloads have no single file to compare. TrueHD, PCM and AC-4 aren't

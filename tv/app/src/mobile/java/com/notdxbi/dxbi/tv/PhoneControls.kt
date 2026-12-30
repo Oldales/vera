@@ -296,6 +296,7 @@ class PhoneControls(
         // The video has none in the viewer's subtitle language (none came from addons either): subtitles stay off
         onNoSubtitles = { lang -> flash("No ${VeraSubtitles.label(lang, null).takeIf { it != "Subtitles" } ?: lang} subtitles", 2500) },
         standbyFormat = standbyFormat,
+        mixed = { borrowed.mixed },
     )
     private var sizeFactor by mutableStateOf(prefs.subtitleSize ?: 1f)
 
@@ -1053,7 +1054,11 @@ class PhoneControls(
     @Composable
     private fun androidx.compose.foundation.layout.BoxScope.LighterOfferOverlay(sideways: Boolean) {
         val calm = VeraCalm.current()
-        val current = lighterOffer
+        // (a stream that stops is the more urgent of the two)
+        val other = borrowed.offer
+        val current = lighterOffer ?: remember(other) {
+            other?.let { LighterOffer("Only another stream has ${it.language.name}", "Tap to switch", borrowed::takeOffer, borrowed::leaveOffer) }
+        }
         val last = remember { arrayOf<LighterOffer?>(null) }
         if (current != null) last[0] = current
         val show = current != null && !locked && page == null && !guide && transitionLabel == null && !curtainHeld && !curtainTimedOut
@@ -1713,6 +1718,7 @@ class PhoneControls(
                 when (if (it is AudioVersion.Track && it.borrowed) borrowed.has else (it as? AudioVersion.Elsewhere)?.language) {
                     null -> null
                     borrowed.getting -> VersionStatus.GETTING
+                    borrowed.offer?.language -> VersionStatus.OFFER
                     in borrowed.failed -> VersionStatus.FAILED
                     else -> null
                 }
@@ -1740,7 +1746,7 @@ class PhoneControls(
             val can = enabled(best)
             LanguageRow(
                 language, on, open = openLanguage == language.key, enabled = can,
-                status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
+                status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.OFFER.takeIf { it in said } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
                 plays = plays, versionEnabled = enabled, versionStatus = status,
                 onVersion = { v -> if (counts() && (!plays(v) || getting)) pick(v) },
             ) {
@@ -1762,7 +1768,7 @@ class PhoneControls(
         }
     }
 
-    private enum class VersionStatus { GETTING, FAILED }
+    private enum class VersionStatus { GETTING, OFFER, FAILED }
 
     /** A language: the tick when it plays, then how many versions it has, which open under it */
     @Composable
@@ -1824,6 +1830,7 @@ class PhoneControls(
     @Composable
     private fun Status(status: VersionStatus) = when (status) {
         VersionStatus.GETTING -> VeraCinemaArc(Modifier.semantics { contentDescription = "Getting it" }, size = 16.dp, color = VeraTokens.TextPrimary)
+        VersionStatus.OFFER -> Text("In another stream · Switch", color = VeraTokens.TextPrimary, fontSize = 13.sp)
         VersionStatus.FAILED -> Text("Couldn't get it", color = VeraTokens.TextTertiary, fontSize = 13.sp)
     }
 

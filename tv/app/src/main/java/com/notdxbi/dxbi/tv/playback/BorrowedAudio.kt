@@ -71,6 +71,12 @@ class BorrowedAudio(
     private val makeCheck: (() -> BorrowCheck)? = null,
     /** Read matching full text subtitles from the same borrowed copy alongside its audio (phone only; off on TV's fixed memory budget). */
     private val borrowSubtitles: Boolean = limits.lotBytes == null,
+    /** Mixes it into the video's own sound; null: the player changes to it as to another track (a TV) */
+    private val mix: BorrowMix? = null,
+    /** Not a connection that counts its data */
+    private val freeLine: () -> Boolean = { false },
+    /** The viewer's languages, for the one that's got ready before they ask ([BorrowMixRules.which]) */
+    private val wantedLanguages: () -> List<String> = { emptyList() },
 ) {
     /** [languages], [looking], [getting], [failed] or [has] changed: for a menu that isn't Compose, the TV's. Main thread. */
     var onStateChanged: (() -> Unit)? = null
@@ -92,6 +98,15 @@ class BorrowedAudio(
     /** The one there is */
     var has by mutableStateOf<BorrowLanguage?>(null)
         private set
+    /** It's mixed into the video's own sound, which stays the track the player reads: the menu goes by this then, not by the player */
+    var mixed by mutableStateOf(false)
+        private set
+    /** Another sound is heard, which the player knows nothing of ([mixed]): what goes by its tracks looks again. Main thread. */
+    var onMixed: (() -> Unit)? = null
+    /** Only another stream has this language. The player asks before it goes on with that one, which starts anew. */
+    var offer by mutableStateOf<BorrowOffer?>(null)
+        private set
+
     /** Copy URL and MKV track number of the currently active borrowed subtitle slot, if any (used to hide the duplicate *From another copy* row). */
     var activeSubtitleKey by mutableStateOf<Pair<String, Long>?>(null)
         private set
@@ -131,6 +146,13 @@ class BorrowedAudio(
     private var lastLog: BorrowLog.Entry? = null
     /** What the file takes of the line whose sound plays, when it's read whole; 0 when only its sound is */
     @Volatile private var wholeBps = 0L
+    /** The viewer's other language, opened and loaded a little before they asked: only for the pick that asks for it */
+    private var ahead: BorrowAhead? = null
+    private var aheadJob: Job? = null
+    private var aheadTried = false
+    /** Until when a sound that isn't heard goes on loading; 0: it doesn't */
+    private var warmSince = 0L
+    private var aheadSince = 0L
     private val filmWatch = BorrowFilmWatch()
 
     private fun stateChanged() { onStateChanged?.invoke() }
@@ -153,13 +175,26 @@ class BorrowedAudio(
             val seek = reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             if (!BorrowRules.isJump(old.positionMs, new.positionMs, seek)) return
             filmWatch.reset()
-            (if (returning) track else trying)?.seek(new.positionMs * 1000)
+            // (mixed in, the player doesn't read it, so nobody else tells it)
+            if (returning || mixed || warmSince > 0) track?.seek(new.positionMs * 1000)
+            if (!returning) trying?.seek(new.positionMs * 1000)
+            if (aheadSince > 0) ahead?.track?.seek(new.positionMs * 1000)
         }
     }
 
     fun start(player: ExoPlayer) {
         if (!possible) return
         exo = player
+        mix?.onBroken = { which ->
+            Log.w(TAG, "${which.format.sampleMimeType} can't be mixed")
+            if (which === track && mixed) {
+                val name = has?.name ?: "borrowed"
+                stop()
+                drop()
+                prefs.borrowed = null
+                host.flash("The $name audio doesn't play on this device. Back to the video's own", 5000)
+            } else if (which === track) mix?.rest(which)
+        }
         player.addListener(moves)
         scope.launch {
             while (isActive) {
@@ -175,6 +210,9 @@ class BorrowedAudio(
         stop()
         scope.cancel()
         prefs.borrowedSince = null
+        dropAhead()
+        mixed = false
+        mix?.close()
         if (checks.isInitialized()) check?.close()
         track?.close()
         track = null
@@ -187,6 +225,8 @@ class BorrowedAudio(
         get() {
             val player = exo ?: return null
             val current = track ?: return null
+            // (mixed in, its slot is never the one that's selected)
+            if (mixed) return turns.heard(has, sources?.activeSlotId, sources?.activeSlotId, mix?.heard == true)
             val selectedSlot = player.currentTracks.groups.firstOrNull {
                 it.type == C.TRACK_TYPE_AUDIO && it.isSelected
             }?.mediaTrackGroup?.id
@@ -215,9 +255,11 @@ class BorrowedAudio(
 
     // ---- What there is
 
-    private suspend fun page(method: String, vararg more: Any): Any? {
+    /** [early]: nobody asked, so it's only answered from the streams the page has, with those that are ready */
+    private suspend fun page(method: String, vararg more: Any, early: Boolean = false): Any? {
         val what = JSONObject().put("type", stream.optString("metaType")).put("metaId", stream.optString("veraTitle"))
             .put("videoId", stream.optString("videoId")).put("hash", stream.optString("hash"))
+        if (early) what.put("early", true)
         val app = DevicePlatform.stremio() ?: return null
         val who = stream.optString("viewer")
         return if (who.isEmpty()) app.veraCall(method, what, *more) else app.veraCallForViewer(who, method, what, *more)
@@ -230,16 +272,27 @@ class BorrowedAudio(
 
     /** The Audio menu opened */
     fun look() {
+        val exo = exo
+        // (they may be about to choose: what's ready is brought to where the video is now)
+        if (exo != null && stillAllowed()) {
+            ahead?.track?.takeIf { !it.over }?.let { it.prime(exo.currentPosition * 1000, buffered(exo)); aheadSince = now() }
+            track?.takeIf { mix != null && !mixed && turns.sound == BorrowTurns.Sound.OWN && !it.over }?.let {
+                if (warmSince == 0L) it.prime(exo.currentPosition * 1000, buffered(exo))
+                warmSince = now()
+            }
+        }
         if (!possible || !BorrowNote.looks(looking, found())) return
         looking = true
         stateChanged()
         scope.launch {
-            val list = page("phone.veraAudioElsewhere") as? JSONArray
-            languages = list?.let { l -> (0 until l.length()).map { l.getJSONObject(it) }.map { BorrowLanguage(it.getString("name"), it.getString("code"), it.optString("region")) } }
+            languages = parse(page("phone.veraAudioElsewhere") as? JSONArray)
             looking = false
             stateChanged()
         }
     }
+
+    private fun parse(list: JSONArray?): List<BorrowLanguage>? =
+        list?.let { l -> (0 until l.length()).map { l.getJSONObject(it) }.map { BorrowLanguage(it.getString("name"), it.getString("code"), it.optString("region")) } }
 
     // ---- Choosing
 
@@ -247,6 +300,13 @@ class BorrowedAudio(
     fun pickOwn() {
         started = true
         turns.pickOwn()
+        offer = null
+        if (mixed) {
+            mix?.own()
+            mixed(false)
+            // (it stays ready for a while: they may only want to compare)
+            warmSince = now()
+        }
         val prevSubLang = track?.subtitles?.format?.language ?: has?.code
         stop()
         sources?.clearSubtitle()
@@ -267,6 +327,7 @@ class BorrowedAudio(
         val exo = exo ?: return
         // (it was just lost, and the spare is on its way; or it's getting ready already)
         if (failoverJob?.isActive == true || returning) return
+        offer = null
         val plays = turns.sound == BorrowTurns.Sound.BORROWED
         stop()
         val turn = turns.pick()
@@ -278,11 +339,13 @@ class BorrowedAudio(
             return BorrowRules.turnsNow(plays, which.aheadUs(at) / 1000)
         }
         if (!plays) which.prime(exo.currentPosition * 1000, buffered(exo))
-        if (ready()) {
+        fun begin() {
             turns.found(turn, BorrowTurns.Answer.BORROW)
             activateBorrowSub(which.subtitles)
-            return select()
+            if (!plays || mixed) mixIn(exo, which)
+            select()
         }
+        if (ready()) return begin()
         returning = true
         getting = language
         failed -= language
@@ -297,11 +360,8 @@ class BorrowedAudio(
             getting = null
             stateChanged()
             onWorking()
-            if (there) {
-                turns.found(turn, BorrowTurns.Answer.BORROW)
-                activateBorrowSub(which.subtitles)
-                select()
-            } else {
+            if (there) begin()
+            else {
                 // (its copy is gone: looked for as if it was never there)
                 turns.found(turn, BorrowTurns.Answer.STAY)
                 if (track === which) drop()
@@ -356,7 +416,8 @@ class BorrowedAudio(
         val mime = e.rendererFormat?.sampleMimeType
         // (a sound output that fails doesn't always say for which track, but it's one of the sound's own codes)
         val sound = MimeTypes.isAudio(mime) || error.errorCode in PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED..PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED
-        val plays = turns.sound == BorrowTurns.Sound.BORROWED && track != null
+        // (mixed in, the player doesn't read it: whatever failed is the video's)
+        val plays = turns.sound == BorrowTurns.Sound.BORROWED && track != null && !mixed
         if (!BorrowRules.itsFault(plays, e.type == ExoPlaybackException.TYPE_RENDERER, sound, e.type == ExoPlaybackException.TYPE_UNEXPECTED)) return false
         Log.w(TAG, "the player failed on ${track?.format?.sampleMimeType}: ${error.errorCodeName}", error)
         VeraCrashLog.record(host.activity, "player", "failed", null, error.errorCode)
@@ -396,7 +457,15 @@ class BorrowedAudio(
     fun pick(language: BorrowLanguage, byItself: Boolean = false) {
         if (!possible || getting == language || !stillAllowed()) return
         started = true
+        if (!byItself && offer?.language == language) return takeOffer()
+        offer = null
+        // (it's being got ready already: that one is waited for)
+        val coming = aheadJob?.takeIf { it.isActive && aheadLanguage == language }
+        val theirs = if (coming != null) trying else null
+        if (coming == null) aheadJob?.cancel() else trying = null
+        if (coming == null && ahead?.language != language) dropAhead()
         stop()
+        trying = theirs
         val turn = turns.pick()
         getting = language
         onWorking()
@@ -406,7 +475,8 @@ class BorrowedAudio(
             val openStartMs = now()
             // (the last copy has what's left of [ALL_MS])
             fun left() = minOf(PRIME_MS, ALL_MS - (now() - openStartMs))
-            var round = look(language, byItself, ::left)
+            coming?.join()
+            var round = takeAhead(language)?.takeIf { waitUntilReady(it.found!!, minOf(AHEAD_MS, left())) != null } ?: look(language, byItself, ::left)
             if (BorrowRules.triesAgain(0, round.found != null, byItself, round.link.isNotEmpty(), round.copies.isNotEmpty(), round.wire) && left() > AGAIN_MS && stillAllowed()) {
                 Log.i(TAG, "none of ${round.copies.size}, once more")
                 delay(AGAIN_MS)
@@ -467,12 +537,13 @@ class BorrowedAudio(
                     play(found!!, language, turn, keptSpare, wholeBps(chosen))
                 }
                 BorrowTurns.Answer.SWITCH -> {
+                    val new = BorrowOffer(language, link)
+                    offer = new
+                    // (it doesn't lie over the film for good)
+                    scope.launch { delay(OFFER_MS); if (offer === new) leaveOffer() }
                     stateChanged()
-                    remember(language)
-                    PlaybackBus.veraSwitch = link
-                    PlaybackBus.veraSwitchLabel = "${language.name} audio"
-                    host.flash("Switching to a copy with ${language.name} audio…", 3000)
-                    host.finishWith()
+                    // (the phone has a button for it, once the menu is closed)
+                    if (limits.lotBytes != null) host.flash("Only another stream has ${language.name}. Pick it again to switch", 5000)
                 }
                 BorrowTurns.Answer.STAY -> {
                     failed += language
@@ -487,6 +558,71 @@ class BorrowedAudio(
         }
     }
 
+    /** The viewer wants the other stream. The page goes on with it from this second. */
+    fun takeOffer() {
+        val offer = offer ?: return
+        this.offer = null
+        if (!stillAllowed()) return stateChanged()
+        remember(offer.language)
+        PlaybackBus.veraSwitch = offer.link
+        PlaybackBus.veraSwitchLabel = "${offer.language.name} audio"
+        host.flash("Switching to a stream with ${offer.language.name} audio…", 3000)
+        host.finishWith()
+    }
+
+    fun leaveOffer() {
+        offer = null
+        stateChanged()
+    }
+
+    // ---- The viewer's other language, before they ask
+
+    private var aheadLanguage: BorrowLanguage? = null
+
+    private class BorrowAhead(val language: BorrowLanguage, val round: Round, val track: BorrowTrack)
+
+    private fun early(exo: ExoPlayer) {
+        val aheadMs = if (exo.isLoading) exo.totalBufferedDuration else Long.MAX_VALUE
+        if (!BorrowMixRules.early(mix != null, freeLine(), limits.behindBytes < BorrowTrack.DEFAULT_BEHIND_BYTES, exo.isPlaying, playedMs, aheadMs, aheadTried,
+                busy = asking?.isActive == true || track != null || !started)) return
+        aheadTried = true
+        if (!stillAllowed()) return
+        aheadJob = scope.launch {
+            // (only from the list the page has already, and only what that says is ready: nobody asked for it)
+            val all = parse(page("phone.veraAudioElsewhere", early = true) as? JSONArray) ?: return@launch
+            if (languages == null) languages = all
+            val language = BorrowMixRules.which(wantedLanguages(), others()) ?: return@launch
+            aheadLanguage = language
+            val began = now()
+            val round = look(language, byItself = true, left = { PRIME_MS - (now() - began) }, early = true)
+            val found = round.found ?: return@launch
+            trying = null
+            // (what's there stays, and the next piece is only asked for when they open the menu or pick it)
+            found.rest()
+            ahead = BorrowAhead(language, round, found)
+            Log.i(TAG, "${language.code} is ready, ${now() - began} ms")
+        }
+    }
+
+    private fun takeAhead(language: BorrowLanguage): Round? {
+        val ahead = ahead ?: return null
+        this.ahead = null
+        aheadSince = 0
+        if (ahead.language != language || ahead.track.over || !stillAllowed()) {
+            ahead.track.close()
+            return null
+        }
+        trying = ahead.track
+        return ahead.round
+    }
+
+    private fun dropAhead() {
+        aheadJob?.cancel()
+        ahead?.track?.close()
+        ahead = null
+        aheadSince = 0
+    }
+
     /** What one look at the copies came to. [wire]: one failed by its connection, not by what's in it. */
     private class Round(
         val copies: List<BorrowCopySpec>, val outcome: BorrowOpenOutcome, val chosen: BorrowOpened?, val spare: BorrowSpare?,
@@ -494,10 +630,10 @@ class BorrowedAudio(
     )
 
     /** Asks the page for the copies that have [language], opens them and loads the best one's sound */
-    private suspend fun look(language: BorrowLanguage, byItself: Boolean, left: () -> Long): Round {
+    private suspend fun look(language: BorrowLanguage, byItself: Boolean, left: () -> Long, early: Boolean = false): Round {
         lengthMismatch = false
         val wire = java.util.concurrent.atomic.AtomicBoolean(false)
-        val from = page("phone.veraAudioFrom", language.name) as? JSONObject
+        val from = page("phone.veraAudioFrom", language.name, early = early) as? JSONObject
         val copies = from?.optJSONArray("copies")?.let { l -> (0 until l.length()).map { l.getJSONObject(it) } }.orEmpty().map { c ->
             val headers = c.optJSONObject("headers")
             BorrowCopySpec(
@@ -861,6 +997,35 @@ class BorrowedAudio(
             .build()
     }
 
+    /** Whether [which] can go into the video's own sound now, rather than take its place in the player */
+    private fun canMix(exo: ExoPlayer, which: BorrowTrack): Boolean = BorrowMixRules.mixes(
+        mix != null, mix?.plain == true,
+        exo.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.isSelected && !VeraStandbySlots.isBorrowSlot(it.mediaTrackGroup.id) },
+        mix?.plays(which.format) == true,
+    )
+
+    private fun mixed(now: Boolean) {
+        mixed = now
+        scope.launch { onMixed?.invoke() }
+    }
+
+    private fun mixIn(exo: ExoPlayer, which: BorrowTrack): Boolean {
+        warmSince = 0
+        val can = canMix(exo, which)
+        if (can) mix?.play(which) else mix?.own()
+        if (can || mixed) mixed(can)
+        return can
+    }
+
+    /** What the player reads can't be mixed any more (a receiver decodes it now, say), so it changes to the track itself */
+    private fun unmix(exo: ExoPlayer) {
+        val group = sources?.activeSlotId?.let { id -> exo.currentTracks.groups.firstOrNull { it.mediaTrackGroup.id == id } } ?: return
+        Log.i(TAG, "no longer mixed")
+        mix?.own()
+        mixed = false
+        choose(exo, TrackSelectionOverride(group.mediaTrackGroup, 0))
+    }
+
     /** [next]: its spare. [whole]: what its file takes of the line when it's read whole, else 0. [quiet]: the viewer heard no break, so there's nothing to say. */
     private fun play(new: BorrowTrack, language: BorrowLanguage, turn: Int, next: BorrowSpare?, whole: Long, quiet: Boolean = false, failover: Boolean = false) {
         val sources = sources ?: return new.close()
@@ -882,7 +1047,10 @@ class BorrowedAudio(
         if (exo.duration > 0) new.filmUs = exo.duration * 1000
         timing.plays(new, language)
         val useFfmpeg = sources.hasFfmpeg && new.format.sampleMimeType in FFMPEG_COMPILED
+        // (a pick can take a while, and a mixer reads on from here)
+        if (mix != null) new.prime(exo.currentPosition * 1000, buffered(exo))
         val slotGroup = sources.activate(new, useFfmpeg)
+        val mixes = mixIn(exo, new)
         val subGroup = activateBorrowSub(new.subtitles)
         val textAction = BorrowRules.playTextAction(borrowSubSelected, failover, subGroup != null)
         // Standby slot TrackGroups are constant across the period; select slotGroup directly when currentTracks is empty.
@@ -900,6 +1068,8 @@ class BorrowedAudio(
             TrackSelectionOverride(audioTarget, 0),
             if (fallbackApplied) BorrowRules.PlayTextAction.LEAVE_ALONE else textAction,
             subTarget?.let { TrackSelectionOverride(it, 0) },
+            // (the player goes on with the video's own, and the other is laid over it)
+            leaveSound = mixes,
         )
         old?.close()
         if (!quiet) host.flash("${language.name} audio", 2000)
@@ -912,12 +1082,15 @@ class BorrowedAudio(
         sound: TrackSelectionOverride?,
         textAction: BorrowRules.PlayTextAction = BorrowRules.PlayTextAction.LEAVE_ALONE,
         text: TrackSelectionOverride? = null,
+        leaveSound: Boolean = false,
     ) {
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .apply {
-                if (sound != null) addOverride(sound)
+                if (!leaveSound) {
+                    setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    if (sound != null) addOverride(sound)
+                }
                 when (textAction) {
                     BorrowRules.PlayTextAction.KEEP_SPARE -> {
                         setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -941,8 +1114,9 @@ class BorrowedAudio(
     private fun watch() {
         val exo = exo ?: return
         track?.follow(exo.currentPosition * 1000, buffered(exo))
+        if (exo.isPlaying) playedMs += TICK_MS
+        idle(exo)
         if (!started) {
-            if (exo.isPlaying) playedMs += TICK_MS
             val at = exo.currentPosition
             // (a length not known yet is below 0)
             if (BorrowRules.mayResume(exo.duration, exo.bufferedPosition - at, exo.duration - at, exo.isLoading, exo.isPlaying, playedMs)) {
@@ -950,8 +1124,10 @@ class BorrowedAudio(
                 again()
             }
         }
+        early(exo)
         // (while the spare is on its way it has a time of its own)
         val which = track ?: return
+        if (mixed && !canMix(exo, which)) unmix(exo)
         if (turns.sound == BorrowTurns.Sound.BORROWED) check?.tick(exo, which, own?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]).id?.substringAfterLast(':') }, timing.laterMs, TICK_MS)
         else if (checks.isInitialized()) check?.over()
         if (failoverJob?.isActive == true || returning) return
@@ -960,10 +1136,10 @@ class BorrowedAudio(
         else if (filmWatch.loses(now(), buffered(exo))) return lost(which, IOException("the line isn't enough for both"))
         // (the player goes back and forth between waiting and ready while its sound has run out, so READY says nothing here)
         val state = exo.playbackState
-        val waits = which.starving && (state == Player.STATE_BUFFERING || state == Player.STATE_READY) && exo.playWhenReady && exo.totalBufferedDuration >= 2000
+        val waits = turns.sound == BorrowTurns.Sound.BORROWED && which.starving && (state == Player.STATE_BUFFERING || state == Player.STATE_READY) && exo.playWhenReady && exo.totalBufferedDuration >= 2000
         // (not the video's connection)
         if (!waits) waitTold = false
-        else if (state == Player.STATE_BUFFERING && !waitTold) { waitTold = true; onWait() }
+        else if (state == Player.STATE_BUFFERING && !waitTold && !mixed) { waitTold = true; onWait() }
         starvedMs = if (waits) starvedMs + TICK_MS else 0
         val unreachable = which.unreachableMs
         if (!BorrowRules.givenUp(starvedMs, unreachable, which.aheadUs(exo.currentPosition * 1000) / 1000, spare != null)) return
@@ -990,7 +1166,7 @@ class BorrowedAudio(
         failoverJob = scope.launch {
             val began = now()
             var brief = false
-            val created = failover(exo, which, language, promoted) { choose(exo, own); brief = true }
+            val created = failover(exo, which, language, promoted) { if (!mixed) choose(exo, own); brief = true }
             if (created == null) {
                 failoverJob = null
                 return@launch finishLost(exo, which, language, reason)
@@ -1007,6 +1183,26 @@ class BorrowedAudio(
     }
 
     private fun now() = System.nanoTime() / 1_000_000
+
+    /** What isn't heard doesn't load for ever */
+    private fun idle(exo: ExoPlayer) {
+        val which = track
+        if (warmSince > 0 && (which == null || mixed || !BorrowMixRules.warm(freeLine(), now() - warmSince))) {
+            warmSince = 0
+            if (which != null && !mixed && !returning && turns.sound != BorrowTurns.Sound.BORROWED) {
+                which.rest()
+                mix?.rest(which)
+            }
+        }
+        val early = ahead ?: return
+        if (!stillAllowed() || early.track.over) return dropAhead()
+        if (aheadSince == 0L) return
+        early.track.follow(exo.currentPosition * 1000, buffered(exo))
+        if (!BorrowMixRules.warm(freeLine(), now() - aheadSince)) {
+            aheadSince = 0
+            early.track.rest()
+        }
+    }
 
     /** The spare, with enough loaded to turn to it; null when it can't. [own]: the video's own sound plays until then. */
     private suspend fun failover(exo: ExoPlayer, which: BorrowTrack, language: BorrowLanguage, promoted: BorrowOpened, own: () -> Unit): BorrowTrack? {
@@ -1068,6 +1264,10 @@ class BorrowedAudio(
     private fun drop(): Boolean {
         val which = track ?: return false
         val prevSubLang = which.subtitles?.format?.language ?: has?.code
+        val wasMixed = mixed
+        if (mixed) mixed(false)
+        warmSince = 0
+        mix?.rest(which)
         track = null
         spare = null
         which.close()
@@ -1083,7 +1283,7 @@ class BorrowedAudio(
         starvedMs = 0
         if (!turns.lost(trackTurn)) return false
         // With VeraTrackSelector masking standby slots, clearing the override cleanly falls back to the video's own without a reload.
-        exo?.let { choose(it, own) }
+        if (!wasMixed) exo?.let { choose(it, own) }
         return true
     }
 
@@ -1103,6 +1303,9 @@ class BorrowedAudio(
         const val ALL_MS = 45_000L
         /** Between a round in which none could be had and the second one */
         const val AGAIN_MS = 1_000L
+        const val OFFER_MS = 30_000L
+        /** For one that was got ready early: its link can have gone since */
+        const val AHEAD_MS = 8_000L
         /** The spare isn't there and what was loaded ran out: after this the video's own sound plays meanwhile */
         const val FAILOVER_SILENT_MS = 1_500L
         /** A video without sound of its own waits this long */

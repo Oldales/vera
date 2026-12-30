@@ -72,6 +72,9 @@ class BorrowTrack(
     private var resetReader = false
     private var playingFromUs = Long.MAX_VALUE
     private var firstReadUs = Long.MAX_VALUE
+    /** Where in its file it was last asked to begin */
+    @Volatile var askedUs = 0L
+        private set
     private var begun = false
     private var ended = false
     private var closed = false
@@ -158,6 +161,30 @@ class BorrowTrack(
         resetRead()
     }
 
+    /** The next one for a decoder beside the player ([BorrowMix]), which reads instead of [Stream]; null: not there yet, or it began
+     *  anew since [of]. What ends before [fromUs] of the file is passed over. */
+    fun take(of: Int, fromUs: Long): BorrowSample? = synchronized(lock) {
+        if (of != turn || !serves()) return null
+        while (at < samples.size - 1 && samples[at + 1].timeUs <= fromUs) {
+            behindBytes += sampleBytes(samples[at].data.size)
+            at++
+        }
+        val s = samples.getOrNull(at)?.takeIf { !past(it) } ?: return null
+        firstReadUs = minOf(firstReadUs, s.timeUs + usedUs)
+        behindBytes += sampleBytes(s.data.size)
+        at++
+        trimBehindLocked()
+        s
+    }
+
+    /** All of it was taken */
+    fun finished(of: Int): Boolean = synchronized(lock) {
+        of == turn && jump == null && (ended && at >= samples.size || samples.getOrNull(at)?.let(::past) == true)
+    }
+
+    /** What was taken has to be read once more, from where the video is */
+    fun again() = go(synchronized(lock) { place })
+
     /** Called under [lock], before the loader can start another request. */
     private fun resetRead() {
         resetReader = true
@@ -193,6 +220,7 @@ class BorrowTrack(
             // (before its own beginning it starts there, and [BorrowShift] puts the silence in front)
             val inFile = (timeUs - wantUs).coerceAtLeast(0)
             usedUs = timeUs - inFile
+            askedUs = inFile
             // (it's on its way there)
             if (!seeking && samples.isEmpty() && !ended && kotlin.math.abs(inFile - from) < NEAR_US && (jump != null || begun)) {
                 lock.notifyAll()

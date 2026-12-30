@@ -1,0 +1,309 @@
+/- Borrowed sound mixed into the video's own while that goes on (phone player: BorrowMix.kt, BorrowMixer.kt, BorrowDonor.kt,
+   BorrowedAudio.kt). The player keeps reading, decoding and timing the video's own sound track. Just before the phone's speaker
+   its samples are faded over to the other copy's and back, so nothing is stopped, emptied or read anew.
+
+   Fades are counted in frames (one sample of every channel): 0 is silent, `full` is as loud as it is. -/
+namespace BorrowMix
+
+/-! ## 1. A piece of sound goes through once
+
+  The phone's output takes a piece or says "not yet", and then wants the very same piece again. It is mixed the first time only:
+  mixed again it would fade twice as fast. -/
+
+structure Line where
+  held : Option Nat := none   -- frames of the mixed piece the output hasn't taken yet
+  mixed : Nat := 0            -- frames mixed so far
+  out : Nat := 0              -- frames the output took
+
+/-- The player offers a piece of `n` frames; `takes`: the output has room for it. The player offers it again until it's taken. -/
+def offer (l : Line) (n : Nat) (takes : Bool) : Line :=
+  let m := match l.held with | none => { l with held := some n, mixed := l.mixed + n } | some _ => l
+  if takes then { m with held := none, out := m.out + (m.held.getD 0) } else m
+
+def fine (l : Line) : Prop := l.mixed = l.out + l.held.getD 0
+
+/-- As many frames come out as went in, whatever is heard: the player's clock counts them, so the picture never notices. -/
+theorem same_length (l : Line) (n : Nat) (takes : Bool) (h : fine l) : fine (offer l n takes) := by
+  unfold fine at *
+  cases hh : l.held <;> cases takes <;> simp_all [offer] <;> omega
+
+theorem refused_is_not_mixed_again (l : Line) (n m : Nat) (h : l.held = some m) : (offer l n false) = l := by
+  simp [offer, h]
+
+theorem taken_whole (l : Line) (n : Nat) (h : l.held = none) : (offer l n true).out = l.out + n ∧ (offer l n true).held = none := by
+  simp [offer, h]
+
+/-! ## 2. How loud the other copy is
+
+  `left`: how many frames of it are there from this one on, without a gap. -/
+
+/-- One frame further. `up`: it's wanted and there. Whatever is wanted, it's never louder than what's left allows. -/
+def step (full gain left : Nat) (up : Bool) : Nat := min (if up then min full (gain + 1) else gain - 1) left
+
+/-- What is heard of it is there. No sound is ever made up, or read from a place that was written over. -/
+theorem heard_is_there (full gain left : Nat) (up : Bool) (h : 0 < step full gain left up) : 0 < left := by
+  unfold step at h; omega
+
+theorem never_louder (full gain left : Nat) (up : Bool) (h : gain ≤ full) : step full gain left up ≤ full := by
+  unfold step; split <;> omega
+
+/-- With a whole fade of it left it never jumps, so it never clicks: a frame changes it by one at most. -/
+theorem no_jump (full gain left : Nat) (up : Bool) (hg : gain ≤ full) (hl : full ≤ left) :
+    step full gain left up ≤ gain + 1 ∧ gain ≤ step full gain left up + 1 := by
+  unfold step; split <;> omega
+
+/-- `goal`: up only while a whole fade more than this piece is there (`has` in the code). -/
+def goal (want : Bool) (there frames full : Nat) : Bool := want && decide (frames + full ≤ there)
+
+/-- It runs out: from a piece that had a fade to spare on, it is silent before the last frame that's there, one step at a time.
+    `g ≤ left` holds at the start of that piece and stays true. -/
+theorem fades_before_the_end (full gain left : Nat) (h : gain ≤ left) :
+    step full gain left false ≤ left - 1 ∧ step full gain left false = gain - 1 := by
+  unfold step; simp; omega
+
+/-- The next piece begins with a fade to spare: the frames of this one are gone, and `full` more were there. -/
+theorem fade_to_spare (want : Bool) (there frames full : Nat) (h : goal want there frames full = true) : full ≤ there - frames := by
+  simp [goal] at h; omega
+
+/-- Not wanted, or not there: it's the video's own again after one fade, and nothing waited. -/
+theorem back_to_own (full : Nat) : ∀ gain left, gain ≤ full → full ≤ left →
+    (Nat.repeat (fun g => step full g left false) full gain) = 0 := by
+  have go : ∀ n gain left, full ≤ left → gain ≤ full → (Nat.repeat (fun g => step full g left false) n gain) = gain - n := by
+    intro n
+    induction n with
+    | zero => intros; simp [Nat.repeat]
+    | succ n ih =>
+      intro gain left hl hg
+      simp only [Nat.repeat]
+      rw [ih gain left hl hg]
+      unfold step; simp; omega
+  intro gain left hg hl
+  rw [go full gain left hl hg]; omega
+
+/-! ### Several at once
+
+  Another language, or the same one moved earlier or later, is one more voice: it rises while the others sink. The video's own
+  has what's left of `full`. -/
+
+def total (gains : List Nat) : Nat := gains.foldr (· + ·) 0
+
+theorem total_cons (g : Nat) (rest : List Nat) : total (g :: rest) = g + total rest := rfl
+
+/-- The others sink together -/
+def sink (gains : List Nat) : List Nat := gains.map (· - 1)
+
+theorem sink_less (gains : List Nat) : total (sink gains) ≤ total gains := by
+  induction gains with
+  | nil => simp [sink, total]
+  | cons g rest ih =>
+    have := total_cons g rest
+    have h2 : total (sink (g :: rest)) = (g - 1) + total (sink rest) := rfl
+    omega
+
+theorem sink_some (gains : List Nat) (h : 0 < total gains) : total (sink gains) + 1 ≤ total gains := by
+  induction gains with
+  | nil => simp [total] at h
+  | cons g rest ih =>
+    have h1 := total_cons g rest
+    have h2 : total (sink (g :: rest)) = (g - 1) + total (sink rest) := rfl
+    have h3 := sink_less rest
+    by_cases hg : g = 0
+    · subst hg; have := ih (by omega); omega
+    · omega
+
+/-- Together they're never louder than one alone, so the video's own is never below nothing and the sum never clips by itself. -/
+theorem never_over_full (full gain left : Nat) (others : List Nat) (h : gain + total others ≤ full) :
+    step full gain left true + total (sink others) ≤ full := by
+  have h1 := sink_less others
+  by_cases h0 : 0 < total others
+  · have := sink_some others h0
+    unfold step; simp; omega
+  · unfold step; simp; omega
+
+/-- One that is still to come leaves the one that's heard alone. The others begin to sink with its first frame (`begun`) and don't
+    stop halfway, whatever becomes of it. -/
+def sinks (want targetThere begun : Bool) : Bool := !want || targetThere || begun
+
+theorem the_old_one_waits_for_the_new : sinks true false false = false := rfl
+theorem never_stuck_halfway (want targetThere : Bool) : sinks want targetThere true = true := by simp [sinks]
+
+/-- Until then the old one stays as loud as it is, and it runs out as any other -/
+def stay (gain left : Nat) : Nat := min gain left
+
+theorem staying_is_there (gain left : Nat) (h : 0 < stay gain left) : 0 < left := by unfold stay at h; omega
+
+/-- The first piece after a jump has nothing before it to fade from, so it's the other copy at once. -/
+def fresh (full there frames : Nat) (want : Bool) : Nat := if goal want there frames full then full else 0
+
+theorem fresh_is_there (full there frames : Nat) (want : Bool) (h : 0 < fresh full there frames want) : frames + full ≤ there := by
+  unfold fresh at h
+  split at h
+  · rename_i hg; simp [goal] at hg; exact hg.2
+  · omega
+
+/-! ## 3. After a jump
+
+  The sound was emptied. The other copy has to be decoded from its new place first, which takes some ten milliseconds when it's
+  loaded. Without a short wait the video's own would be heard for a moment at each jump. `held`: how long it has waited while
+  the video wants to play. -/
+
+def most : Nat := 1200
+
+/-- Whether the piece is held back. `first`: nothing was let through since the jump. `spent`: the last wait was for nothing. -/
+def waits (want there first spent : Bool) (held : Nat) : Bool := want && !there && first && !spent && decide (held < most)
+
+theorem never_for_long (want there first spent : Bool) (held : Nat) (h : most ≤ held) : waits want there first spent held = false := by
+  simp [waits]; intros; omega
+
+/-- Once sound goes through it's never held back again until the next jump: what's missing then is the video's own. -/
+theorem only_after_a_jump (want there spent : Bool) (held : Nat) : waits want there false spent held = false := by
+  simp [waits]
+
+/-- A copy that is gone costs one wait, not one at each jump. -/
+theorem once_for_nothing (want there first : Bool) (held : Nat) : waits want there first true held = false := by
+  simp [waits]
+
+theorem the_videos_own_never_waits (there first spent : Bool) (held : Nat) : waits false there first spent held = false := rfl
+
+/-! ## 4. Which moment a piece is
+
+  Files round their times (a Matroska file to a millisecond, 48 frames), so a piece's own time is up to that much off. The phone's
+  output goes by counting and only looks at the time again when it's 200 ms off. The mixer has to go by the same count, or the
+  other copy would move back and forth a little at every piece. All in frames. -/
+
+def place (tolerance : Nat) (counted told : Int) : Int := if (told - counted).natAbs ≤ tolerance then counted else told
+
+/-- Pieces whose times are rounded follow on from each other to the frame. -/
+theorem rounding_moves_nothing (tolerance : Nat) (counted off : Int) (h : off.natAbs ≤ tolerance) : place tolerance counted (counted + off) = counted := by
+  unfold place
+  rw [ite_eq_left]
+  have : counted + off - counted = off := by omega
+  rw [this]; exact h
+
+theorem a_real_jump_is_followed (tolerance : Nat) (counted told : Int) (h : tolerance < (told - counted).natAbs) : place tolerance counted told = told := by
+  unfold place; rw [ite_eq_right]; omega
+
+/-- Where in its own file the other copy is read, when the viewer wants it `later` -/
+def fileAt (film later : Int) : Int := film - later
+
+theorem later_is_later (film later : Int) : fileAt (film + later) later = film := by unfold fileAt; omega
+
+/-! ## 5. When it's mixed, and when the player changes tracks as before -/
+
+/-- `plain`: the phone gets samples, not Dolby or DTS for a receiver to decode. `ownOn`: the video's own track is the one selected.
+    `decodes`: the decoder beside the player has this kind of sound. -/
+def mixes (hasMixer plain ownOn decodes : Bool) : Bool := hasMixer && plain && ownOn && decodes
+
+theorem a_receivers_sound_is_left_alone (m o d : Bool) : mixes m false o d = false := by cases m <;> rfl
+theorem a_tv_changes_tracks (p o d : Bool) : mixes false p o d = false := rfl
+
+inductive Way | mixed | track deriving DecidableEq
+
+/-- What the player has selected afterwards: `none` leaves it alone. -/
+def selects (w : Way) (slot : Nat) : Option Nat := match w with | .mixed => none | .track => some slot
+
+theorem mixing_never_touches_the_player (slot : Nat) : selects .mixed slot = none := rfl
+
+/-- The player failed. Mixed in, the other copy isn't something the player reads, so it isn't its fault. -/
+def itsFault (borrowedPlays : Bool) (w : Way) : Bool := borrowedPlays && w == .track
+
+theorem not_when_mixed (b : Bool) : itsFault b .mixed = false := by cases b <;> rfl
+
+/-! ## 6. Another stream only when the viewer says so
+
+  When no copy lends its sound, the player can only go on with another stream, which starts anew. It asks first. -/
+
+inductive Ask
+  | none
+  | asked (language : Nat)
+  deriving DecidableEq
+
+structure Screen where
+  ask : Ask := .none
+  left : Bool := false        -- the player closed to go on with another stream
+
+inductive Tap
+  | onlyElsewhere (language : Nat)   -- the look for a language came to nothing but another stream
+  | yes
+  | no
+  | pick (language : Nat)            -- in the menu
+  | own
+  deriving DecidableEq
+
+def tap (allowed : Bool) (s : Screen) : Tap → Screen
+  | .onlyElsewhere l => { s with ask := .asked l }
+  | .yes => match s.ask with | .asked _ => if allowed then { ask := .none, left := true } else { s with ask := .none } | .none => s
+  | .no => { s with ask := .none }
+  | .pick l => if s.ask = .asked l && allowed then { ask := .none, left := true } else { s with ask := .none }
+  | .own => { s with ask := .none }
+
+/-- The player closes for a yes, or for the same language picked again while the question is there. Nothing else closes it. -/
+theorem leaves_only_when_told (allowed : Bool) (s : Screen) (t : Tap) (h : s.left = false) (h' : (tap allowed s t).left = true) :
+    allowed = true ∧ ∃ l, s.ask = .asked l ∧ (t = .yes ∨ t = .pick l) := by
+  cases t with
+  | onlyElsewhere l => simp [tap, h] at h'
+  | no => simp [tap, h] at h'
+  | own => simp [tap, h] at h'
+  | yes =>
+    cases ha : s.ask with
+    | none => simp [tap, ha, h] at h'
+    | asked l =>
+      cases allowed with
+      | false => simp [tap, ha, h] at h'
+      | true => exact ⟨rfl, l, rfl, Or.inl rfl⟩
+  | pick l =>
+    by_cases hc : s.ask = .asked l
+    · cases allowed with
+      | false => simp [tap, hc, h] at h'
+      | true => exact ⟨rfl, l, hc, Or.inr rfl⟩
+    · simp [tap, hc, h] at h'
+
+/-- The look by itself never closes it. -/
+theorem a_look_never_leaves (allowed : Bool) (s : Screen) (l : Nat) : (tap allowed s (.onlyElsewhere l)).left = s.left := rfl
+
+/-! ## 7. The viewer's other language, got ready before it's asked for
+
+  Nobody asked, so it takes little and only what's free: on Wi-Fi, beside a film that has plenty loaded, once a video, and only a
+  copy the list says is ready (opening another could start a download with a debrid service). -/
+
+structure Now where
+  mixer : Bool
+  freeLine : Bool        -- not mobile data, nor a connection that counts its data
+  lowMemory : Bool
+  playing : Bool
+  playedMs : Nat
+  aheadMs : Nat
+  done : Bool            -- it was tried for this video
+  busy : Bool            -- another sound is on its way, or one plays
+
+def playedFirst : Nat := 15000
+def aheadFirst : Nat := 30000
+
+def early (n : Now) : Bool :=
+  n.mixer && n.freeLine && !n.lowMemory && n.playing && decide (playedFirst ≤ n.playedMs) && decide (aheadFirst ≤ n.aheadMs) && !n.done && !n.busy
+
+theorem never_on_mobile_data (n : Now) (h : n.freeLine = false) : early n = false := by simp [early, h]
+theorem never_before_the_film (n : Now) (h : n.aheadMs < aheadFirst) : early n = false := by
+  simp [early]; intros; omega
+theorem once_a_video (n : Now) (h : n.done = true) : early n = false := by simp [early, h]
+theorem never_beside_another (n : Now) (h : n.busy = true) : early n = false := by simp [early, h]
+
+/-- Which one: the first of the viewer's languages that another copy has and this video doesn't. -/
+def which (wanted others : List Nat) : Option Nat := wanted.find? (others.contains ·)
+
+theorem only_one_of_theirs (wanted others : List Nat) (l : Nat) (h : which wanted others = some l) : l ∈ wanted ∧ l ∈ others := by
+  unfold which at h
+  exact ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
+
+theorem nobody_said_nothing_loads (others : List Nat) : which [] others = none := rfl
+
+/-- What it may read of a copy: only one that's marked as ready. -/
+def mayOpenEarly (readyMark : Bool) : Bool := readyMark
+
+/-- How long a sound that isn't heard goes on loading: a minute after the viewer left it, or while they're choosing. -/
+def warm (freeLine : Bool) (sinceMs : Nat) : Bool := decide (sinceMs < if freeLine then 60000 else 10000)
+
+theorem it_ends (freeLine : Bool) (sinceMs : Nat) (h : 60000 ≤ sinceMs) : warm freeLine sinceMs = false := by
+  unfold warm; cases freeLine <;> simp <;> omega
+
+end BorrowMix
