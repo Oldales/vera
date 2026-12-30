@@ -2,6 +2,8 @@
   "from": "setup-new.json",
   "dx": {
     "vera.setupJustEntered": true,
+    "phone.viewers": {"list": [{"id": "main", "name": "Sam", "colour": "#3f7a68", "kids": false}, {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "kids": false}]},
+    "phone.veraWho": {"pinSet": true},
     "phone.veraProfiles": {
       "current": "main",
       "show": false,
