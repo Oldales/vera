@@ -16,15 +16,21 @@ class BorrowPatience(private val bytes: BorrowBytes, private val hurry: () -> Un
     private var spentMs = 0L
     private var mostMs = Long.MAX_VALUE
     private var stops = 0
+    private var busyEpoch = 0
+    private var countedEpoch = -1
 
     override val size get() = bytes.size
     override val left get() = bytes.left
+    override val maxParallelReads get() = bytes.maxParallelReads
     override fun stream(at: Long): BorrowStream = throw UnsupportedOperationException("only pieces")
 
     fun busy(now: Boolean) = synchronized(lock) {
         if (busy != now) {
             busy = now
-            if (now) hurry()
+            if (now) {
+                busyEpoch++
+                hurry()
+            }
             lock.notifyAll()
         }
     }
@@ -43,17 +49,23 @@ class BorrowPatience(private val bytes: BorrowBytes, private val hurry: () -> Un
 
     override fun read(pieces: List<BorrowPiece>): List<ByteArray> {
         while (true) {
-            synchronized(lock) {
+            val epoch = synchronized(lock) {
                 while (busy && !stopped) lock.wait()
                 check()
                 again()
+                busyEpoch
             }
             try {
                 return bytes.read(pieces).also { synchronized(lock) { if (stopped) throw BorrowStopped() } }
             } catch (e: BorrowStopped) {
-                synchronized(lock) { check() }
-                // (a film that stops and starts all the time leaves no room for this)
-                if (++stops > MOST_STOPS) throw BorrowRefused("stopped too often")
+                synchronized(lock) {
+                    check()
+                    // (concurrent workers stopped by one busy(true) transition count as one pause)
+                    if (countedEpoch != epoch) {
+                        countedEpoch = epoch
+                        if (++stops > MOST_STOPS) throw BorrowRefused("stopped too often")
+                    }
+                }
             }
         }
     }

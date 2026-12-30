@@ -364,6 +364,53 @@ def openUnread (covered : Bool) (target : Int) (kept : List Sample) : List Sampl
 theorem uncovered_queues_no_stale_samples (target : Int) (kept : List Sample) :
     openUnread false target kept = [] := rfl
 
+/-! ### Track-switch reload soundness (`switchNeedsReload`) & `lowerFloor` -/
+
+/-- When switching audio tracks at the current playback position (`open`), the extractor has been reading
+    continuously since the last `begin()`. Reloading is needed ONLY if the track was evicted (`!whole`)
+    or `target` fell behind `floor` (trimmed by `passed()`/`begin()`). A whole track that is momentarily
+    empty (right after a seek) or silent for >1 s near the playhead already has all samples on the way. -/
+def switchNeedsReload (whole : Bool) (floor : Option Int) (target : Int) : Bool :=
+  !whole || match floor with
+    | none => false
+    | some f => decide (target < f)
+
+theorem whole_above_floor_never_reloads (floor : Option Int) (target : Int)
+    (hGe : ∀ f, floor = some f → f ≤ target) :
+    switchNeedsReload true floor target = false := by
+  cases floor with
+  | none => rfl
+  | some f =>
+      have hf := hGe f rfl
+      have hNot : ¬ (target < f) := by omega
+      simp [switchNeedsReload, hNot]
+
+theorem evicted_switch_reloads (floor : Option Int) (target : Int) :
+    switchNeedsReload false floor target = true := rfl
+
+theorem below_floor_switch_reloads (f target : Int) (hLt : target < f) :
+    switchNeedsReload true (some f) target = true := by
+  simp [switchNeedsReload, hLt]
+
+/-- When an earlier sample arrives (e.g. an Opus keyframe 80 ms before a seek/resume point),
+    `add()` lowers `floor` so opening that track at `now - 80 ms` never triggers a false reload. -/
+def lowerFloor (floor : Option Int) (sampleTime : Int) : Option Int :=
+  match floor with
+  | none => none
+  | some f => some (min f sampleTime)
+
+theorem lowerFloor_monotonic (f t : Int) :
+    ∃ f', lowerFloor (some f) t = some f' ∧ f' ≤ f :=
+  ⟨min f t, rfl, Int.min_le_left f t⟩
+
+theorem lowerFloor_covers_earlier_sample (f sampleTime target : Int) (hLe : sampleTime ≤ target) :
+    switchNeedsReload true (lowerFloor (some f) sampleTime) target = false := by
+  apply whole_above_floor_never_reloads
+  intro f' hf'
+  simp [lowerFloor] at hf'
+  subst hf'
+  exact Int.le_trans (Int.min_le_right f sampleTime) hLe
+
 /-! ### Contiguity & `begin(atUs)` out-of-buffer clearing (no holes, no future already-played block) -/
 
 /-- A list of timestamps is non-decreasing with no adjacent gap exceeding `maxGap`. -/
@@ -584,6 +631,11 @@ end AudioKept
 #print axioms AudioKept.seek_past_buffered_forces_reload
 #print axioms AudioKept.in_window_covers
 #print axioms AudioKept.uncovered_queues_no_stale_samples
+#print axioms AudioKept.whole_above_floor_never_reloads
+#print axioms AudioKept.evicted_switch_reloads
+#print axioms AudioKept.below_floor_switch_reloads
+#print axioms AudioKept.lowerFloor_monotonic
+#print axioms AudioKept.lowerFloor_covers_earlier_sample
 #print axioms AudioKept.out_of_buffer_backward_begin_clears_all
 #print axioms AudioKept.out_of_buffer_forward_begin_clears_all
 #print axioms AudioKept.pending_seek_begin_clears_all

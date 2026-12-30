@@ -346,6 +346,9 @@ internal class VeraPlayback(
         return if (mbps.isFinite() && mbps > 0.0) (mbps * 1_000_000.0).toLong() else 0L
     }
 
+    /** True when the active transport is cellular (uses the smaller 8 MiB first-MKV burst cap). */
+    fun isMobileData(): Boolean = network == "mobile data"
+
     fun started(exo: ExoPlayer) {
         // (a torrent, HLS or a download isn't timed: what counted for it mustn't go on to the next play)
         if (!streaming) return VeraPlayTiming.untimed()

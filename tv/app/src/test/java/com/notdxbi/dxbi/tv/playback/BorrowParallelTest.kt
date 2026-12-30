@@ -685,4 +685,60 @@ class BorrowParallelTest {
             assertTrue("$name should have performed reads on fresh link", freshReads > 0)
         }
     }
+
+    @Test
+    fun openParallelFiresOnFirstFittingDuringSettleWindowAndReaimsOnSeek(): Unit = runBlocking {
+        val raw = resource("two.mkv")
+        val file = BorrowFile.open(MemoryBytes(raw))
+        val firstUrl = "https://cdn-a.example.com/first.mkv"
+        val secondUrl = "https://cdn-b.example.com/second.mp4"
+        val firstCopy = BorrowCopySpec(firstUrl, emptyMap())
+        val secondCopy = BorrowCopySpec(secondUrl, emptyMap())
+        val firstFired = CountDownLatch(1)
+        var preTrack: BorrowTrack? = null
+        var firstOpened: BorrowOpened? = null
+
+        val outcome = BorrowPool.openParallel(
+            copies = listOf(firstCopy, secondCopy),
+            videoHost = "video.example.net",
+            stillAllowed = { true },
+            settleMs = 800L,
+            onFirstFitting = { opened ->
+                firstOpened = opened
+                val t = BorrowTrack(opened.file.reader(opened.trackIndex, MemoryBytes(raw)), opened.format, null, null) {}
+                t.prime(0L)
+                t.start()
+                preTrack = t
+                firstFired.countDown()
+            },
+            openOne = { copy, _, _ ->
+                if (copy.url == secondUrl) delay(150)
+                val link = BorrowLink(OkHttpClient.Builder(), copy.url, "test", VeraMediaGuard(JSONObject()), {})
+                val c = if (copy.url == secondUrl) cost(true, 0.2) else cost(false, 0.6)
+                BorrowOpened(copy, file, 1, format(6), c, if (copy.url == secondUrl) "cdn-b.example.com" else "cdn-a.example.com", copy.url, emptyList(), 2, 1000, link)
+            },
+        )
+        assertTrue("onFirstFitting must fire before settle completes", firstFired.await(1, TimeUnit.SECONDS))
+        assertEquals(firstUrl, firstOpened?.copy?.url)
+        assertEquals("better second copy still wins after settle", secondUrl, outcome.winner?.copy?.url)
+        // Loser preTrack closes cleanly when another copy wins.
+        preTrack!!.close()
+        assertTrue(preTrack!!.isClosed)
+        outcome.winner?.closeLink()
+
+        // Seek-during-settle check: when a pre-primed track is sought backwards before waitUntilReady,
+        // prime() re-aims so aheadUs() reflects the new target instead of falsely passing with stale samples.
+        val seekTrack = BorrowTrack(file.reader(1, MemoryBytes(raw)), file.sounds[1], null, null) {}
+        seekTrack.prime(5_000_000L)
+        seekTrack.start()
+        val deadline = System.nanoTime() + 3_000_000_000L
+        while (seekTrack.aheadUs(5_000_000L) < 1_000_000L && System.nanoTime() < deadline) Thread.sleep(10)
+        assertTrue("preTrack primed at 5s", seekTrack.aheadUs(5_000_000L) >= 1_000_000L)
+        // User seeks backwards to 0s during settle: calling prime(0) re-aims instead of reusing 5s samples.
+        seekTrack.prime(0L)
+        val deadline2 = System.nanoTime() + 3_000_000_000L
+        while (seekTrack.aheadUs(0L) < 2_000_000L && System.nanoTime() < deadline2) Thread.sleep(10)
+        assertTrue("after backward seek during settle, track primes from 0s", seekTrack.aheadUs(0L) >= 2_000_000L)
+        seekTrack.close()
+    }
 }

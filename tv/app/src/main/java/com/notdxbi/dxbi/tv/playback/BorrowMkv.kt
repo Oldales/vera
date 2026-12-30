@@ -54,7 +54,9 @@ class BorrowMkv private constructor(
         lotBytes: Long?,
         subtitle: Int,
         onSubtitle: ((BorrowSubSample) -> Unit)?,
-    ): BorrowReader = Reader(bytes, tracks[sound], lotBytes, if (onSubtitle != null) subTracks.getOrNull(subtitle) else null, onSubtitle)
+        lineBps: () -> Long,
+        mobileData: () -> Boolean,
+    ): BorrowReader = Reader(bytes, tracks[sound], lotBytes, if (onSubtitle != null) subTracks.getOrNull(subtitle) else null, onSubtitle, lineBps, mobileData)
 
     override fun sequentialReader(
         sound: Int,
@@ -327,30 +329,40 @@ class BorrowMkv private constructor(
         }
     }
 
-    /** The file whole from where the first walk is, for as long as sound is needed at once */
-    private class Front(private val stream: BorrowStream) {
+    /** The file whole from where the first walk is, for as long as sound is needed at once.
+     *  [bounded]: when true (initial MKV burst), EOF at the range end returns false instead of throwing. */
+    private class Front(private val stream: BorrowStream, private val bounded: Boolean = false) {
         private var held = ByteArray(0)
         private var ended = false
         private val from get() = stream.at - held.size
+        val streamAt get() = stream.at
 
-        /** Extend the buffer without keeping bytes that the next walk has already passed. */
-        fun more(at: Long) {
+        /** Extend the buffer without keeping bytes that the next walk has already passed.
+         *  Returns false only when a [bounded] range stream reached its end cleanly. */
+        fun more(at: Long): Boolean {
             val have = from(at)
-            if (ended) throw BorrowRefused("it ends too soon")
+            if (ended) {
+                if (bounded) return false
+                throw BorrowRefused("it ends too soon")
+            }
             val skip = (at - stream.at).coerceAtLeast(0)
             val b = stream.read()
             if (b.isEmpty()) {
                 ended = true
                 // A previous chunk can already hold the final bytes of the file when the next cue widens.
-                if (have.isEmpty()) throw BorrowRefused("it ends too soon")
+                if (have.isEmpty()) {
+                    if (bounded) return false
+                    throw BorrowRefused("it ends too soon")
+                }
                 held = have
-                return
+                return true
             }
             held = when {
                 skip == 0L -> have + b
                 skip < b.size -> b.copyOfRange(skip.toInt(), b.size)
                 else -> ByteArray(0)
             }
+            return true
         }
 
         /** What there is from [at] on */
@@ -372,6 +384,8 @@ class BorrowMkv private constructor(
         private val lotBytes: Long? = null,
         private val sub: Track? = null,
         private val onSub: ((BorrowSubSample) -> Unit)? = null,
+        private val lineBps: () -> Long = { 0L },
+        private val mobileData: () -> Boolean = { false },
     ) : BorrowReader {
         /** In the file's order, one after the other: also several between two places the index names */
         private val walks = ArrayDeque<Walk>()
@@ -379,6 +393,14 @@ class BorrowMkv private constructor(
         private var front: Front? = null
         private var streamStartedMs = -1L
         private var thinCapped = false
+        /** Bounded first-read burst (`BorrowAudioSpec.lean` §4): replaces ~100 intra-cluster hops on startup. */
+        private var burstActive = false
+        private var burstDone = false
+        private var burstStartedMs = -1L
+        private var burstEndByte = -1L
+        /** Cumulative burst bytes consumed on mobile data across seeks on this reader (never reset on seek). */
+        private var mobileBurstUsedBytes = 0L
+        private val donorBps = BorrowRules.totalBitrateBps(fileSize, durationMs)
         /** What came so far: how long one sound is, and how much a second takes */
         private var count = 0L
         private var size = 0L
@@ -395,6 +417,7 @@ class BorrowMkv private constructor(
             while (to > 0 && starts[to] == starts[to - 1]) to--
             rest()
             thinCapped = false
+            burstDone = false
             // Walks beyond a proposed hop are speculative until their predecessor reaches that boundary.
             walks.clear()
             next = to
@@ -406,14 +429,18 @@ class BorrowMkv private constructor(
             front?.close()
             front = null
             streamStartedMs = -1L
+            burstActive = false
+            burstStartedMs = -1L
+            burstEndByte = -1L
         }
 
         private fun walk(i: Int) = Walk(i, starts[i], if (i + 1 < starts.size) starts[i + 1] else fileSize, track, scale, sub = sub)
 
-        /** The heads of one step: with short sounds the next one mostly fits in too */
-        private fun look(): Int {
+        /** The heads of one step: wider [INITIAL_LOOK] (8 KiB) while priming swallows small interleaved audio blocks. */
+        private fun look(aheadMs: Long): Int {
             val each = if (count == 0L) 0 else (size / count).toInt()
-            return if (each in 1..SHORT) each + HEAD else HEAD
+            val normal = if (each in 1..SHORT) each + HEAD else HEAD
+            return if (aheadMs < BorrowRules.READY_MS) maxOf(normal, INITIAL_LOOK) else normal
         }
 
         private fun lotMs(): Long {
@@ -428,6 +455,25 @@ class BorrowMkv private constructor(
             walks.firstOrNull()?.broken?.let { throw it }
             if (filmBufMs >= BorrowRules.FILM_LOW_MS) thinCapped = false
             val nowMs = System.nanoTime() / 1_000_000
+            // Bounded first MKV burst (`BorrowAudioSpec.lean` §4): one time- and size-capped range read over `Front`.
+            val line = lineBps()
+            if (burstActive) {
+                val elapsed = (nowMs - burstStartedMs).coerceAtLeast(0L)
+                val firstAt = walks.firstOrNull()?.at ?: Long.MAX_VALUE
+                if (firstAt >= burstEndByte || !BorrowRules.mayBurst(aheadMs, filmBufMs, elapsed, line, donorBps, false)) {
+                    rest()
+                    burstDone = true
+                }
+            }
+            if (!burstDone && (burstActive || walks.isNotEmpty()) &&
+                BorrowRules.mayBurst(aheadMs, filmBufMs, if (burstActive) (nowMs - burstStartedMs).coerceAtLeast(0L) else 0L, line, donorBps, false)
+            ) {
+                if (!burstActive) startBurst(nowMs, line)
+                if (burstActive) {
+                    whole(aheadMs)
+                    return collectSamples()
+                }
+            }
             val streamMs = when {
                 thinCapped -> BorrowRules.MAX_STREAM_MS
                 front != null && streamStartedMs >= 0 -> (nowMs - streamStartedMs).coerceAtLeast(0)
@@ -445,9 +491,36 @@ class BorrowMkv private constructor(
                         walks += walk(next++)
                     }
                 }
-                BorrowRules.Read.WHOLE -> whole()
-                BorrowRules.Read.ROUND -> { rest(); round(BorrowRules.window(aheadMs)) }
+                BorrowRules.Read.WHOLE -> whole(aheadMs)
+                BorrowRules.Read.ROUND -> { rest(); round(BorrowRules.window(aheadMs), aheadMs) }
             }
+            return collectSamples()
+        }
+
+        private fun startBurst(nowMs: Long, line: Long) {
+            val first = walks.firstOrNull() ?: return
+            val targetUs = maxOf(soughtUs, timesUs[first.index]) + BorrowRules.READY_MARGIN_MS * 1000L
+            var endIdx = first.index + 1
+            while (endIdx < starts.size && timesUs[endIdx] < targetUs) endIdx++
+            val cueSpan = ((if (endIdx < starts.size) starts[endIdx] else fileSize) - first.at).coerceAtLeast(0L)
+            val cap = if (mobileData()) {
+                (BorrowRules.BURST_MOBILE_MAX_BYTES - mobileBurstUsedBytes).coerceAtLeast(0L)
+            } else {
+                BorrowRules.BURST_MAX_BYTES
+            }
+            val wantBytes = BorrowRules.burstBytes(cueSpan, line, cap)
+            if (wantBytes <= 0L) {
+                burstDone = true
+                return
+            }
+            rest()
+            burstEndByte = first.at + wantBytes
+            front = Front(source.stream(first.at, burstEndByte), bounded = true)
+            burstActive = true
+            burstStartedMs = nowMs
+        }
+
+        private fun collectSamples(): List<BorrowSample> {
             val out = ArrayList<BorrowSample>()
             while (walks.isNotEmpty()) {
                 val first = walks.first()
@@ -468,14 +541,23 @@ class BorrowMkv private constructor(
         }
 
         /** The stream goes on, and whichever walks it comes by */
-        private fun whole() {
+        private fun whole(aheadMs: Long) {
             val at = walks.first().at
             val front = front ?: Front(source.stream(at)).also {
                 front = it
                 streamStartedMs = System.nanoTime() / 1_000_000
             }
-            front.more(at)
-            val look = look()
+            val before = front.streamAt
+            val ok = front.more(at)
+            if (burstActive && mobileData()) {
+                mobileBurstUsedBytes += (front.streamAt - before).coerceAtLeast(0L)
+            }
+            if (!ok) {
+                rest()
+                burstDone = true
+                return
+            }
+            val look = look(aheadMs)
             var i = 0
             while (i < walks.size) {
                 val walk = walks[i]
@@ -491,9 +573,9 @@ class BorrowMkv private constructor(
         }
 
         /** One request for a step of each, and for the clusters that follow. Only places less than [windowMs] past the last sound. */
-        private fun round(windowMs: Long) {
+        private fun round(windowMs: Long, aheadMs: Long) {
             val until = maxOf(timesUs[walks.first().index], soughtUs, lastUs) + windowMs * 1000
-            val look = look()
+            val look = look(aheadMs)
             var bytesLeft = if (lotBytes == null) ROUND else minOf(ROUND, lotBytes / 4)
             val pieces = ArrayList<BorrowPiece>()
             val whose = ArrayList<Walk>()
@@ -551,6 +633,12 @@ class BorrowMkv private constructor(
 
         /** The longest head of a block, and what's in it before the sound */
         private const val HEAD = 48
+        /** Wider initial hop look (8 KiB) while priming swallows small interleaved audio blocks on giant clusters. */
+        private const val INITIAL_LOOK = 8 shl 10
+        /** First chunk read when combining Cues + multipart probe into a single round-trip. */
+        private const val CUES_FIRST = 256 shl 10
+        /** Above 1 MiB, read Cues via single-piece [whole] instead of concatenating probed + tail in RAM. */
+        private const val COMBINED_PROBE_MAX_BYTES = 1L shl 20
         /** An id and a length */
         private const val MOST_HEAD = 12
         private const val SHORT = 4096
@@ -660,10 +748,38 @@ class BorrowMkv private constructor(
             if (info == null || tracks == null) throw BorrowRefused("no tracks")
             if (cues == null) {
                 if (cuesAt < 0) throw BorrowRefused("no index")
-                val h = at(cuesAt, 12)
-                val id = id(h, 0)?.takeIf { it.first == CUES } ?: throw BorrowRefused("no index")
-                val size = size(h, id.second)?.takeIf { it.first != UNKNOWN } ?: throw BorrowRefused("no index")
-                cues = whole(cuesAt, id.second + size.second, size.first)
+                // Combine Cues fetch with a 2-piece multipart probe in one RTT when Cues sits past the head.
+                // Retry single-range on any non-blocked BorrowRefused (e.g. 200/416/BorrowSinglePiece) so header
+                // parsing still runs before openCandidate decides whether the copy has the language.
+                var probed: ByteArray? = null
+                if (cuesAt >= 32L && cuesAt + 12L <= bytes.size) {
+                    probed = try {
+                        val firstLen = minOf(CUES_FIRST.toLong(), bytes.size - cuesAt).toInt()
+                        bytes.read(listOf(BorrowPiece(0, 16), BorrowPiece(cuesAt, firstLen)))[1]
+                    } catch (e: BorrowRefused) {
+                        if (e is BorrowBlocked) throw e
+                        null
+                    }
+                }
+                if (probed != null) {
+                    val id = id(probed, 0)?.takeIf { it.first == CUES } ?: throw BorrowRefused("no index")
+                    val size = size(probed, id.second)?.takeIf { it.first != UNKNOWN } ?: throw BorrowRefused("no index")
+                    if (size.first > maxPartBytes) throw BorrowRefused("its index is too large")
+                    val headLen = id.second + size.second
+                    val end = headLen + size.first.toInt()
+                    if (cuesAt + end > bytes.size) throw BorrowRefused("it ends too soon")
+                    cues = when {
+                        end <= probed.size -> probed.copyOfRange(headLen, end)
+                        // Avoid duplicating large Cues (> 1 MiB) via ByteArray concatenation (BorrowAudioSpec §9).
+                        size.first > COMBINED_PROBE_MAX_BYTES -> whole(cuesAt, headLen, size.first)
+                        else -> probed.copyOfRange(headLen, probed.size) + bytes.read(cuesAt + probed.size, end - probed.size)
+                    }
+                } else {
+                    val h = at(cuesAt, 12)
+                    val id = id(h, 0)?.takeIf { it.first == CUES } ?: throw BorrowRefused("no index")
+                    val size = size(h, id.second)?.takeIf { it.first != UNKNOWN } ?: throw BorrowRefused("no index")
+                    cues = whole(cuesAt, id.second + size.second, size.first)
+                }
             }
             return synchronized(INDEX) { read(bytes, start, top, body, first, info, tracks, cues, attachmentsAt) }
         }
