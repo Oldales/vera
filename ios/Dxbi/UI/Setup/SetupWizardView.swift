@@ -130,7 +130,7 @@ struct SetupGateView<Content: View>: View {
         let shouldHold: Bool
         if !needsEvaluation {
             shouldHold = false
-        } else if let key = storageKey, resolvedKey == key, entryMode == .none {
+        } else if let key = storageKey, resolvedKey == key, entryMode == SetupEntryMode.none {
             shouldHold = false
         } else {
             shouldHold = true
@@ -140,7 +140,7 @@ struct SetupGateView<Content: View>: View {
 
     private func leave(_ key: String) {
         dismissedKey = key
-        entryMode = .none
+        entryMode = SetupEntryMode.none
         active = false
     }
 
