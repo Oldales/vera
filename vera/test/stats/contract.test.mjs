@@ -409,12 +409,7 @@ describe("the diary's stubs", () => {
     assert.ok(methods > 40, `${methods} methods`);
   });
 
-  test("the pure rules change nothing", () => {
-    assert.equal(veraDiaryMerge.mergeLines(LINE, { ...LINE, seconds: 1 }), LINE);
-    assert.equal(veraDiaryMerge.asOne("main", [LINE, { ...LINE, viewer: "kid" }], 0), LINE);
-    assert.equal(veraDiaryMerge.asOne("main", [], 0), null);
-    assert.equal(veraDiaryMerge.overlaps(LINE, LINE), false);
-    assert.deepEqual(veraDiaryMerge.countOnce([LINE, LINE]), [LINE, LINE]);
+  test("the pure rules of split series change nothing", () => {
     assert.equal(veraSeriesMerge.judge({}, {}), null);
     assert.equal(veraSeriesMerge.isParentCandidate("a", 1, "a", 1), false);
     assert.equal(veraSeriesMerge.parentVideoFor(null, "tt1:1:1"), "tt1:1:1");

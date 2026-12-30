@@ -111,7 +111,10 @@
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
 //   How the Worker keeps it, and why a pull is the way it is: vera/sync/diary.sql, DiaryStoreSpec.
 //   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq?, line? }], prev, quota: "ok" | "full" }
-//                                           status "accepted" | "rejected" (reason: REJECT) | "full" (LINES). Only a line
+//                                           status "accepted" | "rejected" (reason: REJECT) | "full" (LINES, PART_LINES) |
+//                                           "later": nothing was done with it, because the request had enough to open; send
+//                                           it again as it is. The lines of at least one part are always done, so sending
+//                                           the rest again comes to an end. Only a line
 //                                           that is new to the Worker can be full; a tombstone still goes in until twice
 //                                           LINES. A session write to a deleted line is "accepted" and changes nothing. viewer is the id the line was made under,
 //                                           merged away or not: that id's own deletedAt is the one it is checked against.
@@ -326,6 +329,7 @@ export const veraDiaryContract = (() => {
                                           // new ones go in until twice that too, or a Delete all would leave no room yet
     SIDE_ROWS: 500,                       // aliases, viewer records and markers together; a Delete all: twice that
     PARTS: 32,                            // the Worker's rows for an account's lines (partOf)
+    PART_LINES: 1500,                     // … and so many in one: LINES divides over them, but a row can't pass 2 MB
     RECENT_LINES: 60,                     // … and about as many as it keeps by themselves, the ones changed last
     IMPORT_TITLES: 300,                   // per run
     HIDDEN_TITLES: 2000,                  // statsHidden:<viewer>: refuses a new hide; merging two lists may go over it

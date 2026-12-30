@@ -25,7 +25,7 @@
 //                                                 It calls store.settle with the same, so sync.js only calls this one.
 //                                                 accepted leaves, unless the row was written to meanwhile; rejected is not
 //                                                 sent again (until: contract.js, rejected), unless it was written to
-//                                                 meanwhile too; full stays
+//                                                 meanwhile too; full and later stay, and later goes with the next request
 //                                                 An operation's answer goes to store.opDone
 //   quotaFull() -> boolean
 //   retryAt() -> number                           backoff after a failed send; 0 when there is none
