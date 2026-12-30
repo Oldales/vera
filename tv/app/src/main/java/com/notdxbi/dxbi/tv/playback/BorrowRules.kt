@@ -394,13 +394,45 @@ object BorrowRules {
     fun hideCopyRow(slotActive: Boolean, sameCopy: Boolean, sameTrack: Boolean, rowSelected: Boolean): Boolean =
         slotActive && sameCopy && sameTrack && !rowSelected
 
+    /** On TV, keep a single own audio track when borrowed audio is possible (`BorrowAudioSpec.lean` §9). */
+    fun tvRequireMultipleAudio(isTv: Boolean, borrowPossible: Boolean): Boolean = isTv && !borrowPossible
+
+    /** Bounded first MKV read (`BorrowAudioSpec.lean` §4): replaces ~100 serial block-hopping RTTs on startup
+     *  without risking film starvation (clock cap 2.5 s + `filmBufMs >= 12.5 s` keeps film >= `FILM_LOW_MS`). */
+    const val BURST_MAX_MS = 2_500L
+    const val BURST_FILM_MIN_MS = FILM_LOW_MS + BURST_MAX_MS
+    const val BURST_MAX_BYTES = 32L shl 20
+    const val BURST_MOBILE_MAX_BYTES = 8L shl 20
+
+    fun mayBurst(
+        aheadMs: Long,
+        filmBufMs: Long,
+        burstElapsedMs: Long,
+        lineBps: Long,
+        donorBps: Long,
+        burstDone: Boolean,
+    ): Boolean = !burstDone &&
+        aheadMs < READY_MARGIN_MS &&
+        filmBufMs >= BURST_FILM_MIN_MS &&
+        burstElapsedMs < BURST_MAX_MS &&
+        lineBps > 0L &&
+        donorBps > 0L &&
+        donorBps <= lineBps / 3L
+
+    fun burstBytes(cueSpan: Long, lineBps: Long, cap: Long): Long {
+        if (cueSpan <= 0L || lineBps <= 0L || cap <= 0L) return 0L
+        // Exact integer floor(lineBps * 5 / 32) without overflowing Long, matching BorrowAudioSpec.lean.
+        val halfLineOverBurst = (lineBps / 32L) * 5L + ((lineBps % 32L) * 5L) / 32L
+        return minOf(cueSpan, halfLineOverBurst, cap)
+    }
+
     /** What `BorrowedAudio.play` does to the player's text track selection (`BorrowAudioSpec.lean` section 10). */
-    enum class PlayTextAction { KEEP_SPARE, CLEAR_DISABLE, LEAVE_ALONE }
+    enum class PlayTextAction { KEEP_SPARE, FALLBACK_SAME_LANG, LEAVE_ALONE }
 
     fun playTextAction(borrowSubSelected: Boolean, isFailover: Boolean, spareHasSub: Boolean): PlayTextAction = when {
         !borrowSubSelected -> PlayTextAction.LEAVE_ALONE
         isFailover && spareHasSub -> PlayTextAction.KEEP_SPARE
-        else -> PlayTextAction.CLEAR_DISABLE
+        else -> PlayTextAction.FALLBACK_SAME_LANG
     }
 
     /** None of a file's tracks is in this language in a kind the phone plays, whatever its name says */

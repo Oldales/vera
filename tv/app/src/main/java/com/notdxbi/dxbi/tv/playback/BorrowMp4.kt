@@ -37,6 +37,8 @@ class BorrowMp4 private constructor(
         lotBytes: Long?,
         subtitle: Int,
         onSubtitle: ((BorrowSubSample) -> Unit)?,
+        lineBps: () -> Long,
+        mobileData: () -> Boolean,
     ): BorrowReader = Reader(
         bytes,
         tracks[sound] ?: throw BorrowRefused("another of its sounds was asked for"),
@@ -93,6 +95,8 @@ class BorrowMp4 private constructor(
         private var next = 0
         private var subNext = 0
         private var trailingSubErrors = 0
+        private var firstLot = true
+        private var pendingSubUpToUs = Long.MIN_VALUE
         private val hasSubs get() = subTable != null && onSub != null
         /** Nothing more is read with this much ahead, and so much in one go */
         private val mostMs: Long
@@ -107,6 +111,8 @@ class BorrowMp4 private constructor(
         override fun seek(timeUs: Long) {
             val found = table.timeUs.binarySearch(timeUs)
             next = (if (found >= 0) found else -found - 2).coerceAtLeast(0)
+            firstLot = true
+            pendingSubUpToUs = Long.MIN_VALUE
             if (subTable != null) {
                 val subTarget = (timeUs - SUB_BEFORE_US).coerceAtLeast(0L)
                 val sf = subTable.timeUs.binarySearch(subTarget)
@@ -115,21 +121,20 @@ class BorrowMp4 private constructor(
         }
 
         override fun read(aheadMs: Long): List<BorrowSample>? {
-            if (ended || (next < table.at.size && aheadMs >= mostMs)) return null
+            if (ended) return null
+            // Flush any deferred #202 subtitles once the first audio batch has already been handed to BorrowTrack.
+            val deferredUpTo = pendingSubUpToUs
+            if (deferredUpTo != Long.MIN_VALUE && (!firstLot || aheadMs >= mostMs || next >= table.at.size)) {
+                pendingSubUpToUs = Long.MIN_VALUE
+                fetchSubtitles(deferredUpTo)
+                if (next < table.at.size && aheadMs >= mostMs) return emptyList()
+            }
+            if (next < table.at.size && aheadMs >= mostMs) return null
             if (next >= table.at.size) {
-                try {
-                    readSubtitles(Long.MAX_VALUE)
-                    trailingSubErrors = 0
-                } catch (e: BorrowStopped) {
-                    throw e
-                } catch (e: BorrowRefused) {
-                    throw e
-                } catch (_: java.io.IOException) {
-                    // Never drop already-finished borrowed audio over a permanently failing trailing subtitle read.
-                    if (++trailingSubErrors >= 2) subNext = subTable?.at?.size ?: subNext
-                }
+                fetchSubtitles(Long.MAX_VALUE)
                 return emptyList()
             }
+            val batchUs = if (firstLot) minOf(FIRST_LOT_US, lotUs) else lotUs
             val pieces = ArrayList<BorrowPiece>()
             val from = next
             var to = next
@@ -144,7 +149,7 @@ class BorrowMp4 private constructor(
                     pieces += BorrowPiece(at, table.length[to])
                 }
                 to++
-                if (table.timeUs[to - 1] - table.timeUs[from] > lotUs) break
+                if (table.timeUs[to - 1] - table.timeUs[from] > batchUs) break
             }
             val got = bytes.read(pieces)
             var piece = 0
@@ -157,17 +162,28 @@ class BorrowMp4 private constructor(
             }
             next = to
             val upToUs = if (next >= table.at.size) Long.MAX_VALUE else out.lastOrNull()?.timeUs ?: Long.MIN_VALUE
+            if (firstLot) {
+                // Return first audio immediately without blocking on a subtitle round-trip; next read() fetches subs.
+                firstLot = false
+                if (hasSubs && upToUs != Long.MIN_VALUE) pendingSubUpToUs = upToUs
+            } else if (hasSubs && upToUs != Long.MIN_VALUE) {
+                fetchSubtitles(upToUs)
+            }
+            return out
+        }
+
+        private fun fetchSubtitles(upToUs: Long) {
             try {
                 readSubtitles(upToUs)
+                trailingSubErrors = 0
             } catch (e: BorrowStopped) {
                 throw e
             } catch (e: BorrowRefused) {
                 throw e
             } catch (_: java.io.IOException) {
-                // Transient subtitle fetch failure must not discard the audio batch already read;
-                // subNext stays unadvanced (so ended stays false) and the next read() retries subtitles.
+                // Never drop already-finished borrowed audio over a permanently failing trailing subtitle read.
+                if (next >= table.at.size && ++trailingSubErrors >= 2) subNext = subTable?.at?.size ?: subNext
             }
-            return out
         }
 
         private fun readSubtitles(upToUs: Long) {
@@ -211,6 +227,10 @@ class BorrowMp4 private constructor(
         /** Bytes in between two samples that cost less to read than a piece of its own */
         private const val GAP = 120
         private const val MOST_BYTES = 2 shl 20
+        /** Small initial lot so first sound lands in one fast request before ramping up to [LOT_US]. */
+        private const val FIRST_LOT_US = 8_000_000L
+        /** At most this much trailing moov is combined with the multipart probe so large indexes are never doubled in RAM. */
+        private const val COMBINED_PROBE_MAX_BYTES = 1L shl 20
         private const val LOT_US = 60_000_000L
         private const val MOST_MS = 120_000L
         /** On a TV: at least this much sound ahead, however much a second of it takes */
@@ -252,7 +272,18 @@ class BorrowMp4 private constructor(
                 if (size == 1L) size = b.getLong(8)
                 if (type(b, 4) == "moov") {
                     if (size < 16 || size > limits.mp4IndexBytes) throw BorrowRefused("its index is too large")
-                    moov = look.at(at, size.toInt())
+                    // Combine small trailing moov fetch (<= 1 MiB) with multipart probe in one RTT; larger moov stays
+                    // single-piece so BorrowLink.take never duplicates an 8-24 MiB index in memory (BorrowAudioSpec §9).
+                    moov = if (at >= head.size.toLong() && size <= COMBINED_PROBE_MAX_BYTES && at + size <= bytes.size) {
+                        try {
+                            bytes.read(listOf(BorrowPiece(0, 16), BorrowPiece(at, size.toInt())))[1]
+                        } catch (e: BorrowRefused) {
+                            if (e is BorrowBlocked) throw e
+                            look.at(at, size.toInt())
+                        }
+                    } else {
+                        look.at(at, size.toInt())
+                    }
                     break
                 }
                 if (size < 8) throw BorrowRefused("no index")
