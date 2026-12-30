@@ -780,7 +780,8 @@ final class BorrowServer: @unchecked Sendable {
                 let rel = pos - chunkStart
 
                 // Pace mpv when it is already >90s ahead of actual playback (e.g. paused), trickling 16 bytes
-                // every 10s so mpv's 30s network-timeout never fires and remote hosts aren't drained.
+                // every 10s: enough to notice when it hangs up, and remote hosts aren't drained. (mpv has no time limit
+                // here, `MPV.addAudio`: while the loader rests nothing is sent at all.)
                 if let readerId = claimedReaderId,
                    layout.chunkTimesUs[chunkIdx] > track.placeUs + Self.pauseAheadHighUs {
                     let keepGoing = track.waitForPlaybackOrClose(

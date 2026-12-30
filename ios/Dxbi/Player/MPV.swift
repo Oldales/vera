@@ -124,7 +124,7 @@ final class MPV {
         set("cache", "yes")
         set("demuxer-max-bytes", "150MiB")
         set("demuxer-max-back-bytes", "50MiB")
-        set("network-timeout", "30")
+        set("network-timeout", Self.networkLimit)
         set("user-agent", "Mozilla/5.0 dx.bi")
         set("sub-ass-override", "scale")
         // GnuTLS in MPVKit has no access to iOS's system trust store; verify HTTPS against the bundled Mozilla CA roots.
@@ -436,7 +436,27 @@ final class MPV {
         `http-header-fields` never leave this device). */
     func addAudio(_ url: String, title: String, lang: String, select: Bool = true) {
         guard url.hasPrefix("http://127.0.0.1:") else { return }
-        command(["audio-add", url, select ? "select" : "auto", title, lang], wait: false)
+        let args = ["audio-add", url, select ? "select" : "auto", title, lang]
+        // Our own server says nothing while its sound rests during a pause, and mpv would give up on it after a few
+        // time limits: the sound would end there. A stream keeps the limit it started with, so it's off just for this
+        // opening, until mpv answers (`MPV_EVENT_COMMAND_REPLY`).
+        control.async { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            self.opening += 1
+            mpv_set_property_string(handle, "network-timeout", "0")
+            if Self.withCArgs(args, { mpv_command_async(handle, Self.audioAdded, &$0) }) < 0 { self.audioOpened() }
+        }
+    }
+
+    private static let networkLimit = "30"
+    private static let audioAdded: UInt64 = 1
+    /** The borrowed sounds mpv is opening right now (on `control`) */
+    private var opening = 0
+
+    private func audioOpened() {
+        opening -= 1
+        guard opening == 0, let handle else { return }
+        mpv_set_property_string(handle, "network-timeout", Self.networkLimit)
     }
 
     func removeAudio(_ id: Int) {
@@ -740,6 +760,8 @@ final class MPV {
                         self.logTracker.onEnd(ended: false, code: code, error: error ?? "it couldn't be opened")
                         self.logLock.unlock()
                     }
+                case MPV_EVENT_COMMAND_REPLY where event.reply_userdata == Self.audioAdded:
+                    self.control.async { [weak self] in self?.audioOpened() }
                 case MPV_EVENT_SHUTDOWN:
                     return
                 default:
