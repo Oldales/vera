@@ -217,7 +217,18 @@ final class PlayerControlsTests: XCTestCase {
         cut.settle(now: 18)
         XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
         XCTAssertNil(cut.upright.waiting)
-        // and it opens up at once while the rest is waited for
+        // the stream is opened again: what was waited for has its whole wait to do again
+        cut.hear(try bars("200 200 0 0 1920 1080"), now: 19)
+        cut.waitAnew(now: 22)
+        cut.settle(now: 25)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 138.0 / 1080, accuracy: 0.0001)
+        cut.settle(now: 26)
+        XCTAssertEqual(try XCTUnwrap(cut.upright.width), 200.0 / 1080, accuracy: 0.0001)
+    }
+
+    func testAPictureThatOpensUpIsShownWholeWhileWiderBarsAreWaitedFor() throws {
+        var cut = PlayerControlsModel.BlackBars()
+        cut.hear(try bars("138 138 0 0 1920 1080"), now: 0)
         cut.hear(try bars("200 200 0 0 1920 1080"), now: 20)
         cut.hear(try bars("0 0 0 0 1920 1080"), now: 21)
         cut.settle(now: 30)

@@ -614,6 +614,16 @@ theorem bars_that_did_not_stay_are_not_cut (c w since last now : Nat) (h : now <
   have h' : ¬ since + barHoldMs ≤ now := by omega
   simp [settleBars, h']
 
+/-- The stream is opened again, maybe at another scene: what was waited for has its whole wait to do again. -/
+def waitAnew (st : BarCut) (now : Nat) : BarCut :=
+  { st with waiting := st.waiting.map fun (w, _, last) => (w, now, last) }
+
+/-- Bars from before never cut the picture sooner than bars that are first seen now, and what is cut stays as it was. -/
+theorem waiting_anew_waits_as_long (c w since last from_ now : Nat) (h : now < from_ + barHoldMs) :
+    (settleBars (waitAnew { cut := some c, waiting := some (w, since, last) } from_) now).cut = some c := by
+  have h' : ¬ from_ + barHoldMs ≤ now := by omega
+  simp [waitAnew, settleBars, h']
+
 theorem bars_that_stayed_are_cut (c w since last now : Nat) (h : since + barHoldMs ≤ now) :
     (settleBars { cut := some c, waiting := some (w, since, last) } now).cut = some w := by
   simp [settleBars, h]

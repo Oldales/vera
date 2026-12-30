@@ -191,6 +191,8 @@ enum PlayerControlsModel {
                 // (each width is said once: wider ones still, from later on, are waited for in their turn)
                 self.waiting = waiting.width + BlackBars.sliver < waiting.last ? Wider(width: waiting.last, since: now, last: waiting.last) : nil
             }
+
+            mutating func waitAnew(now: TimeInterval) { waiting?.since = now }
         }
 
         private(set) var upright = Cut()
@@ -207,6 +209,12 @@ enum PlayerControlsModel {
         mutating func settle(now: TimeInterval) {
             upright.settle(now: now)
             sideways.settle(now: now)
+        }
+
+        /** The video goes on from somewhere else: wider bars have their whole wait to do again */
+        mutating func waitAnew(now: TimeInterval) {
+            upright.waitAnew(now: now)
+            sideways.waitAnew(now: now)
         }
 
         /** How much larger to show the video, which fills [shown] of [screen] with its bars: from 1 to 2 */

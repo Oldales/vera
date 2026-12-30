@@ -155,6 +155,7 @@ final class Playback: Identifiable, PlayLaneActive {
         didSet {
             guard inWindow != oldValue else { return }
             // (what the picture was like before says nothing about it afterwards)
+            blackBars = PlayerControlsModel.BlackBars()
             heardBars = nil
             mpv.measureBars(measuresBars)
             applySubtitleMargin()
@@ -748,6 +749,8 @@ final class Playback: Identifiable, PlayLaneActive {
         connectionBanner = "Reconnecting…"
         awaitingReopenFrame = true
         keepTracks()
+        // (it may go on at another scene: bars that were waited for have to stay on that one too)
+        blackBars.waitAnew(now: barsClock + 1)
         let resumeAt = at ?? StreamRetry.reconnectStartSeconds(
             started: hasEverRendered || mpv.started,
             position: position,
