@@ -27,6 +27,7 @@ test("on a phone, E-AC3 and E-AC3-JOC skip the phone's decoders (FFmpeg plays th
   assert.match(audio, /else mediaCodecSelector\.getDecoderInfos\(mimeType, secure, tunneling\)/);
   assert.match(audio, /super\.buildAudioRenderers\(context, extensionRendererMode, selector, enableDecoderFallback, audioSink, eventHandler, eventListener, own\)/);
   assert.match(audio, /VeraMediaCodecAudioRenderer\(context, codecAdapterFactory, selector, enableDecoderFallback, eventHandler, eventListener, audioSink\)/);
+  assert.match(audio, /own\.mapTo\(out\) \{ extras\?\.held\(it\) \?: it \}/);
   // (FFmpeg stays a fallback after the phone's decoders, for the picture and every other sound)
   assert.match(player, /\.setExtensionRendererMode\(DefaultRenderersFactory\.EXTENSION_RENDERER_MODE_ON\)/);
 });
