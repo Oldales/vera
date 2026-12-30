@@ -543,6 +543,7 @@ final class Playback: Identifiable, PlayLaneActive {
             let available = path.status == .satisfied
             let counted = path.isExpensive || path.isConstrained
             Task { @MainActor [weak self] in
+                if counted { self?.autoSync?.rest() }
                 self?.counted = counted
                 self?.handleNetwork(available: available)
             }
@@ -1348,7 +1349,11 @@ final class Playback: Identifiable, PlayLaneActive {
             ears: { SoundEars(try source.open()) }
         )
         sync.onChange = { [weak self] in self?.autoSyncChanged() }
-        sync.onWrong = { [weak self] in self?.show("These subtitles don't seem to match this video", seconds: 4) }
+        sync.onWrong = { [weak self] in
+            // (its last look can end just after they were turned off)
+            guard let self, autoSyncOn, autoSyncPossible, !closing else { return }
+            show("These subtitles don't seem to match this video", seconds: 4)
+        }
         autoSync = sync
     }
 
@@ -1560,7 +1565,7 @@ final class Playback: Identifiable, PlayLaneActive {
         let settled = putBackTracks(now)
         if waited, keptSubtitle == nil { followSubtitles() }
         // (what was on before a drop is still what counts until it's on again)
-        if !now.isEmpty, keptAudio == nil, keptSubtitle == nil, subtitleIsOn() { lastTracks = now }
+        if !now.isEmpty, keptAudio == nil, keptSubtitle == nil, subtitleAsked?.isOn(shownSubtitle) ?? true { lastTracks = now }
         if settled || subtitlesPicked { return }
         switch PlayerControlsModel.resolveSavedSubtitleChoice(
             savedChoice: prefs.subtitleChoice,
@@ -1608,6 +1613,8 @@ final class Playback: Identifiable, PlayLaneActive {
         if id != nil { autoSubtitles = isAuto }
         let all = ranked(asAsked(tracks))
         tappedSubtitle = tapped ? tracks.first { $0.type == "sub" && $0.external && $0.id == id }.map { address($0) } : nil
+        // (tapped away and back at once: mpv's list is still of before the first tap, and has yet to say that one)
+        let pending = subtitleAsked != nil
         subtitleAsked = nil
         let reloading = awaitingReopenFrame || !fileLoaded
         if let id {
@@ -1627,7 +1634,7 @@ final class Playback: Identifiable, PlayLaneActive {
         }
         choose("sub", id, sendToMpv: !reloading)
         // (the one that's on already, or off when none was: mpv has nothing to say then)
-        if !reloading, subtitleIsOn() { followSubtitles() }
+        if !reloading, !pending, subtitleIsOn() { followSubtitles() }
     }
 
     func pickAudio(_ id: Int, lang: String?) {
@@ -1662,18 +1669,27 @@ final class Playback: Identifiable, PlayLaneActive {
                 return copy
             }
         }
-        // (just after the stream was opened again the menu still has the old numbers)
+        // (just after the stream was opened again the menu still has the old numbers, and an added file may not be back yet)
         var number = id
+        var missing: PlayerControlsModel.KeptTrack?
         if sendToMpv, tracks != mpv.tracks, let track = tracks.first(where: { $0.type == type && $0.id == id }) {
-            number = PlayerControlsModel.sameTrack(as: kept(track), in: mpv.tracks.filter { $0.type == type }.map { kept($0) }) ?? id
+            number = PlayerControlsModel.sameTrack(as: kept(track), in: mpv.tracks.filter { $0.type == type }.map { kept($0) })
+            if number == nil { missing = kept(track) }
         }
         tracks = ticked(tracks, id)
-        lastTracks = ticked(lastTracks, number)
+        if missing == nil { lastTracks = ticked(lastTracks, number) }
         #if DEBUG && targetEnvironment(simulator)
         if isFixturePlayback { return }
         #endif
         guard sendToMpv else { return }
-        if type == "sub" { showSubtitle(number) } else { mpv.select(type, number) }
+        if let missing {
+            // (its old number is another's by now: putBackTracks has it on once it's there)
+            if type == "sub" { keptSubtitle = .on(missing) } else { keptAudio = missing }
+        } else if type == "sub" {
+            showSubtitle(number)
+        } else {
+            mpv.select(type, number)
+        }
         // (what mpv ends up with counts, also when it couldn't)
         settleTracks()
     }

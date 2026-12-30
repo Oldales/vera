@@ -5,7 +5,7 @@ import FoundationNetworking
 
 /**
  * A video's own bytes, any part of them in any order, for something that listens along (SoundEars.swift). It reads for one
- * at a time, and waits for the network: never on the main thread. Only [stop] may come from elsewhere.
+ * at a time, and waits for the network: never on the main thread. Only [stop], [again] and [opened] may come from elsewhere.
  */
 protocol SoundBytes: AnyObject, Sendable {
     func size() throws -> Int64
@@ -86,7 +86,6 @@ final class WebSound: SoundBytes, @unchecked Sendable {
     /** Where its redirects led */
     private var target: NetGuard.Target
     private var length: Int64?
-    private var opening = true
     private var asked = Date.distantPast
     /** Where the last part ended, and how big it was */
     private var end: Int64 = -1
@@ -104,6 +103,7 @@ final class WebSound: SoundBytes, @unchecked Sendable {
 
     private let lock = NSLock()
     private var stopped = false
+    private var opening = true
     private var waiting: Task<Void, Never>?
 
     /** [url] and [headers]: what the player itself was given */
@@ -121,7 +121,7 @@ final class WebSound: SoundBytes, @unchecked Sendable {
         self.permitsName = permitsName
     }
 
-    func opened() { opening = false }
+    func opened() { lock.withLock { opening = false } }
 
     func stop() {
         let task = lock.withLock {
@@ -164,7 +164,7 @@ final class WebSound: SoundBytes, @unchecked Sendable {
         let part = Part(from: from, data: try get(from, max(want, Int(at - from) + Self.first)))
         guard part.end > at else { throw SoundTrouble.later("the server sent less than was asked for") }
         end = part.end
-        if opening || !goesOn {
+        if lock.withLock({ opening }) || !goesOn {
             kept.append(part)
             while kept.count > 1, kept.reduce(0, { $0 + $1.data.count }) > Self.keeps { kept.removeFirst() }
         } else {
@@ -237,7 +237,7 @@ final class WebSound: SoundBytes, @unchecked Sendable {
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let rules = NetLoad.Rules(
             redirects: nil, limit: Int(last - from) + 1,
-            blockPrivate: !NetGuard.isSameOrigin(at.url, home.url), seconds: 60
+            blockPrivate: !NetGuard.isSameOrigin(at.url, home.url), seconds: 60, freeOnly: true
         )
         let rest = gap - Date().timeIntervalSince(asked)
         let load = load
