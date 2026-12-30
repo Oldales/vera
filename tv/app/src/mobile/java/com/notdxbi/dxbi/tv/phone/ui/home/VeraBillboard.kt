@@ -557,7 +557,7 @@ private fun CardWords(t: Title, wide: Boolean, ground: Color, onOpen: (Title) ->
         }
         Spacer(Modifier.height(VeraSpace.lg))
         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(VeraSpace.md)) {
-            CardButton("Play", VeraUiIcons.Play, VeraTokens.LightSurface, VeraTokens.OnLight, Modifier.weight(1f).fillMaxHeight()) { onPlay(t) }
+            CardButton("Play", VeraUiIcons.Play, Dx.Accent, VeraTokens.OnAccent, Modifier.weight(1f).fillMaxHeight()) { onPlay(t) }
             CardButton("More Info", VeraUiIcons.Info, VeraTokens.GlassButton, Dx.Text, Modifier.weight(1f).fillMaxHeight()) { onOpen(t) }
         }
     }
