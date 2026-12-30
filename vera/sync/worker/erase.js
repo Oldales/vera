@@ -7,7 +7,7 @@
 // - share_addon_locks: held for two minutes by a device that is changing this account's addons right now. Without it
 //   this device could take addons off while the other one is still putting them in.
 const ERASE_OWN = ["sync_accounts", "account_activity", "logs", "log_receipts", "log_report_receipts", "log_retention",
-  "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"];
+  "diary_heads", "diary_parts"];
 const ERASE_SHARE = ["share_codes", "share_links", "share_envelopes"];
 
 async function eraseAccount(request, env, account, main) {
