@@ -576,13 +576,15 @@ describe("Step 4: Public repo configuration, migrations, defaults & docs", () =>
     };
     const fresh = made(...migrations.map(([, sql]) => sql));
     assert.deepEqual(fresh, made(schema), "the migrations together make schema.sql");
-    for (const expected of ["sync_accounts", "entries", "account_activity", "share_codes", "share_links", "share_envelopes", "logs", "diary_lines", "diary_accounts", "diary_viewers", "diary_alias", "diary_markers"]) {
+    for (const expected of ["sync_accounts", "entries", "account_activity", "share_codes", "share_links", "share_envelopes", "logs", "diary_heads", "diary_parts"]) {
       assert.ok(fresh[`table ${expected}`], `migrations create table ${expected}`);
     }
 
-    // The diary's migration is vera/sync/diary.sql, and safe to apply again
-    const diary = migrations.find(([name]) => name === "0003_diary.sql")[1];
-    assert.equal(diary, readFileSync(join(root, "vera/sync/diary.sql"), "utf8").replace(/\r\n/g, "\n"), "0003_diary.sql matches vera/sync/diary.sql");
+    // The diary's migration takes the empty tables of 0003 away, then is vera/sync/diary.sql, and safe to apply again
+    const diary = migrations.find(([name]) => name === "0010_diary_packed.sql")[1];
+    const tables = readFileSync(join(root, "vera/sync/diary.sql"), "utf8").replace(/\r\n/g, "\n");
+    assert.equal(diary.replace(/^(?:--.*\n)+(?:DROP TABLE IF EXISTS diary_\w+;\n)+\n/, ""), tables, "0010_diary_packed.sql ends with vera/sync/diary.sql");
+    assert.deepEqual(Object.keys(fresh).filter((name) => /^table diary_/.test(name)), ["table diary_heads", "table diary_parts"]);
     for (const [statement] of diary.matchAll(/^CREATE (?:TABLE|(?:UNIQUE )?INDEX)\b.*$/gm)) assert.match(statement, / IF NOT EXISTS /);
     assert.deepEqual(made(...migrations.map(([, sql]) => sql), diary), fresh, "applying it twice changes nothing");
 

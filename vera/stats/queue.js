@@ -13,12 +13,14 @@
 //                                                 The press itself and a merge made here don't come through addOp: the store
 //                                                 queues them in one transaction with what they change on the device
 //                                                 (store.js, deleteAll and merged)
-//   next() -> Promise<{ ops, sent } | null>       operations first, then at most UPLOAD_LINES of store.waiting()'s rows, as
-//                                                 [{ viewer, line }]: the row's own viewer, and its line under the id it
+//   next(most) -> Promise<{ ops, sent } | null>   operations first, then at most `most` (UPLOAD_LINES, or ALONG_LINES with a
+//                                                 /sync) of store.waiting()'s rows. More than ALONG_LINES of them go sorted by
+//                                                 veraDiaryContract.partOf, so that a request touches few of the Worker's rows.
+//                                                 As [{ viewer, line }]: the row's own viewer, and its line under the id it
 //                                                 was made for: the Worker applies the alias, after checking that id's
 //                                                 own Delete all. Lines are made by wireLine, and sentAt is stamped by
 //                                                 sync.js: both again on every attempt
-//   settle(sent, results, { sentAt, now, salt }) -> Promise<void>
+//   settle(sent, results, { sentAt, now, salt, prev, seq, current }) -> Promise<void>
 //                                                 the Worker's answers, results[i] to sent[i] (two can have one id and viewer).
 //                                                 It calls store.settle with the same, so sync.js only calls this one.
 //                                                 accepted leaves, unless the row was written to meanwhile; rejected is not

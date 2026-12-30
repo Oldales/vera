@@ -334,12 +334,12 @@ describe("the diary's line", () => {
   test("the numbers the plan settles", () => {
     const n = contract.NUMBERS;
     assert.deepEqual(
-      [n.LINE_BYTES, n.UPLOAD_LINES, n.PULL_LINES, n.HISTORY_ROWS, n.IMPORT_TITLES, n.HIDDEN_TITLES, n.POSTER_LOOKUPS, n.SIDE_ROWS],
-      [700, 200, 2000, 200, 300, 2000, 20, 1000],
+      [n.LINE_BYTES, n.UPLOAD_LINES, n.ALONG_LINES, n.HISTORY_ROWS, n.IMPORT_TITLES, n.HIDDEN_TITLES, n.POSTER_LOOKUPS],
+      [700, 200, 20, 200, 300, 2000, 20],
     );
-    assert.deepEqual([n.QUOTA_BYTES, n.PUBLIC_QUOTA_BYTES], [20 * 1024 * 1024, 5 * 1024 * 1024]);
+    assert.deepEqual([n.LINES, n.SIDE_ROWS, n.PARTS, n.RECENT_LINES, n.PULL_BYTES], [16000, 500, 32, 60, 1048576]);
     assert.deepEqual([n.META_AT_ONCE, n.META_PER_MINUTE, n.RECLASSIFY_PER_LAUNCH], [2, 30, 20]);
-    assert.deepEqual([n.MIN_WATCH_SECONDS, n.JOIN_MS, n.UPLOAD_EVERY_MS], [300, 600000, 120000]);
+    assert.deepEqual([n.MIN_WATCH_SECONDS, n.JOIN_MS], [300, 600000]);
     assert.deepEqual([n.GAVE_UP_MS, n.DROPPED_MS, n.HARD_DELETE_MS].map((ms) => ms / 86400000), [7, 30, 30]);
     assert.deepEqual([n.STORY_FROM, n.STORY_TO, n.STORY_MIN_WATCHES], ["12-01", "01-15", 10]);
   });

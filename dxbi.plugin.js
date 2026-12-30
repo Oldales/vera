@@ -26231,8 +26231,9 @@ function veraLogText(kind, code, details) {
 //   an opinion-only line    source "opinion": a like or dislike newer than the delete brought the row back, without its
 //                           session
 // The Worker adds, on lines it hands out:
-//   seq         its accept order: the pull cursor, and what emptiedSeq is compared with. Never used to merge. 0, only on a
-//               device: no server's, but one can have the line (store.js, Class and rehash)
+//   seq         the number of the save that changed it last: the pull cursor, and what emptiedSeq is compared with. Every save
+//               has the next number, for all that it changes, and all lines of one id have the same one. Never used to merge.
+//               0, only on a device: no server's, but one can have the line (store.js, Class and rehash)
 //   serverStart, serverEditedAt, serverOpinionAt, serverDeletedAt    (SERVER_TIMES) the times in server time; merges compare
 //               these. serverStart is the one accepted first. A device keeps them as they are and sends them along as they
 //               are (TIMES, below)
@@ -26308,24 +26309,44 @@ function veraLogText(kind, code, details) {
 //     a clear on a tombstone outlives a Delete all: it names nothing, and which id it was made under isn't known
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
-//   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq? }], quota: "ok" | "full" }
-//                                           status "accepted" | "rejected" (reason: REJECT) | "full". Tombstones are
-//                                           applied even over the quota. A session write to a deleted line is
-//                                           "accepted" and changes nothing. viewer is the id the line was made under,
+//   How the Worker keeps it, and why a pull is the way it is: vera/sync/diary.sql, DiaryStoreSpec.
+//   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq?, line? }], prev, quota: "ok" | "full" }
+//                                           status "accepted" | "rejected" (reason: REJECT) | "full" (LINES). Only a line
+//                                           that is new to the Worker can be full; a tombstone still goes in until twice
+//                                           LINES. A session write to a deleted line is "accepted" and changes nothing. viewer is the id the line was made under,
 //                                           merged away or not: that id's own deletedAt is the one it is checked against.
 //                                           results[i] answers lines[i]: two lines of one request can have the same id and
-//                                           viewer, when a merge isn't heard of here yet
-//   pull          { cursor }             -> { lines, viewers: [{ viewer, state, stateAt, deletedAt, emptiedSeq, seq }],
+//                                           viewer, when a merge isn't heard of here yet.
+//                                           line: what the Worker has now, as a pull hands it out, when that isn't what
+//                                           stamped() makes of the line that was sent (another device's part won, a delete,
+//                                           a merged viewer). prev: the newest seq before this save. When that is the
+//                                           device's cursor, the answer has all that a pull would bring, and the cursor goes
+//                                           to seq without one (own_save_is_known; store.js, settle)
+//   pull          { cursor, upto?, part?, plain? } -> { upto, packs: [pack], part?,
+//                                           viewers: [{ viewer, state, stateAt, deletedAt, emptiedSeq, seq }],
 //                                           aliases: [{ from, to, seq }],
-//                                           markers: [{ viewer, device, name, at, seq }],
-//                                           cursor, more }. Every changed row has a seq of its own, or a page that ends
-//                                           between two equal ones would skip the second. A page is the next changes of all
-//                                           four lists together, in seq order, and cursor the last one's. Every page also has
-//                                           all other viewer records past the cursor it was asked for, also those with a seq
-//                                           after the page's own cursor, which come again on their own page. For a device needs
-//                                           every Delete all before the first line: a hide gives a record a new seq, behind the
-//                                           lines that were joined since its Delete all (deletes_before_lines). After those a
-//                                           device applies the page in seq order too, as one list (store.js, apply).
+//                                           markers: [{ viewer, device, name, at, seq }] }
+//                                           A pull is a round of requests. The first has only the cursor. Its answer has
+//                                           upto, the newest seq at that moment, the lines changed last, and every viewer
+//                                           record, alias and marker with a seq past the cursor. While an answer has a part,
+//                                           the next request asks { cursor, upto, part } with it and gets more packs, about
+//                                           PULL_BYTES an answer; those have no viewers, aliases or markers.
+//                                           A pack is a list of copies [{ id, seq, lines }], packed as vera/sync/pack.js packs
+//                                           a value (plain: true, from a device that can't unpack: the list itself). A copy is
+//                                           every line of one id, whichever viewer it is under, without id and seq. Packs go
+//                                           out as they are stored. So they also have copies from before the cursor, and one id
+//                                           can come twice, with an older copy; that one always has a lower seq. A copy with a
+//                                           seq past upto was changed since, and belongs to the next round, with the record or
+//                                           alias it can depend on. newestCopies takes from a round what counts. An id without
+//                                           any line left can come too, or not: what went is told by the viewer records.
+//                                           Then the device applies the round (store.js, apply) and its cursor becomes upto.
+//                                           Is the last answer's seq past upto, it starts the next round. A round that isn't
+//                                           finished is dropped: nothing of it was used.
+//                                           The order inside a round: first the deletedAt of every viewer record, because a
+//                                           line can have been joined from another id since that Delete all
+//                                           (deletes_before_lines). Then every emptiedSeq, because a line can have been made
+//                                           again under an id that went (emptied_before_lines). Then everything by seq, and
+//                                           with one seq aliases, lines, viewers, markers.
 //                                           emptiedSeq: the seq of the viewer's last hard delete. It stays after a restore,
 //                                           so a device that was away for both still drops what went: that viewer's rows with
 //                                           a seq at or before it. A row with a deletedAt leaves its tombstone, and one with
@@ -26340,11 +26361,11 @@ function veraLogText(kind, code, details) {
 //                                           later of the two, and the lines made under it lose the sessions that started
 //                                           at or before `at` and the opinions given until then. A newer opinion on an
 //                                           older line stays, as an opinion-only line. To a new server each id goes alone,
-//                                           with its own deletedAt as serverAt. A tombstone stays as it is
+//                                           with its own deletedAt as serverAt. A tombstone stays as it is.
+//                                           Nothing at all when no listed id's deletedAt becomes later
 //   rekeyViewer   { from, to }           -> {}             (idempotent; the alias is kept for later uploads). The alias
-//                                           gets its seq first, then every line that moved and is new or different where
-//                                           it went. Two lines that meet are merged (merge.js). Each id keeps its own
-//                                           deletedAt and markers. When two devices merge a pair in opposite directions the
+//                                           and every line that moved get the seq of this save. Two lines that meet are
+//                                           merged (merge.js). Each id keeps its own deletedAt and markers. When two devices merge a pair in opposite directions the
 //                                           first one counts: the other device pulls that alias and drops its own
 //   hideViewer    { viewer }             -> {}             (soft; the Worker deletes 30 days after it heard of it, so a new
 //                                           server starts the 30 days over. Hiding a hidden one again keeps the first time.
@@ -26356,11 +26377,13 @@ function veraLogText(kind, code, details) {
 //                                           import is done when it and every id merged into it are marked. Sent again
 //                                           after a lost answer or to a new server it gets first false, also when this
 //                                           device wrote it: nothing may depend on first being true
-// Every 2xx answer also has { ok: true, v: 1, now, salt }: the server's clock, and the account's salt (made on the first
-// call). A salt that differs from the stored one means another server or a pruned account: re-hash and send everything
-// again, that is every row held here that wireLine has an answer for (pulled ones and tombstones too), each id's deletedAt,
-// the aliases, which viewers are hidden, and the markers. The cursor belongs to the old server: it goes back to 0, and the
-// page that brought the new salt isn't applied.
+//   An operation that needs one more alias, record or marker than SIDE_ROWS (a Delete all: than twice that) does nothing and
+//   answers { full: true }. The device takes it off its outbox and changes nothing else.
+// Every 2xx answer also has { ok: true, v: 1, now, salt, seq }: the server's clock, the account's salt (made on the first
+// call), and the newest seq, this save's own included. A salt that differs from the stored one means another server or a
+// pruned account: re-hash and send everything again, that is every row held here that wireLine has an answer for (pulled ones
+// and tombstones too), each id's deletedAt, the aliases, which viewers are hidden, and the markers. The cursor belongs to the
+// old server: it goes back to 0, and the round that brought the new salt isn't applied.
 // An operation without a well-formed viewer (or viewers, from and to) is a 400. Any other status is { error } and, like
 // a network error, keeps the lines and retries with backoff.
 // Times (stamped does all of it for a line): a server time that is sent is taken as it is, at most the Worker's now. Any
@@ -26370,6 +26393,17 @@ function veraLogText(kind, code, details) {
 // differ a little.
 // The first accepted start of a line is the one that counts. A start later than its sentAt shows a clock that was set back:
 // for an id with a deletedAt that session is refused (BEFORE_DELETE), unless the line has a serverStart, sent or accepted.
+//
+// ALONG WITH /sync. A device syncs anyway when something was watched, so its lines go in that request: an optional
+//   diary: { v: 1, salt, cursor, sentAt, lines }     in the body, lines as in an upload, ALONG_LINES at most, or []
+//   and in the answer { diary: { v: 1, now, salt, seq, … } }. That alone is the answer to no lines: past the cursor, or with
+//   another salt, there is something to pull. With lines it is also either
+//     { results, prev, quota }     as an upload's answer. Only when cursor was the newest seq and the salt the account's: then
+//                                  the device had pulled everything, as it has to before it sends (sync.js, run)
+//     { behind: true }             else, and nothing was kept: pull at /diary, and send the lines after that. An account
+//                                  that has no diary yet, too: its salt is "", and the first call to /diary makes one
+//   No diary in the answer: a server from before it, or its part of the sync failed. The lines wait; an older server has no
+//   /diary either, so nothing is asked there. The Worker saves the sync's own entries first, and a diary never fails a sync.
 //
 // BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone). Frozen with the approved mockups; the expected
 // answers for their sample diary are vera/test/fixtures/stats-answers.json, and what that can't show is in
@@ -26484,12 +26518,15 @@ const veraDiaryContract = (() => {
   const NUMBERS = Object.freeze({
     LINE_BYTES: 700,                      // as lineBytes counts
     UPLOAD_LINES: 200,
-    PULL_LINES: 2000,
+    ALONG_LINES: 20,                      // with a /sync; more go to /diary by themselves
+    PULL_BYTES: 1024 * 1024,              // of packs in one answer, unless a single one is larger
     HISTORY_ROWS: 200,
-    QUOTA_BYTES: 20 * 1024 * 1024,        // DIARY_QUOTA_BYTES on the main Worker
-    PUBLIC_QUOTA_BYTES: 5 * 1024 * 1024,  // … and on env.public
-    SIDE_ROWS: 1000,                      // aliases, viewer records and markers, each, per account
-    UPLOAD_EVERY_MS: 2 * 60 * 1000,
+    LINES: 16000,                         // an account. New ones are refused past it; deletes past twice that. While
+                                          // a job hasn't reached every part (diary.sql) the count can be too high: then
+                                          // new ones go in until twice that too, or a Delete all would leave no room yet
+    SIDE_ROWS: 500,                       // aliases, viewer records and markers together; a Delete all: twice that
+    PARTS: 32,                            // the Worker's rows for an account's lines (partOf)
+    RECENT_LINES: 60,                     // … and about as many as it keeps by themselves, the ones changed last
     IMPORT_TITLES: 300,                   // per run
     HIDDEN_TITLES: 2000,                  // statsHidden:<viewer>: refuses a new hide; merging two lists may go over it
     POSTER_LOOKUPS: 20,                   // per page open
@@ -26575,6 +26612,20 @@ const veraDiaryContract = (() => {
   const opaqueId = async (salt, raw, subtle = crypto.subtle) => {
     const digest = await subtle.digest("SHA-256", new TextEncoder().encode(`${salt || ""}${raw}`));
     return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  };
+
+  // The part of the Worker's store that a line is in, by its id. An import goes up sorted by it
+  const partOf = (id) => parseInt(id.slice(0, 2), 16) >> 3;
+
+  // The lines of one round of a pull that the device has to apply, by seq: of each id the newest copy past the cursor, as
+  // long as it isn't from after the round began
+  const newestCopies = (copies, { cursor, upto }) => {
+    const newest = new Map();
+    for (const copy of copies) {
+      if (copy.seq > cursor && copy.seq <= upto && !(newest.get(copy.id)?.seq >= copy.seq)) newest.set(copy.id, copy);
+    }
+    return [...newest.values()].sort((a, b) => a.seq - b.seq)
+      .flatMap(({ id, seq, lines }) => lines.map((line) => ({ ...line, id, seq })));
   };
 
   const missing = (v) => v == null;
@@ -26793,7 +26844,7 @@ const veraDiaryContract = (() => {
   return Object.freeze({
     VERSION: 1, PATH: "/diary", NUMBERS, SOURCES, OPINIONS, CLASSES, MARKERS, VIEWER_STATES, OPS, REJECT,
     WIRE_FIELDS, SERVER_TIMES, AFTER, SERVER_FIELDS, DEVICE_FIELDS, TOMBSTONE_FIELDS, UNSENT,
-    videoOf, rawSession, rawImport, rawLegacy, rawOpinion, rawAgain, rawIdCandidates, opaqueId,
+    videoOf, rawSession, rawImport, rawLegacy, rawOpinion, rawAgain, rawIdCandidates, opaqueId, partOf, newestCopies,
     isTombstone, lineBytes, wireLine, validateLine, stamped, nextStamp, written, settled,
   });
 })();
@@ -26883,7 +26934,8 @@ const veraDiaryMerge = Object.freeze({
 //   meta    key -> value:
 //             salt               the account's salt from the last answer. "" before the first one and while Cloud sync
 //                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
-//             cursor             the change cursor of the last pull
+//             cursor             the seq up to which this device has everything: the upto of the last pull, or of a save
+//                                of its own that came right after it (settle)
 //             skew               the answer's now - its request's sentAt, written with every answer (contract.js, TIMES: only
 //                                to compare on this device). 0 before the first
 //             viewer:<id>        { state, stateAt, deletedAt, emptiedSeq }: the Worker's record, and this device's own copy
@@ -26943,6 +26995,9 @@ const veraDiaryMerge = Object.freeze({
 //   its line by a raw id reads the salt again inside: is it another one by now, the write starts over with the new id. It is
 //   never refused for that and never leaves a row with an old id. rehash() does the same for a row written while it hashed.
 //   apply and settle change nothing when their answer's salt isn't the stored one.
+//   A copy of the server has the same salt, so what an answer changes (apply, settle, opDone, a skew, a marker) is also
+//   checked inside its transaction: current() is accountSession.isCurrent for the request's snapshot, and when it says no
+//   nothing is written. The epoch goes up before endpointChanged's rehash, so one of the two sees the other.
 //
 // Account switch: the hooks are synchronous (vera/sync/session.js), so the hook bumps the generation, closes the
 //   connection and starts deleteDatabase without waiting. Close comes first, or the delete stays blocked. open() waits for
@@ -27010,20 +27065,25 @@ const veraDiaryMerge = Object.freeze({
 //                                           rawId, here and in remove and reclassify: a row whose rawId is null is named by
 //                                           its opaque id instead (64 hex digits; a raw id always has a ":"). A new salt
 //                                           drops such a row, so that id is never hashed again and never makes a row
-//   apply(page) -> Promise<{ changed, more }>    a pull's whole answer, lines, viewers, aliases and markers as one list in
-//                                           seq order, and its cursor, all in one transaction: a cursor saved without its
-//                                           rows would skip them. First the deletedAt of every viewer record in it (contract.js,
-//                                           pull), then that list, up to the page's cursor. changed: how many rows. more: pull
-//                                           again from the saved cursor, because the page says so or because the cursor went
-//                                           back to 0.
+//   apply({ lines, viewers, aliases, markers, upto, more, current }) -> Promise<{ changed, more }>    a whole round of a pull
+//                                           (contract.js): lines is what newestCopies gives, upto the cursor to save, more
+//                                           whether the last answer's seq was past it. All in one transaction: a cursor saved without its rows would skip them. First the deletedAt
+//                                           of every viewer record in it, then their emptiedSeq, then all four as one list by
+//                                           seq, with one seq aliases, lines, viewers, markers. changed: how many rows. more: pull again from the saved
+//                                           cursor, because the round says so or because the cursor went back to 0.
 //                                             a deletedAt    kept, and removeBefore with it, before any line: a line can have
 //                                                        been joined from another id since, and a waiting rating would go
 //                                                        under that id with it, where this Delete all doesn't count. When it
 //                                                        takes a session or an opinion that was unsent off a row with a
-//                                                        seq, the cursor goes back to 0 instead of to the page's: what
+//                                                        seq, the cursor goes back to 0 instead of to upto: what
 //                                                        waited had won from the pulled one, which isn't here any more, and
 //                                                        the Worker can still have that. The next time nothing is left to
 //                                                        take, so this ends
+//                                             an emptiedSeq    before any line too: a line made again under an id that
+//                                                        went would join the old row, and give it its own new seq. The
+//                                                        rows of that viewer with a seq at or before it go. One with a
+//                                                        deletedAt leaves its tombstone. Rows with something unsent stay,
+//                                                        and so do rows without a seq: no server had them
 //                                             a line     through veraDiaryMerge.mergeLines with pulled, its server times as
 //                                                        they came. A row keeps the rawId it has; a new one gets the candidate
 //                                                        that matches, or null, and goes through mergeLines(null, …): a
@@ -27031,10 +27091,7 @@ const veraDiaryMerge = Object.freeze({
 //                                                        that are read with it: each with something unsent becomes
 //                                                        settled(row, line, …), and when that leaves nothing unsent it gets
 //                                                        the higher of the two seqs
-//                                             a viewer   the rest of its record is kept. Then what emptiedSeq says went:
-//                                                        rows of that viewer with a seq at or before it. One with a
-//                                                        deletedAt leaves its tombstone. Rows with something unsent stay,
-//                                                        and so do rows without a seq: no server had them.
+//                                             a viewer   the rest of its record is kept.
 //                                                        A record that isn't deleted takes the rejected VIEWER_DELETED off the
 //                                                        rows made under that id (madeUnder, else viewer), or under one
 //                                                        whose heard aliases lead to it: they are sent again
@@ -27043,8 +27100,8 @@ const veraDiaryMerge = Object.freeze({
 //                                                        alias of `to` goes: the Worker's direction counts. No row moves.
 //                                                        When the id it leads to isn't deleted, VIEWER_DELETED goes off the
 //                                                        rows made under `from`, or under one that leads to it, as above
-//                                           Last, when the answer's more is false: the rows to drop (THE ROWS OF ONE LINE)
-//   settle(sent, results, { sentAt, now, salt }) -> Promise<void>    the Worker's answers to the lines as they were sent. sent:
+//                                           Last, when more is false: the rows to drop (THE ROWS OF ONE LINE)
+//   settle(sent, results, { sentAt, now, salt, prev, seq, current }) -> Promise<void>    the Worker's answers to the lines as they were sent. sent:
 //                                           [{ viewer, line }], viewer being the row's own; results[i] answers sent[i].
 //                                           accepted: the row keeps the seq and becomes veraDiaryContract.settled(row,
 //                                           stamped(line, { sentAt, now }), { device, skew }): a part written again meanwhile
@@ -27055,10 +27112,15 @@ const veraDiaryMerge = Object.freeze({
 //                                           rejected: the reason is kept, unless a part was written since: every part's own
 //                                           stamp in the row's wireLine of now has to be the sent line's
 //                                           In the same transaction, with a Delete all still queued: the second one that
-//                                           sync.js (run) describes, right after it, and removeBefore with its time
-//   opDone(op, answer) -> Promise<void>     the Worker's 2xx answer to an operation of the outbox, all in one transaction.
+//                                           sync.js (run) describes, right after it, and removeBefore with its time.
+//                                           Then, still in it, when the stored cursor is prev and nothing here sent it back
+//                                           to 0: this save is all that changed, and the answer has it. So the lines in the
+//                                           results are applied as a last round with only lines and seq for upto would be, and
+//                                           the cursor becomes seq. In any other case a line in the results is left alone, as
+//                                           is the cursor: the next pull brings it
+//   opDone(op, answer, current) -> Promise<void>     the Worker's 2xx answer to an operation of the outbox, all in one transaction.
 //                                           Nothing changes when the answer's salt isn't the stored one. Else the operation
-//                                           goes off the outbox, and: a Delete all: for each of its ids its record gets
+//                                           goes off the outbox. With { full: true } that is all. Else: a Delete all: for each of its ids its record gets
 //                                           answer.deletedAt, the later of the two, and removeBefore(id, answer.deletedAt),
 //                                           and the cursor goes back to 0. The record is what rehash tells a new server,
 //                                           which can come before the next pull. A hide or restore: the id's
@@ -27116,7 +27178,7 @@ const veraDiaryMerge = Object.freeze({
 //                                           marker, as a mark with its time as serverAt. None that is queued as it is, and
 //                                           no alias whose rekeyViewer still is. Without the Delete alls the new server
 //                                           would take deleted lines from a device that never heard of them
-//   meta(key) -> Promise<any>, setMeta(key, value) -> Promise<boolean>
+//   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
 function createDiaryStore(_host, _parts) {
@@ -27129,7 +27191,7 @@ function createDiaryStore(_host, _parts) {
     async patchOpinion(_viewer, _rawId, _fields) { return false; },
     async apply(_page) { return { changed: 0, more: false }; },
     async settle(_sent, _results, _times) {},
-    async opDone(_op, _answer) {},
+    async opDone(_op, _answer, _current) {},
     async remove(_viewer, _rawIds) { return false; },
     async reclassify(_viewer, _rawId, _adult) { return false; },
     async deleteAll(_viewer) { return false; },
@@ -27137,7 +27199,7 @@ function createDiaryStore(_host, _parts) {
     async merged(_from, _to) {},
     async rehash(_salt) {},
     async meta(_key) { return null; },
-    async setMeta(_key, _value) { return false; },
+    async setMeta(_key, _value, _current) { return false; },
     reset() {},
     async sweep() {},
   };
@@ -27461,12 +27523,14 @@ function createDiaryRecorder(_host, _parts) {
 //                                                 The press itself and a merge made here don't come through addOp: the store
 //                                                 queues them in one transaction with what they change on the device
 //                                                 (store.js, deleteAll and merged)
-//   next() -> Promise<{ ops, sent } | null>       operations first, then at most UPLOAD_LINES of store.waiting()'s rows, as
-//                                                 [{ viewer, line }]: the row's own viewer, and its line under the id it
+//   next(most) -> Promise<{ ops, sent } | null>   operations first, then at most `most` (UPLOAD_LINES, or ALONG_LINES with a
+//                                                 /sync) of store.waiting()'s rows. More than ALONG_LINES of them go sorted by
+//                                                 veraDiaryContract.partOf, so that a request touches few of the Worker's rows.
+//                                                 As [{ viewer, line }]: the row's own viewer, and its line under the id it
 //                                                 was made for: the Worker applies the alias, after checking that id's
 //                                                 own Delete all. Lines are made by wireLine, and sentAt is stamped by
 //                                                 sync.js: both again on every attempt
-//   settle(sent, results, { sentAt, now, salt }) -> Promise<void>
+//   settle(sent, results, { sentAt, now, salt, prev, seq, current }) -> Promise<void>
 //                                                 the Worker's answers, results[i] to sent[i] (two can have one id and viewer).
 //                                                 It calls store.settle with the same, so sync.js only calls this one.
 //                                                 accepted leaves, unless the row was written to meanwhile; rejected is not
@@ -27491,13 +27555,41 @@ function createDiaryQueue(_host, _parts) {
 /* VERA:SUBMODULE vera/stats/sync.js */
 // Talks to the Worker's /diary (API in contract.js). STUB: Stream B writes it; until then it makes no request.
 //
-// createDiarySync(host, parts). Requests go through host.workerTransport().post("/diary", …) with a session snapshot.
-//   run({ why }) -> Promise<boolean>              queued operations, pulls until store.apply says no more, then uploads.
-//                                                 One request at a time. Every answer's skew is saved before anything else
-//                                                 in it is used.
+// createDiarySync(host, parts). Two ways to the Worker. vera/sync/cloud-sync.js decides when a device talks to it
+// (vera/sync/pace.js), and nothing here has a timer of its own:
+//   along() -> Promise<body | null>               the `diary` for the /sync that is about to go (contract.js, ALONG WITH
+//                                                 /sync). null: Cloud sync is off, no account, or no store. No lines while an
+//                                                 operation is queued, a run is on its way, the lines of an earlier
+//                                                 /sync aren't settled yet (heard), more than ALONG_LINES
+//                                                 wait, or the last two /syncs that had some failed: those lines
+//                                                 go to /diary, so a diary can't keep the profiles from syncing. What
+//                                                 waits counts for syncPace as what watching makes (a pause, the end)
+//   heard(body, answer) -> Promise<void>          what the /sync that had `body` brought: its `diary`, undefined when it had none,
+//                                                 null when the request failed. results: queue.settle. Then run() when
+//                                                 there is something to pull (seq past the cursor, another salt, behind) or
+//                                                 something is still waiting. undefined: nothing, everything waits.
+//                                                 Its skew is saved first, as in run.
+//                                                 cloud-sync.js calls it once for every body that along gave, in a finally,
+//                                                 also when the /sync never went, and doesn't wait for it. It is done once
+//                                                 the results are settled: the run it starts goes on by itself.
+//                                                 along takes accountSession.snapshot() for its body. When that isn't
+//                                                 current any more (store.js, Two guards), here at the start or after an
+//                                                 await, nothing is saved, counted or started. Another account, session
+//                                                 key or server, or Cloud sync switched off: all of them end it
+//   run({ why }) -> Promise<boolean>              queued operations, then pulls (each a round, contract.js), then uploads.
+//                                                 One request at a time, and a /sync that went with lines is one: the run
+//                                                 starts once heard() is done with that body, whatever came of it (settled,
+//                                                 nothing to settle, failed, not current), or its snapshot isn't current
+//                                                 any more: reset, endpointChanged and syncToggled(false) end the wait.
+//                                                 A Delete all pressed meanwhile would else be answered and off the outbox
+//                                                 before those lines' answer, and nothing would tell that one of them got a
+//                                                 later time than the press (below).
+//                                                 Every answer's skew is saved before anything else in it is used.
 //                                                 The pull comes before the lines, so a new salt is noticed before a line
 //                                                 goes out under an old id, and an upload whose answer was lost before a
-//                                                 newer write goes out (veraDiaryContract.settled). An answer whose salt
+//                                                 newer write goes out (veraDiaryContract.settled). A round is kept here
+//                                                 until its last answer is in: unpacked, through newestCopies, and given to
+//                                                 store.apply at once. A request that fails drops it. An answer whose salt
 //                                                 isn't the stored one is never used for more than that: store.rehash, and the
 //                                                 run starts over. That queues all that a new server has to know, and is
 //                                                 enough for an account that was pruned: endpointChanged isn't called then.
@@ -27511,8 +27603,7 @@ function createDiaryQueue(_host, _parts) {
 //                                                 When a Delete all is answered the cursor goes back to 0 (store.opDone).
 //                                                 While it was queued it counted with a guessed skew, and can have taken a
 //                                                 newer line of another device that was pulled in the meantime
-//                                                 why: "start" | "video-end" | "timer" | "page" | "sync-on" | "server"
-//                                                 At most one upload every UPLOAD_EVERY_MS, except on "video-end"
+//                                                 why: "sync" (heard) | "page" (Stats, or an edit there) | "sync-on" | "server"
 //   marker(viewer, name, device?) -> Promise<number>
 //                                                 when it was set, 0 when it wasn't: store meta, else the mark in the outbox.
 //                                                 A viewer others were merged into: 0 until all of those ids have it.
@@ -27532,6 +27623,8 @@ function createDiaryQueue(_host, _parts) {
 //   reset()                account switch: synchronous
 function createDiarySync(_host, _parts) {
   return {
+    async along() { return null; },
+    async heard(_body, _answer) {},
     async run(_options) { return false; },
     async marker(_viewer, _name, _device) { return 0; },
     async mark(_viewer, _name, _device) { return { at: 0, first: false }; },
