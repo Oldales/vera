@@ -16,6 +16,9 @@ import androidx.media3.extractor.TrackOutput
 /** A bit of sound as the file has it */
 class BorrowSample(val timeUs: Long, val data: ByteArray)
 
+/** One raw subtitle block as the file has it ([durationUs] is [C.TIME_UNSET] when the container omits it). */
+class BorrowSubSample(val timeUs: Long, val durationUs: Long, val data: ByteArray)
+
 /** One sound track of a file, read without the picture. One thread. */
 interface BorrowReader {
     /** The next sound is from here on (a little before) */
@@ -29,10 +32,16 @@ interface BorrowReader {
     val ended: Boolean
 }
 
-/** What a file has: [open] reads only what says so. [all]: there's no other sound track in it, one that can't be read here. */
+/** What a file has: [open] reads only what says so. [all]: there's no other sound track in it, one that can't be read here.
+ *  [subtitles]: supported text subtitle tracks in the same file, read alongside audio when requested. */
 @OptIn(UnstableApi::class)
-abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val all: Boolean) {
-    abstract fun reader(sound: Int): BorrowReader
+abstract class BorrowFile(
+    val durationMs: Long,
+    val sounds: List<Format>,
+    val all: Boolean,
+    val subtitles: List<Format> = emptyList(),
+) {
+    abstract fun reader(sound: Int, subtitle: Int = -1, onSubtitle: ((BorrowSubSample) -> Unit)? = null): BorrowReader
 
     companion object {
         /** Throws [BorrowRefused] for a file its sound can't be read from on its own */
@@ -47,13 +56,19 @@ abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val al
 
         const val HEAD = 128 * 1024
 
-        /** The sound tracks the player's own reader finds in [header], a file with nothing after its header */
-        internal fun formats(reader: Extractor, header: ByteArray): List<Pair<Int, Format>> {
-            val tracks = LinkedHashMap<Int, Format?>()
+        /** The sound and text tracks the player's own reader finds in [header], a file with nothing after its header */
+        internal fun allFormats(reader: Extractor, header: ByteArray): Pair<List<Pair<Int, Format>>, List<Pair<Int, Format>>> {
+            val audio = LinkedHashMap<Int, Format?>()
+            val text = LinkedHashMap<Int, Format?>()
             var done = false
             reader.init(object : ExtractorOutput {
                 override fun track(id: Int, type: Int): TrackOutput = object : TrackOutput {
-                    override fun format(format: Format) { if (type == C.TRACK_TYPE_AUDIO) tracks[id] = format }
+                    override fun format(format: Format) {
+                        when (type) {
+                            C.TRACK_TYPE_AUDIO -> audio[id] = format
+                            C.TRACK_TYPE_TEXT -> text[id] = format
+                        }
+                    }
                     override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int =
                         input.read(ByteArray(length), 0, length)
                     override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) = data.skipBytes(length)
@@ -71,9 +86,14 @@ abstract class BorrowFile(val durationMs: Long, val sounds: List<Format>, val al
                 while (!done && reader.read(input, go) == Extractor.RESULT_CONTINUE) Unit
             } catch (e: java.io.EOFException) {
                 // (the header is all there is)
-                if (tracks.isEmpty()) throw BorrowRefused("no sound in its header")
+                if (audio.isEmpty() && text.isEmpty()) throw BorrowRefused("no sound in its header")
             }
-            return tracks.mapNotNull { (id, format) -> format?.let { id to it } }
+            return audio.mapNotNull { (id, format) -> format?.let { id to it } } to
+                text.mapNotNull { (id, format) -> format?.let { id to it } }
         }
+
+        /** The sound tracks the player's own reader finds in [header], a file with nothing after its header */
+        internal fun formats(reader: Extractor, header: ByteArray): List<Pair<Int, Format>> =
+            allFormats(reader, header).first
     }
 }

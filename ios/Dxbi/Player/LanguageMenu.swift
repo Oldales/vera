@@ -92,13 +92,19 @@ final class LanguageMenu {
 
     // MARK: - Subtitles
 
-    /** A whole one before signs only, then the file's own, the stream's and the addons' */
-    static func subtitles(_ all: [PlayerControlsModel.RankedSubtitle], wanted: [String]) -> [MenuLanguage<PlayerControlsModel.RankedSubtitle>] {
-        languages(all, wanted: wanted, lang: \.lang, label: \.title) { key, c in
+    /** A whole one before signs only; when [dubLanguage] matches the row's language, explicit dub/CC/SDH tracks come ahead of regular ones (`LanguageMenuSpec.lean`) */
+    static func subtitles(_ all: [PlayerControlsModel.RankedSubtitle], wanted: [String], dubLanguage: String? = nil) -> [MenuLanguage<PlayerControlsModel.RankedSubtitle>] {
+        let dubKey = SubtitleStart.spoken(dubLanguage ?? "")
+        return languages(all, wanted: wanted, lang: \.lang, label: \.title) { key, c in
             let signs = PlayerControlsModel.isSigns(c)
-            let title = extra(key, c.lang, c.title) ?? (signs ? "Signs only" : region(c.lang))
+            let title = extra(key, c.lang, c.title) ?? (signs ? "Signs only" : (c.caption ? "SDH" : region(c.lang)))
             let from = c.source.displayName
-            return Sorted(version: MenuVersion(of: c, title: title ?? from, detail: title == nil ? "" : from), kind: signs ? 1 : 0, far: c.source.rawValue)
+            let dub = !dubKey.isEmpty && key == dubKey
+            return Sorted(
+                version: MenuVersion(of: c, title: title ?? from, detail: title == nil ? "" : from),
+                kind: signs ? 1 : 0,
+                far: PlayerControlsModel.subtitleFar(c, dub: dub)
+            )
         }
     }
 

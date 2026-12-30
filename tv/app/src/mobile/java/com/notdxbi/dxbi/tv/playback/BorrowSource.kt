@@ -28,17 +28,25 @@ import androidx.media3.exoplayer.upstream.Allocator
 class BorrowSource(
     private val sources: MediaSource.Factory,
     val hasFfmpeg: Boolean = FfmpegLibrary.isAvailable(),
+    private val delayUs: () -> Long = { 0L },
 ) : MediaSource.Factory by sources {
     val standbyGroups: List<TrackGroup> = VeraStandbySlots.borrowSlotGroups(hasFfmpeg)
+    val textStandbyGroups: List<TrackGroup> = VeraStandbySlots.borrowTextSlotGroups()
     private val groupById: Map<String, TrackGroup> = standbyGroups.associateBy { it.id }
+    private val textGroupById: Map<String, TrackGroup> = textStandbyGroups.associateBy { it.id }
 
     private val slots = HashMap<String, BorrowTrack>(4)
+    private val textSlots = HashMap<String, BorrowSubtitles>(2)
 
     @Volatile
     var track: BorrowTrack? = null
 
     @Volatile
     var activeSlotId: String? = null
+        private set
+
+    @Volatile
+    var activeTextSlotId: String? = null
         private set
 
     /** Binds [new] to the next alternating standby slot for the target renderer family and returns its [TrackGroup]. */
@@ -52,28 +60,63 @@ class BorrowSource(
         return groupById.getValue(nextId)
     }
 
+    /** Binds [sub] to the next alternating standby text slot, or clears the active borrowed subtitle when null. */
+    @Synchronized
+    fun activateSubtitle(sub: BorrowSubtitles?): TrackGroup? {
+        if (sub == null) {
+            activeTextSlotId = null
+            return null
+        }
+        val nextId = VeraStandbySlots.nextSlot(activeTextSlotId, VeraStandbySlots.BORROW_TEXT_IDS)
+        textSlots[nextId] = sub
+        activeTextSlotId = nextId
+        return textGroupById.getValue(nextId)
+    }
+
+    @Synchronized
+    fun clearSubtitle() {
+        textSlots.clear()
+        activeTextSlotId = null
+    }
+
     @Synchronized
     fun clear() {
         slots.clear()
         activeSlotId = null
         track = null
+        textSlots.clear()
+        activeTextSlotId = null
     }
 
-    /** Real display format for the active standby borrow slot; null for inactive standby slots (hiding them from menus). */
+    /** Real display format for the active standby borrow audio or text slot; null for inactive standby slots (hiding them from menus). */
     @Synchronized
-    fun formatFor(slotId: String): Format? =
-        if (slotId == activeSlotId) slots[slotId]?.format else null
+    fun formatFor(slotId: String): Format? = when (slotId) {
+        activeSlotId -> slots[slotId]?.format
+        activeTextSlotId -> textSlots[slotId]?.format
+        else -> null
+    }
 
     @Synchronized
     internal fun activeFor(slotId: String): BorrowTrack? =
         slots[slotId]?.takeIf { !it.over }
+
+    @Synchronized
+    internal fun activeTextFor(slotId: String): BorrowSubtitles? =
+        if (slotId == activeTextSlotId) textSlots[slotId]?.takeIf { !it.over } else null
 
     override fun createMediaSource(item: MediaItem): MediaSource =
         Source(sources.createMediaSource(item))
 
     private inner class Source(source: MediaSource) : WrappingMediaSource(source) {
         override fun createPeriod(id: MediaSource.MediaPeriodId, allocator: Allocator, startPositionUs: Long): MediaPeriod =
-            Period(super.createPeriod(id, allocator, startPositionUs), standbyGroups, ::activeFor)
+            Period(
+                super.createPeriod(id, allocator, startPositionUs),
+                standbyGroups,
+                ::activeFor,
+                textStandbyGroups,
+                ::activeTextFor,
+                delayUs,
+            )
 
         override fun releasePeriod(mediaPeriod: MediaPeriod) {
             (mediaPeriod as Period).leave()
@@ -85,13 +128,23 @@ class BorrowSource(
         val inner: MediaPeriod,
         private val standbyGroups: List<TrackGroup>,
         private val activeFor: (String) -> BorrowTrack?,
+        private val textStandbyGroups: List<TrackGroup> = emptyList(),
+        private val activeTextFor: (String) -> BorrowSubtitles? = { null },
+        private val delayUs: () -> Long = { 0L },
     ) : MediaPeriod by inner {
         private val groups by lazy {
             val own = inner.trackGroups
-            TrackGroupArray(*Array(own.length) { own[it] }, *standbyGroups.toTypedArray())
+            TrackGroupArray(
+                *Array(own.length) { own[it] },
+                *standbyGroups.toTypedArray(),
+                *textStandbyGroups.toTypedArray(),
+            )
         }
         private var playingTrack: BorrowTrack? = null
         private var playingSlotId: String? = null
+        private var playingSub: BorrowSubtitles? = null
+        private var playingSubSlotId: String? = null
+        private var playingSubStream: BorrowSubtitles.Stream? = null
 
         override fun getTrackGroups(): TrackGroupArray = groups
 
@@ -100,7 +153,8 @@ class BorrowSource(
             override fun onContinueLoadingRequested(source: MediaPeriod) = callback.onContinueLoadingRequested(this@Period)
         }, positionUs)
 
-        private fun isBorrowStream(s: SampleStream?): Boolean = s is BorrowTrack.Stream || s is EmptyStream
+        private fun isBorrowStream(s: SampleStream?): Boolean =
+            s is BorrowTrack.Stream || s is BorrowSubtitles.Stream || s is EmptyStream
 
         override fun selectTracks(
             selections: Array<out ExoTrackSelection?>,
@@ -112,23 +166,38 @@ class BorrowSource(
             val mine = selections.indexOfFirst { it != null && VeraStandbySlots.isBorrowSlot(it.trackGroup.id) }
             val slotId = if (mine >= 0) selections[mine]!!.trackGroup.id else null
             val active = slotId?.let(activeFor)
+            val myText = selections.indexOfFirst { it != null && VeraStandbySlots.isBorrowTextSlot(it.trackGroup.id) }
+            val textSlotId = if (myText >= 0) selections[myText]!!.trackGroup.id else null
+            val activeSub = textSlotId?.let(activeTextFor)
             val theirs = Array(streams.size) { i -> streams[i].takeIf { !isBorrowStream(it) } }
             val at = inner.selectTracks(
-                Array(selections.size) { i -> selections[i].takeIf { i != mine } },
+                Array(selections.size) { i -> selections[i].takeIf { i != mine && i != myText } },
                 mayRetainStreamFlags,
                 theirs,
                 streamResetFlags,
                 positionUs,
             )
+            val delay = delayUs()
             for (i in streams.indices) {
-                if (i != mine) {
-                    streams[i] = theirs[i]
-                    continue
-                }
-                val keep = streams[i] is BorrowTrack.Stream && mayRetainStreamFlags[i] && playingTrack === active && playingSlotId == slotId
-                if (!keep) {
-                    streams[i] = active?.Stream() ?: EmptyStream(selections[i]!!.selectedFormat)
-                    streamResetFlags[i] = true
+                when (i) {
+                    mine -> {
+                        val keep = streams[i] is BorrowTrack.Stream && mayRetainStreamFlags[i] && playingTrack === active && playingSlotId == slotId
+                        if (!keep) {
+                            streams[i] = active?.Stream() ?: EmptyStream(selections[i]!!.selectedFormat)
+                            streamResetFlags[i] = true
+                        }
+                    }
+                    myText -> {
+                        val keep = streams[i] is BorrowSubtitles.Stream && mayRetainStreamFlags[i] && playingSub === activeSub && playingSubSlotId == textSlotId
+                        if (!keep) {
+                            playingSubStream?.detach()
+                            val subStream = activeSub?.Stream(at - delay, delay)
+                            playingSubStream = subStream
+                            streams[i] = subStream ?: EmptyStream(selections[i]!!.selectedFormat)
+                            streamResetFlags[i] = true
+                        }
+                    }
+                    else -> streams[i] = theirs[i]
                 }
             }
             val old = playingTrack
@@ -141,6 +210,16 @@ class BorrowSource(
                 playingTrack = null
                 playingSlotId = null
             }
+            if (myText >= 0 && activeSub != null) {
+                if (at != positionUs && !streamResetFlags[myText]) playingSubStream?.move(at - delay, delay)
+                playingSub = activeSub
+                playingSubSlotId = textSlotId
+            } else {
+                playingSubStream?.detach()
+                playingSub = null
+                playingSubSlotId = null
+                playingSubStream = null
+            }
             return at
         }
 
@@ -148,11 +227,25 @@ class BorrowSource(
             playingTrack?.rest()
             playingTrack = null
             playingSlotId = null
+            playingSubStream?.detach()
+            playingSub = null
+            playingSubSlotId = null
+            playingSubStream = null
         }
 
-        override fun seekToUs(positionUs: Long): Long = inner.seekToUs(positionUs).also { playingTrack?.go(it) }
+        override fun seekToUs(positionUs: Long): Long = inner.seekToUs(positionUs).also {
+            playingTrack?.go(it)
+            val delay = delayUs()
+            playingSubStream?.move(it - delay, delay)
+        }
 
-        override fun readDiscontinuity(): Long = inner.readDiscontinuity().also { if (it != C.TIME_UNSET) playingTrack?.go(it) }
+        override fun readDiscontinuity(): Long = inner.readDiscontinuity().also {
+            if (it != C.TIME_UNSET) {
+                playingTrack?.go(it)
+                val delay = delayUs()
+                playingSubStream?.move(it - delay, delay)
+            }
+        }
 
         private class EmptyStream(private val format: Format) : SampleStream {
             private var told = false

@@ -16,7 +16,12 @@ class VeraLanguageMenuTest {
     @After fun back() = Locale.setDefault(before)
 
     private data class Sub(
-        override val lang: String?, override val label: String? = null, override val source: Int = VeraSubtitles.IN_FILE, override val forced: Boolean = false,
+        override val lang: String?,
+        override val label: String? = null,
+        override val source: Int = VeraSubtitles.IN_FILE,
+        override val forced: Boolean = false,
+        override val caption: Boolean = false,
+        override val borrowed: Boolean = false,
     ) : VeraSubtitleInfo
 
     private fun rows(vararg tags: String) = VeraLanguageMenu.subtitles(tags.map { Sub(it) }, emptyList())
@@ -156,5 +161,59 @@ class VeraLanguageMenuTest {
         assertEquals(listOf("Fits", "In the file", "Signs"), VeraLanguageMenu.subtitles(all, emptyList(), best = { it === fits }).single().versions.map { it.title })
         assertEquals(listOf("In the file", "Fits", "Signs"), VeraLanguageMenu.subtitles(all, emptyList(), best = { it === signs }).single().versions.map { it.title })
         assertEquals("OpenSubtitles", VeraLanguageMenu.subtitles(listOf(Sub("en")), emptyList(), from = { "OpenSubtitles" }).single().versions.single().title)
+    }
+
+    @Test
+    fun `on a dub in the same language borrowed copy then dub or CC or SDH beats regular, and signs stay last`() {
+        val regularFile = Sub("en", "English", VeraSubtitles.IN_FILE)
+        val addonDub = Sub("en", "English (Dubtitles)", VeraSubtitles.FROM_ADDON)
+        val fileSdh = Sub("en", "English (SDH)", VeraSubtitles.IN_FILE)
+        val borrowedPlain = Sub("en", "English", VeraSubtitles.IN_FILE, borrowed = true)
+        val borrowedSdh = Sub("en", "English [CC]", VeraSubtitles.IN_FILE, caption = true, borrowed = true)
+        val signsDub = Sub("en", "English Dub (Signs & Songs)", VeraSubtitles.IN_FILE, forced = true, borrowed = true)
+
+        val row = VeraLanguageMenu.subtitles(
+            listOf(signsDub, regularFile, addonDub, fileSdh, borrowedPlain, borrowedSdh),
+            emptyList(),
+            dubLanguage = "eng",
+        ).single()
+        assertEquals(
+            listOf(borrowedSdh, borrowedPlain, fileSdh, addonDub, regularFile, signsDub),
+            row.versions.map { it.of },
+        )
+        assertEquals("CC", row.versions[0].title)
+        assertEquals(VeraLanguageMenu.ELSEWHERE, row.versions[0].detail)
+        assertEquals(VeraLanguageMenu.ELSEWHERE, row.versions[1].title)
+        assertEquals("", row.versions[1].detail)
+    }
+
+    @Test
+    fun `not on a dub keeps regular ahead of SDH within a source and closer source first`() {
+        val fileSdh = Sub("en", "English [SDH]", VeraSubtitles.IN_FILE, caption = true)
+        val fileRegular = Sub("en", "English", VeraSubtitles.IN_FILE)
+        val streamSdh = Sub("en", "English (SDH)", VeraSubtitles.WITH_STREAM)
+        val addonRegular = Sub("en", "English", VeraSubtitles.FROM_ADDON)
+
+        // Original audio (dubLanguage = null) or dub in another language (dubLanguage = "fra"):
+        for (dub in listOf(null, "fra")) {
+            val row = VeraLanguageMenu.subtitles(
+                listOf(addonRegular, streamSdh, fileSdh, fileRegular),
+                emptyList(),
+                dubLanguage = dub,
+            ).single()
+            assertEquals("dub=$dub", listOf(fileRegular, fileSdh, streamSdh, addonRegular), row.versions.map { it.of })
+        }
+    }
+
+    @Test
+    fun `caption role flag without a label shows SDH and wins on a dub`() {
+        val plain = Sub("en", null, VeraSubtitles.IN_FILE)
+        val flagged = Sub("en", null, VeraSubtitles.IN_FILE, caption = true)
+        val dubRow = VeraLanguageMenu.subtitles(listOf(plain, flagged), emptyList(), dubLanguage = "en").single()
+        assertEquals(listOf(flagged, plain), dubRow.versions.map { it.of })
+        assertEquals(listOf("SDH | In the file", "In the file"), titles(dubRow))
+
+        val origRow = VeraLanguageMenu.subtitles(listOf(flagged, plain), emptyList(), dubLanguage = null).single()
+        assertEquals(listOf(plain, flagged), origRow.versions.map { it.of })
     }
 }

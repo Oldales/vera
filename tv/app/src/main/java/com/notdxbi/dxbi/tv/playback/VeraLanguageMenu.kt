@@ -83,14 +83,32 @@ object VeraLanguageMenu {
 
     // ---- Subtitles
 
-    /** A whole one before signs only, then the one known to fit this video [best], the file's own, the stream's and the
-     *  addons'. [from]: where one is from, in words */
-    fun <T : VeraSubtitleInfo> subtitles(all: List<T>, wanted: List<String>, best: (T) -> Boolean = { false }, from: (T) -> String = ::source): List<MenuLanguage<T>> {
+    /** A whole one before signs only, then the one known to fit this video [best]; when [dubLanguage] matches the
+     *  row's language, dub-matching tracks (borrowed copy, then explicit dub/CC/SDH) come ahead of regular full tracks
+     *  (`LanguageMenuSpec.lean`). [from]: where one is from, in words */
+    fun <T : VeraSubtitleInfo> subtitles(
+        all: List<T>,
+        wanted: List<String>,
+        best: (T) -> Boolean = { false },
+        from: (T) -> String = ::source,
+        dubLanguage: String? = null,
+    ): List<MenuLanguage<T>> {
         val key = keys(wanted + all.mapNotNull { it.lang })
+        val dubKey = VeraSubtitleStart.spoken(dubLanguage)
         return languages(all.groupBy { key(it.lang, it.label) }, { it.lang }, { it.label }) { key, c ->
             val signs = VeraSubtitles.isSigns(c)
-            val title = extra(key, c.lang, c.label) ?: if (signs) "Signs only" else region(c.lang)
-            Sorted(MenuVersion(c, title ?: from(c), if (title != null) from(c) else ""), if (signs) 1 else 0, if (best(c)) -1 else c.source)
+            val title = extra(key, c.lang, c.label) ?: when {
+                signs -> "Signs only"
+                c.caption -> "SDH"
+                else -> region(c.lang)
+            }
+            val dub = dubKey.isNotEmpty() && key == dubKey
+            val origin = if (c.borrowed) ELSEWHERE else from(c)
+            Sorted(
+                MenuVersion(c, title ?: origin, if (title != null) origin else ""),
+                if (signs) 1 else 0,
+                if (best(c)) -1 else VeraSubtitles.subtitleFar(c, dub),
+            )
         }
     }
 

@@ -73,6 +73,7 @@ import com.notdxbi.dxbi.tv.playback.VeraChapters
 import com.notdxbi.dxbi.tv.playback.VeraExtractors
 import com.notdxbi.dxbi.tv.playback.VeraLateSubs
 import com.notdxbi.dxbi.tv.playback.VeraOwnText
+import com.notdxbi.dxbi.tv.playback.VeraStandbySlots
 import com.notdxbi.dxbi.tv.playback.VeraTextSwitch
 import com.notdxbi.dxbi.tv.playback.VeraTrackSelector
 import com.notdxbi.dxbi.tv.playback.VeraFrameClock
@@ -1355,7 +1356,7 @@ class PlayerActivity : AppCompatActivity() {
                         exo.trackSelectionParameters.overrides.values.any { it.type == C.TRACK_TYPE_TEXT },
                     canShowAttached = { choice ->
                         val raw = exo.currentTracks.groups[choice.groupIndex].getTrackFormat(choice.trackIndex).id
-                        switch == null || keptText?.invoke(choice.id) == true || lateSubs.subtitleIn(raw) != null
+                        switch == null || keptText?.invoke(choice.id) == true || lateSubs.subtitleIn(raw) != null || VeraStandbySlots.isBorrowTextSlot(raw)
                     },
                     showLate = switch?.let { available ->
                         { sub, ticket ->
@@ -1882,6 +1883,8 @@ class PlayerActivity : AppCompatActivity() {
                 subtitleLayer?.moved()
             } else shiftSubtitles(toMs - subtitleDelayMs)
         }
+
+        override val subtitleDelayUs: Long get() = subtitleDelayMs * 1000L
 
         override fun streamNow(stream: JSONObject): JSONObject {
             val attached = currentSubtitles.map { LateSubtitle(it.uri.toString(), it.language.orEmpty(), it.label.orEmpty(), it.id?.substringBefore(':') ?: "addon") }
