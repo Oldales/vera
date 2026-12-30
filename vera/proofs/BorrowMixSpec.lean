@@ -361,6 +361,14 @@ theorem a_slip_that_stays_is_found (slip far off : Nat) (h : slip < off) : ∀ f
   intro few
   unfold rows; rw [go]; simp [torn]
 
+/-- Until that's known the pieces are held back: the decoder is two seconds ahead, so there's time. If the slip stays, the first
+    of them goes to its own time and the rest follow by counting, so each is where its time says. If not, they follow on as counted. -/
+def placed (counted off : Int) (stays : Bool) (len k : Nat) : Int := (if stays then counted + off else counted) + len * k
+
+theorem none_goes_in_the_wrong_place (counted off : Int) (len k : Nat) :
+    placed counted off true len k = (counted + len * k) + off := by
+  unfold placed; simp; omega
+
 /-! ## 9. One reader
 
   The decoder beside the player and the player itself read the borrowed track by the same place in it. With both at once each would
@@ -383,6 +391,15 @@ def unmix (allowed : Bool) : Reads := if allowed then reads .track else { beside
 
 theorem never_turned_to_unasked : (unmix false).player = false := rfl
 theorem the_decoder_always_stops (allowed : Bool) : (unmix allowed).beside = false := by cases allowed <;> rfl
+
+/-- Stopping is a flag. The decoder looks at it and takes its next piece as one step, so once it's set nothing more is taken. -/
+def takes (closed : Bool) (at_ : Nat) : Nat := if closed then at_ else at_ + 1
+
+theorem nothing_after_it_stopped (at_ : Nat) : ∀ n, Nat.repeat (takes true) n at_ = at_ := by
+  intro n
+  induction n with
+  | zero => rfl
+  | succ n ih => simp only [Nat.repeat]; rw [ih]; rfl
 
 /-! ## 10. What counts as heard
 

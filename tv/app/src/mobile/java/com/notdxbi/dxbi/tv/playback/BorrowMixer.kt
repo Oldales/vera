@@ -42,8 +42,10 @@ class MixBlend {
 
     @Volatile private var wanted: MixSource? = null
     @Volatile private var on = false
-    /** Whose sound went out alone in the last piece */
+    /** Whose sound went out alone in the last piece the output took */
     @Volatile private var loud: MixSource? = null
+    /** The same for the piece it has yet to take */
+    private var next: MixSource? = null
     /** What goes to the speaker is the other copy's alone, and it's the one that is wanted */
     val full: Boolean get() = on && loud.let { it != null && it === wanted }
 
@@ -68,6 +70,7 @@ class MixBlend {
             others.clear()
             counted = UNKNOWN
             loud = null
+            next = null
         }
         wanted?.shape(to)
     }
@@ -77,7 +80,11 @@ class MixBlend {
         fresh = true
         others.clear()
         target?.gain = 0
+        next = null
     }
+
+    /** The output has the last piece now */
+    fun taken() { loud = next }
 
     /** The output takes the next piece's time as it's told */
     fun torn() { counted = UNKNOWN }
@@ -145,7 +152,7 @@ class MixBlend {
             if (up) { target!!.gain = fade; target.begun = true }
         }
         if (others.isEmpty() && (target == null || target.gain == 0 && !up)) {
-            loud = null
+            next = null
             out.put(input)
             return
         }
@@ -185,7 +192,7 @@ class MixBlend {
             }
         }
         if (target?.gain == fade) spent = false
-        loud = if (target?.gain == fade) target.source else null
+        next = if (target?.gain == fade) target.source else null
     }
 
     private companion object { const val UNKNOWN = Long.MIN_VALUE }
@@ -287,6 +294,7 @@ class BorrowMixer(
             }
             if (!super.handleBuffer(mixed, presentationTimeUs, encodedAccessUnitCount)) return false
             held = false
+            blend.taken()
             buffer.position(buffer.limit())
             return true
         }

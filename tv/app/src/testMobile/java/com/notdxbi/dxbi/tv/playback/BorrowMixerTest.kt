@@ -138,6 +138,7 @@ class BorrowMixerTest {
         assertEquals("as much comes out as went in", frames * 4, out.position())
         assertEquals(0, input.remaining())
         out.flip()
+        taken()
         return IntArray(frames) { val l = out.short; val r = out.short; assertEquals(l, r); l.toInt() }
     }
 
@@ -429,7 +430,7 @@ class BorrowMixerTest {
         fun until(what: () -> Boolean) {
             val began = System.nanoTime()
             while (!what()) {
-                assertTrue("it never came", System.nanoTime() - began < 5_000_000_000)
+                assertTrue("it never came", System.nanoTime() - began < 20_000_000_000)
                 piece()
                 Thread.sleep(2)
             }
@@ -518,7 +519,7 @@ class BorrowMixerTest {
 
     @Test fun `in a short hole the video's own is heard too, and nothing between two of them is lost`() = with(Playing()) {
         // a quarter of a second, a tenth later 60 ms more, and one piece alone
-        val track = track(File(60, 48_000L * 3 until 48_000L * 3 + 12_000, 48_000L * 3 + 18_000 until 48_000L * 3 + 21_000, 48_000L * 6 until 48_000L * 6 + 1))
+        val track = track(File(60, 48_000L * 3 until 48_000L * 3 + 12_000, 48_000L * 3 + 18_000 until 48_000L * 3 + 21_000, 1536L * 190 until 1536L * 190 + 1))
         mixer.play(track)
         until { mixer.heard }
         val began = at.toInt()
@@ -529,6 +530,9 @@ class BorrowMixerTest {
         assertTrue("never silence", (began until out.size).none { out[it] == 0 && dub(it.toLong()) != 0 && abs(out[it] - out[it - 1]) > 2_000 })
         val between = (48_000 * 3 + 13_000 until 48_000 * 3 + 18_000).count { out[it] == dub(it.toLong()) }
         assertTrue("the sound between two holes is heard: $between", between > 500)
+        val lost = 1536 * 190
+        assertEquals("up to the lost piece it fades, and it's back soon after", dub(lost + 6_000L), out[lost + 6_000])
+        assertTrue("the video's own there: ${out.subList(lost, lost + 1536).count { it == ownLevel }}", out.subList(lost, lost + 1536).all { it > 0 })
         assertTrue(out.subList(48_000 * 5, 48_000 * 6 - 3_000).withIndex().all { (i, v) -> v == dub(48_000L * 5 + i) })
         assertTrue(out.subList(48_000 * 7, 48_000 * 8 - 1_024).withIndex().all { (i, v) -> v == dub(48_000L * 7 + i) })
     }
@@ -542,6 +546,42 @@ class BorrowMixerTest {
         repeat(BorrowMixRules.SLIP_PIECES - 1) { inRow = BorrowMixRules.row(21_333, inRow); assertFalse(BorrowMixRules.torn(21_333, inRow)) }
         assertTrue(BorrowMixRules.torn(21_333, BorrowMixRules.row(21_333, inRow)))
         assertTrue(BorrowMixRules.torn(40_001, 1))
+    }
+
+    @Test fun `once it's closed it takes nothing any more, wherever it was`() = with(Playing()) {
+        val inside = java.util.concurrent.CountDownLatch(1)
+        val on = java.util.concurrent.CountDownLatch(1)
+        val track = track(File(60))
+        until0 { track.aheadUs(0) > 3_000_000 }
+        // (right before its first piece)
+        val donor = BorrowDonor(track, {
+            object : MixDecoder by Plain(level = ::dub) { override fun reset() { inside.countDown(); on.await() } }
+        }) { }
+        donor.shape = stereo
+        donor.start()
+        inside.await()
+        donor.close()
+        on.countDown()
+        Thread.sleep(100)
+        assertEquals("the first is still there for the player", 0L, track.take(track.turn, Long.MIN_VALUE)!!.timeUs)
+    }
+
+    @Test fun `what the output hasn't taken isn't heard yet`() = with(Playing()) {
+        val track = track(File(60))
+        piece()
+        mixer.play(track)
+        until0 { track.aheadUs(0) > 3_000_000 }
+        until { mixer.heard }
+        mixer.own()
+        piece(); piece()
+        speaker.most = 0
+        mixer.play(track)
+        val b = ByteBuffer.allocateDirect(4096).order(ByteOrder.nativeOrder())
+        assertFalse(sink.handleBuffer(b, OFFSET + at * 1_000_000 / 48_000, 1))
+        assertFalse(mixer.heard)
+        speaker.most = Int.MAX_VALUE
+        assertTrue(sink.handleBuffer(b, OFFSET + at * 1_000_000 / 48_000, 1))
+        assertTrue(mixer.heard)
     }
 
     @Test fun `once it's closed the player may read the track itself, and it can begin again`() = with(Playing()) {

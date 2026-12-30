@@ -228,6 +228,8 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
     /** Where the mixer is */
     @Volatile private var need = 0L
     @Volatile private var closed = false
+    /** Held while it takes something of [track]: once [close] is through, it takes nothing any more (`nothing_after_it_stopped`) */
+    private val gate = Any()
     /** Everything the copy has from here on is decoded */
     @Volatile var ended = false
         private set
@@ -236,7 +238,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
 
     fun start() = thread.start()
 
-    fun close() { closed = true; LockSupport.unpark(thread) }
+    fun close() { synchronized(gate) { closed = true }; LockSupport.unpark(thread) }
 
     val over: Boolean get() = closed
 
@@ -281,8 +283,9 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
         private var firstUs = 0L
         private var taken = 0L
         private var next = 0L
-        /** Pieces in a row whose times aren't where counting puts them */
+        /** Pieces in a row whose times aren't where counting puts them; they're [held] back until it's known whether that stays */
         private var slipped = 0
+        private val held = ArrayList<CastPcm>()
 
         fun go() {
             while (!closed) {
@@ -294,7 +297,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                     hole = LongRange.EMPTY
                     this@BorrowDonor.ring = ring
                     // (what was read already has to come once more)
-                    if (turn >= 0) track.again()
+                    synchronized(gate) { if (closed) return; if (turn >= 0) track.again() }
                     turn = -1
                 }
                 val now = track.turn
@@ -303,7 +306,10 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                 val lack = met && here > ring.to
                 val from = if (ring.holds(here)) here else ring.from
                 if (!lack && !ring.empty && ring.to >= from + AHEAD_S * shape.rate) { drain(ring, shape); rest(); continue }
-                val s = track.take(turn, if (lack || ring.empty) (here - shape.rate / 10) * 1_000_000 / shape.rate else Long.MIN_VALUE)
+                val s = synchronized(gate) {
+                    if (closed) return
+                    track.take(turn, if (lack || ring.empty) (here - shape.rate / 10) * 1_000_000 / shape.rate else Long.MIN_VALUE)
+                }
                 if (s != null) {
                     ended = false
                     decoder.put(s.timeUs, s.data)
@@ -314,6 +320,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                         ended = true
                     }
                     drain(ring, shape)
+                    if (ended) release(ring, shape)
                     rest()
                 }
             }
@@ -335,6 +342,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
             decoder.reset()
             change = null
             slipped = 0
+            held.clear()
             hole = LongRange.EMPTY
             // (what's there goes on; the same sound read once more is passed over)
             if (!ring.holds(asked)) ring.restart(0)
@@ -346,18 +354,47 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
 
         private fun add(pcm: CastPcm, ring: MixRing, shape: MixShape) {
             if (pcm.channels < 1 || pcm.rate < 1 || pcm.samples.isEmpty()) return
-            // (files round their times, so it goes by counting: `place` and `torn` in the proof)
-            val off = if (change == null) 0 else abs(pcm.timeUs - (firstUs + taken * 1_000_000 / rate))
-            slipped = BorrowMixRules.row(off, slipped)
-            if (change == null || rate != pcm.rate || channels != pcm.channels || BorrowMixRules.torn(off, slipped)) {
-                slipped = 0
-                rate = pcm.rate
-                channels = pcm.channels
-                change = MixChange(rate, channels, shape)
-                firstUs = pcm.timeUs
-                taken = 0
-                next = shape.frames(pcm.timeUs)
+            if (change == null || rate != pcm.rate || channels != pcm.channels) {
+                release(ring, shape)
+                start(pcm, shape)
+                return put(pcm, ring, shape)
             }
+            // (files round their times, so it goes by counting: `place`, `torn` and `placed` in the proof)
+            val counted = taken + held.sumOf { it.samples.size / it.channels }
+            val off = abs(pcm.timeUs - (firstUs + counted * 1_000_000 / rate))
+            slipped = BorrowMixRules.row(off, slipped)
+            if (BorrowMixRules.torn(off, slipped)) {
+                val all = held + pcm
+                held.clear()
+                slipped = 0
+                start(all.first(), shape)
+                put(all.first(), ring, shape)
+                for (i in 1 until all.size) add(all[i], ring, shape)
+            } else if (slipped > 0) held += pcm
+            else {
+                release(ring, shape)
+                put(pcm, ring, shape)
+            }
+        }
+
+        /** What was held back follows on after all */
+        private fun release(ring: MixRing, shape: MixShape) {
+            slipped = 0
+            for (p in held) put(p, ring, shape)
+            held.clear()
+        }
+
+        /** From [pcm] on it's counted anew */
+        private fun start(pcm: CastPcm, shape: MixShape) {
+            rate = pcm.rate
+            channels = pcm.channels
+            change = MixChange(rate, channels, shape)
+            firstUs = pcm.timeUs
+            taken = 0
+            next = shape.frames(pcm.timeUs)
+        }
+
+        private fun put(pcm: CastPcm, ring: MixRing, shape: MixShape) {
             val more = change!!.put(pcm.samples)
             taken += pcm.samples.size / pcm.channels
             val frames = more.size / shape.channels

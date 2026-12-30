@@ -276,7 +276,8 @@ class BorrowedAudio(
         val exo = exo
         // (they may be about to choose: what's ready is brought to where the video is now)
         if (exo != null && stillAllowed()) {
-            ahead?.track?.takeIf { !it.over }?.let { it.prime(exo.currentPosition * 1000, buffered(exo)); aheadSince = now() }
+            // (one they never picked only loads where that costs nothing)
+            ahead?.track?.takeIf { !it.over && freeLine() }?.let { it.prime(exo.currentPosition * 1000, buffered(exo)); aheadSince = now() }
             track?.takeIf { mix != null && !mixed && turns.sound == BorrowTurns.Sound.OWN && !it.over }?.let {
                 if (warmSince == 0L) it.prime(exo.currentPosition * 1000, buffered(exo))
                 warmSince = now()
@@ -375,7 +376,7 @@ class BorrowedAudio(
         asking?.cancel()
         asking = null
         // (the player never came to read it, so nobody else says it may rest)
-        if (returning) track?.rest()
+        if (returning) track?.let { it.rest(); mix?.rest(it) }
         returning = false
         val failing = failoverJob?.isActive == true
         failoverJob?.cancel()
@@ -1208,7 +1209,7 @@ class BorrowedAudio(
         if (!stillAllowed() || early.track.over) return dropAhead()
         if (aheadSince == 0L) return
         early.track.follow(exo.currentPosition * 1000, buffered(exo))
-        if (!BorrowMixRules.warm(freeLine(), now() - aheadSince)) {
+        if (!BorrowMixRules.goesOn(freeLine(), asked = false) || !BorrowMixRules.warm(freeLine(), now() - aheadSince)) {
             aheadSince = 0
             early.track.rest()
         }

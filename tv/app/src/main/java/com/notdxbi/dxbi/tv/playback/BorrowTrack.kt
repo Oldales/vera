@@ -183,7 +183,7 @@ class BorrowTrack(
     }
 
     /** What was taken has to be read once more, from where the video is */
-    fun again() = go(synchronized(lock) { place })
+    fun again() = synchronized(lock) { go(place) } // (in one step: a jump in between would be undone)
 
     /** Called under [lock], before the loader can start another request. */
     private fun resetRead() {
