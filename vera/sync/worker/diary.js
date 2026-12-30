@@ -38,7 +38,8 @@ const diaryUnpack = async (text) => {
   const pack = JSON.parse(text);
   return Array.isArray(pack) ? pack : JSON.parse(await syncPack.json(pack, DIARY_UNPACKED));
 };
-const diaryPack = async (copies) => JSON.stringify(await syncPack.pack([...copies].map(([id, { seq, lines }]) => ({ id, seq, lines }))));
+const diaryList = (copies) => [...copies].map(([id, { seq, lines }]) => ({ id, seq, lines }));
+const diaryPack = async (copies) => JSON.stringify(await syncPack.pack(diaryList(copies)));
 const diaryCopies = async (text) => new Map((await diaryUnpack(text)).map(({ id, seq, lines }) => [id, { seq, lines }]));
 
 const diaryBy = (rows, key) => new Map(rows.map((row) => [key(row), row]));
@@ -374,20 +375,22 @@ const diaryPartsOf = (lines) => [...new Set(lines.filter((line) => typeof line?.
 async function diaryPulled(head, info, rows, { cursor = 0, part: from, upto, plain }, opened) {
   const last = info.jobs.at(-1)?.seq || 0;
   const packs = [], out = async (text) => packs.push(plain ? JSON.stringify(await diaryUnpack(text)) : text);
+  const made = async (copies) => packs.push(plain ? JSON.stringify(diaryList(copies)) : await diaryPack(copies));
   let recent, next;
   if (from === undefined) await out(head.recent);
   for (const row of rows) {
     const waits = row.done < last;
     if (!waits && row.seq <= cursor) continue;
-    // One with a job waiting has to be opened: only so many in an answer
-    if (row.lines === null || (waits && opened > 0 && opened + row.lines.length > DIARY_OPEN)) { next = row.part; break; }
+    // One with a job waiting has to be opened, and all of them for a device that can't unpack: only so many in an answer
+    const opens = waits || plain;
+    if (row.lines === null || (opens && opened > 0 && opened + row.lines.length > DIARY_OPEN)) { next = row.part; break; }
+    if (opens) opened += row.lines.length;
     if (!waits) { await out(row.lines); continue; }
-    opened += row.lines.length;
     recent ??= await diaryCopies(head.recent);
     const jobs = info.jobs.filter((job) => job.seq > row.done);
     const copies = [...await diaryCopies(row.lines)].filter(([id]) => !recent.has(id))
       .map(([id, copy]) => [id, jobs.reduce((c, job) => diaryDo(job, c), copy)]).filter(([, copy]) => copy.lines.length);
-    if (copies.some(([, copy]) => copy.seq > cursor)) await out(await diaryPack(copies));
+    if (copies.some(([, copy]) => copy.seq > cursor)) await made(copies);
   }
   const news = (list) => JSON.stringify(list.filter((one) => one.seq > cursor));
   return `"upto":${Math.min(upto ?? head.seq, head.seq)},"packs":[${packs.join(",")}]` + (next === undefined ? "" : `,"part":${next}`) +

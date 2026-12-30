@@ -211,7 +211,9 @@ export const veraDiaryMerge = (() => {
     const out = {
       ...without(put(session, opinion, gone), ["local", "madeUnder", "rejected", "classPending", "streamStubs"]),
       viewer: row.viewer, rawId: row.rawId ?? theirs.rawId ?? null, seq: Math.max(row.seq || 0, theirs.seq || 0),
-      ...(unsent.length ? { unsent, ...only(row, ["rejected"]) } : {}), ...only(row, ["classPending", "streamStubs"]),
+      // A refusal was for what waited then, not for a delete that has to go out again
+      ...(unsent.length && { unsent }), ...(unsent.some((part) => left.unsent?.includes(part)) && only(left, ["rejected"])),
+      ...only(row, ["classPending", "streamStubs"]),
     };
     if (C.isTombstone(out)) return strip(without(out, ["classPending", "streamStubs"]), 0, skew);
     out.adult = joinClass(row.adult, theirs.adult);

@@ -170,6 +170,11 @@ describe("a pulled line and the device's row", () => {
     assert.deepEqual([played.seconds, played.unsent, "rejected" in played], [5400, undefined, false]);
     const both = cut({ ...rated("like", T + 95 * M), unsent: ["session", "opinion"] }, T + 5 * M);
     assert.deepEqual([both.unsent, both.rejected], [["opinion"], contract.REJECT.VIEWER_DELETED]);
+    // A delete the server has lost goes out again, whatever was refused after it
+    const { serverOpinionAt: _, ...like100 } = alone("like", T + 100 * M);
+    const lost = { ...like100, deletedAt: T + 95 * M, serverDeletedAt: T + 95 * M, rawId: RAW, unsent: ["opinion"], rejected: contract.REJECT.BEFORE_DELETE };
+    const again = pull(lost, alone("dislike", T + 200 * M, { device: "tablet", seq: 5 }));
+    assert.deepEqual([again.opinion, again.unsent, "rejected" in again], ["dislike", ["delete"], false]);
   });
 });
 

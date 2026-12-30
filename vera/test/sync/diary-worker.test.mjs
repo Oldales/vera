@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, test } from "node:test";
 import { repoRoot } from "../repo.mjs";
 import { veraDiaryContract as contract } from "../../stats/contract.js";
+import { syncPack } from "../../sync/pack.js";
 import { diaryWorker } from "./diary-worker-env.mjs";
 
 const T = Date.UTC(2026, 11, 20, 20), HOUR = 3600000, DAY = 24 * HOUR;
@@ -223,6 +224,19 @@ describe("a diary too big to open in one request", () => {
       assert.deepEqual([...new Set(statuses(await once("upload", () => it.ask("upload", { lines }))))], ["accepted"]);
       await it.stored();
     }
+    // For a device that can't unpack, every part is opened here
+    const whole = async (what, plain) => {
+      const answers = [];
+      do {
+        assert.ok(answers.length < 8, "the pull gets to its end");
+        const next = answers.length ? { upto: answers[0].upto, part: answers.at(-1).part } : {};
+        answers.push((await once(what, () => it.ask("pull", { cursor: 0, ...next, ...(plain && { plain }) }))).body);
+      } while (answers.at(-1).part !== undefined);
+      return answers.flatMap((answer) => answer.packs);
+    };
+    const parts = async (packs) => new Map((await Promise.all(packs.map(async (pack) => (Array.isArray(pack) ? pack : JSON.parse(await syncPack.json(pack, Infinity)))))).flat().map((copy) => [copy.id, copy]));
+    const [plain, packed] = [await parts(await whole("a plain pull", true)), await parts(await whole("a pull"))];
+    assert.deepEqual([plain.size, plain], [2880, packed]);
     // A Delete all reaches them one at a time, whoever asks for something meanwhile
     clock.at(T + HOUR);
     await once("Delete all", () => it.ask("deleteAll", { viewers: ["main"] }));
@@ -230,12 +244,7 @@ describe("a diary too big to open in one request", () => {
     // A viewer that has to be emptied by now, in a pull
     await it.ask("hideViewer", { viewer: "kid" });
     clock.at(T + 31 * DAY);
-    const answers = [];
-    do {
-      assert.ok(answers.length < 8, "the pull gets to its end");
-      const next = answers.length ? { upto: answers[0].upto, part: answers.at(-1).part } : {};
-      answers.push((await once("pull", () => it.ask("pull", { cursor: 0, ...next }))).body);
-    } while (answers.at(-1).part !== undefined);
+    await whole("a pull with an overdue viewer", true);
     // Two accounts in one hour, each with parts that wait
     await it.ask("deleteAll", { viewers: ["main"] }, "b");
     await it.ask("deleteAll", { viewers: ["kid"] }, "a");
