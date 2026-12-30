@@ -220,6 +220,10 @@ interface PlayerHooks {
     fun prepared() {}
     /** Vera: who listens to the video's sound as it loads */
     val listener: VeraSoundListener? get() = null
+    /** Vera (TV): who wants to know how long an MKV's pictures last (ns), as its tracks are read */
+    val frameTime: ((track: Int, ns: Long) -> Unit)? get() = null
+    /** Vera (TV): a picture or sound renderer that waits for the TV to change its mode; elsewhere the same one */
+    fun held(renderer: androidx.media3.exoplayer.Renderer): androidx.media3.exoplayer.Renderer = renderer
     /** A subtitle's id: where it came from, for the subtitle menu */
     fun subtitleId(source: String, index: Int): String? = null
     /** The video's shape, or playing or not, changed */

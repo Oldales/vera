@@ -192,6 +192,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   never skipped by themselves: that would mark the episode watched. A long *Opening* (over 3 minutes) is a film's first
   scene, not an intro. Damaged chapters are left out and the video plays as before (`VeraChapters.kt`, `VeraMkv.kt`, `PhoneHooks.kt`,
   `PlayerActivity.kt`, `PlayerControls.kt`, `SeekLine.kt`, `PhoneControls.kt`, `ChaptersSpec.lean`).
+- **Films play at their own frame rate on Android TV and Fire TV:** a 24 fps film no longer judders at 60 Hz. The TV changes to
+  the film's rate, at the same resolution and with the HDR it had, before the first picture: the screen goes black for a moment,
+  and picture and sound wait for it (5 s at most). The next episode at the same rate starts without that, and the TV goes back
+  to its own rate when you leave. Coming back to a paused film asks the TV again, and the film waits for it again. It's only on when
+  the TV's *Match content frame rate* is on *Always* (Android 12 and newer). Older TVs and Fire TVs can't tell Vera that, so they get
+  a switch of their own: *Settings → Player → Match the film's frame rate*, off by default. A file that doesn't say its rate plays
+  as before (`VeraFilmMode.kt`, `VeraFilmDisplay.kt`, `VeraMkv.kt`, `TvFrameRateSpec.lean`).
 - **Play goes back to the better copy once its link works again (Android phone, tablet & TV, iPhone & iPad):** a link that
   failed once was skipped for that title for ever, so Play stayed on a worse copy. A link the server refused (403, 404, 410) is now
   skipped for a day, a broken file or one the decoder can't play for 30 days. Play Next skips them too, and failing again renews the wait.

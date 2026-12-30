@@ -256,6 +256,13 @@ class TvSettingsRulesTest {
     }
 
     @Test
+    fun `frame rate switch is in player section and hidden from Android 12 on`() {
+        assertTrue("veraMatchRate" in TV_SETTINGS_SECTIONS[tvSettingsSectionIndex("player")].keys)
+        assertFalse("veraMatchRate" in com.notdxbi.dxbi.tv.tvui.settings.tvSettingsLeaveOut(30))
+        assertTrue("veraMatchRate" in com.notdxbi.dxbi.tv.tvui.settings.tvSettingsLeaveOut(31))
+    }
+
+    @Test
     fun `addon subtitle formats types and version`() {
         val addon = Addon(
             transportUrl = "https://example.com/manifest.json",
