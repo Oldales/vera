@@ -13,7 +13,7 @@ interface BorrowMix {
     /** What goes to the speaker is samples, not Dolby or DTS that a receiver decodes */
     val plain: Boolean
     fun plays(format: Format): Boolean
-    /** [track] is heard as soon as it's there, and what was heard until then goes on */
+    /** [track] is heard as soon as it's there, and what was heard until then goes on. Nobody else may read it from here on. */
     fun play(track: BorrowTrack)
     /** The video's own sound again. The borrowed one stays ready until [rest]. */
     fun own()
@@ -23,6 +23,7 @@ interface BorrowMix {
     val heard: Boolean
     /** It can't be decoded after all */
     var onBroken: (BorrowTrack) -> Unit
+    /** Nothing is mixed or decoded any more, so the player itself may read what was. [play] begins again. */
     fun close()
 }
 
@@ -39,6 +40,11 @@ object BorrowMixRules {
     /** A sound that isn't heard goes on loading for this long */
     const val WARM_MS = 60_000L
     const val WARM_MOBILE_MS = 10_000L
+    /** Times that are this far off for [SLIP_PIECES] in a row are no rounding: a piece is missing in the file */
+    const val SLIP_US = 10_000L
+    const val SLIP_PIECES = 4
+    /** Times this far off are another place at once */
+    const val FAR_US = 40_000L
 
     /** One frame further. [left]: frames there are from this one on. */
     fun step(full: Int, gain: Int, left: Int, up: Boolean): Int = minOf(if (up) minOf(full, gain + 1) else maxOf(0, gain - 1), left)
@@ -66,6 +72,14 @@ object BorrowMixRules {
             val code = VeraSubtitleStart.spoken(want)
             if (code.isEmpty()) null else others.firstOrNull { VeraSubtitleStart.spoken(it.code) == code }
         }
+
+    /** What's got ready early goes on loading. [asked]: the viewer wants it by now. */
+    fun goesOn(free: Boolean, asked: Boolean): Boolean = free || asked
+
+    /** How many pieces in a row are off by more than a rounding */
+    fun row(offUs: Long, before: Int): Int = if (offUs > SLIP_US) before + 1 else 0
+
+    fun torn(offUs: Long, inRow: Int): Boolean = offUs > FAR_US || inRow >= SLIP_PIECES
 
     fun warm(free: Boolean, sinceMs: Long): Boolean = sinceMs < if (free) WARM_MS else WARM_MOBILE_MS
 }

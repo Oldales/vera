@@ -144,13 +144,15 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    ahead, and gives it the rate and channels of the video's (`MixChange`). Just before the phone's sound output each piece of the
    video's own is faded over to the other one's in 20 ms, and as many samples come out as went in, so the player's clock and the picture
    don't notice. It's heard about half a second after the tap: what the phone had already queued plays first. Where the other copy has
-   nothing, the video's own fades back in until it does. After a jump the output waits for the other one, 1.2 seconds at most. The one
+   nothing, the video's own fades back in until it does; only a hole shorter than the fade is silence. A piece that's missing in the file doesn't move
+   what follows (`BorrowMixRules.torn`). After a jump the output waits for the other one, 1.2 seconds at most. The one
    that isn't heard any more goes on loading for a minute (10 seconds on mobile data), so going back and forth is as quick.
    Changing the track, as in step 5, is what's left for a TV, for Opus and Vorbis, for sound that goes to a receiver as Dolby or DTS, and
-   while the video's own track isn't the one that's on.
+   while the video's own track isn't the one that's on. The thread stops before the player reads the track itself: two readers would each miss what the other took.
    **Before it's asked for** (`BorrowMixRules.early`): the first of the viewer's languages that another copy has and the video doesn't is opened
    and loaded a little, once per video, after 15 seconds of playing with 30 seconds of video loaded. Only on a connection that doesn't count its data,
    only from the list of streams the page already has, and only copies marked as ready there: nothing is looked up and no download is started for it.
+   When the phone goes over to mobile data meanwhile, it stops.
 5. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from

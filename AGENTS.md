@@ -372,6 +372,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   didn't take has to be offered again as the same buffer. A new language or timing is one more voice that rises while the last sinks: never change a voice's place.
   `MixRing` goes by frames of the copy's own file; `laterUs` is only added where it's read. With the mixer the page's
   answer SWITCH only sets `offer`: nothing but `takeOffer` closes the player. What loads before it's asked for passes `early`, and the page then looks nothing up.
+  A borrowed track has one reader: call `BorrowMix.close()` before the player selects its slot, `own()` only mutes it.
 - **Subtitles on jump back** (`ReplaySubtitles.kt`, `PlayerTrackController.replayJump`, `ReplaySubtitlesSpec.lean`): only the ±10 s
   step starts one, and it ends at a place in the video. Nothing in it may save a choice or load the video again
   (`mayReloadText`). `subtitleFileOn` leaves a replay's file out, so sync and casting don't take it for the viewer's

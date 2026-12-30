@@ -189,7 +189,8 @@ class BorrowedAudio(
             Log.w(TAG, "${which.format.sampleMimeType} can't be mixed")
             if (which === track && mixed) {
                 val name = has?.name ?: "borrowed"
-                stop()
+                // (another language they picked since goes on being looked for, as in [lost])
+                if (asking?.isActive != true) stop()
                 drop()
                 prefs.borrowed = null
                 host.flash("The $name audio doesn't play on this device. Back to the video's own", 5000)
@@ -1012,16 +1013,23 @@ class BorrowedAudio(
     private fun mixIn(exo: ExoPlayer, which: BorrowTrack): Boolean {
         warmSince = 0
         val can = canMix(exo, which)
-        if (can) mix?.play(which) else mix?.own()
+        // (the player reads it itself then, and there's only ever one reader: `never_both`)
+        if (can) mix?.play(which) else mix?.close()
         if (can || mixed) mixed(can)
         return can
     }
 
     /** What the player reads can't be mixed any more (a receiver decodes it now, say), so it changes to the track itself */
     private fun unmix(exo: ExoPlayer) {
+        // (turning to the track is a choice of its own: another viewer, or 18+ off since then)
+        if (!stillAllowed()) {
+            if (asking?.isActive != true) stop()
+            drop()
+            return
+        }
         val group = sources?.activeSlotId?.let { id -> exo.currentTracks.groups.firstOrNull { it.mediaTrackGroup.id == id } } ?: return
         Log.i(TAG, "no longer mixed")
-        mix?.own()
+        mix?.close()
         mixed = false
         choose(exo, TrackSelectionOverride(group.mediaTrackGroup, 0))
     }
@@ -1186,6 +1194,8 @@ class BorrowedAudio(
 
     /** What isn't heard doesn't load for ever */
     private fun idle(exo: ExoPlayer) {
+        // (a pick waits for it when it's the same language, and stops it otherwise)
+        if (aheadJob?.isActive == true && !BorrowMixRules.goesOn(freeLine(), asked = asking?.isActive == true)) dropAhead()
         val which = track
         if (warmSince > 0 && (which == null || mixed || !BorrowMixRules.warm(freeLine(), now() - warmSince))) {
             warmSince = 0

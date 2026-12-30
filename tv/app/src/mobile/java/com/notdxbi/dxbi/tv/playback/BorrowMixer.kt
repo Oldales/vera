@@ -21,6 +21,8 @@ interface MixSource {
     val ring: MixRing?
     /** Nothing more comes */
     val ended: Boolean
+    /** It's known to have nothing somewhere in these frames */
+    fun lacks(from: Long, to: Long): Boolean
     fun shape(shape: MixShape?)
     fun at(frame: Long, hurry: Boolean)
 }
@@ -40,9 +42,10 @@ class MixBlend {
 
     @Volatile private var wanted: MixSource? = null
     @Volatile private var on = false
-    /** What goes to the speaker is the other copy's alone */
-    @Volatile var full = false
-        private set
+    /** Whose sound went out alone in the last piece */
+    @Volatile private var loud: MixSource? = null
+    /** What goes to the speaker is the other copy's alone, and it's the one that is wanted */
+    val full: Boolean get() = on && loud.let { it != null && it === wanted }
 
     private var shape: MixShape? = null
     private var target: Voice? = null
@@ -55,8 +58,8 @@ class MixBlend {
     private var own = ShortArray(0)
 
     fun play(source: MixSource) { wanted = source; on = true }
-    fun own() { on = false; full = false }
-    fun forget(source: MixSource) { if (wanted === source) { on = false; full = false; wanted = null } }
+    fun own() { on = false; loud = null }
+    fun forget(source: MixSource) { if (wanted === source) { on = false; loud = null; wanted = null } }
 
     fun shape(to: MixShape?) {
         if (to != shape) {
@@ -64,6 +67,7 @@ class MixBlend {
             target = null
             others.clear()
             counted = UNKNOWN
+            loud = null
         }
         wanted?.shape(to)
     }
@@ -118,7 +122,9 @@ class MixBlend {
         val first = first(us)
         aim(first, frames)
         val target = target ?: return false
-        val waits = BorrowMixRules.waits(on, goal(target, first, frames), fresh, spent || target.source.ended, heldMs)
+        val at = first - target.later
+        val nothing = target.source.ended || target.source.lacks(at, at + frames + shape!!.fade)
+        val waits = BorrowMixRules.waits(on, goal(target, first, frames), fresh, spent || nothing, heldMs)
         if (!waits && heldMs >= BorrowMixRules.WAIT_MS) spent = true
         return waits
     }
@@ -139,7 +145,7 @@ class MixBlend {
             if (up) { target!!.gain = fade; target.begun = true }
         }
         if (others.isEmpty() && (target == null || target.gain == 0 && !up)) {
-            full = false
+            loud = null
             out.put(input)
             return
         }
@@ -156,7 +162,8 @@ class MixBlend {
         if (own.size < frames * n) own = ShortArray(frames * n)
         input.asShortBuffer().get(own, 0, frames * n)
         input.position(input.position() + frames * 2 * n)
-        val alone = target != null && others.isEmpty() && up && target.gain == fade
+        // (its thread can have begun anew since `up`: then it has less than that, or nothing)
+        val alone = target != null && others.isEmpty() && up && target.gain == fade && target.there >= frames
         if (alone) {
             for (i in 0 until frames * n) out.putShort(target!!.samples[i])
         } else for (f in 0 until frames) {
@@ -178,7 +185,7 @@ class MixBlend {
             }
         }
         if (target?.gain == fade) spent = false
-        full = on && target?.gain == fade
+        loud = if (target?.gain == fade) target.source else null
     }
 
     private companion object { const val UNKNOWN = Long.MIN_VALUE }
@@ -205,6 +212,7 @@ class BorrowMixer(
         override val laterUs: Long get() = of.track.laterUs
         override val ring: MixRing? get() = of.ring
         override val ended: Boolean get() = of.ended || of.over
+        override fun lacks(from: Long, to: Long) = of.lacks(from, to)
         override fun shape(shape: MixShape?) { if (of.shape != shape) of.shape = shape }
         override fun at(frame: Long, hurry: Boolean) = of.at(frame, hurry)
     }

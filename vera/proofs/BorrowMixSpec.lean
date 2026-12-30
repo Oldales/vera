@@ -306,4 +306,92 @@ def warm (freeLine : Bool) (sinceMs : Nat) : Bool := decide (sinceMs < if freeLi
 theorem it_ends (freeLine : Bool) (sinceMs : Nat) (h : 60000 ≤ sinceMs) : warm freeLine sinceMs = false := by
   unfold warm; cases freeLine <;> simp <;> omega
 
+/-- The connection can change while it loads. On one that counts its data it goes on only for a viewer who has asked by now. -/
+def goesOn (freeLine asked : Bool) : Bool := freeLine || asked
+
+theorem stops_on_mobile_data : goesOn false false = false := rfl
+theorem never_taken_from_who_asked (freeLine : Bool) : goesOn freeLine true = true := by cases freeLine <;> rfl
+
+/-! ## 8. A hole in the other copy
+
+  What's decoded is one stretch without a gap, `start` to `stop`; the mixer is at `need`. A hole shorter than a fade is silence: the
+  video's own couldn't come and go in it. In a longer one the video's own is heard, so what comes after it begins a new stretch,
+  and only once the mixer is through with the last. -/
+
+def silent (fade hole : Nat) : Bool := decide (hole ≤ fade)
+
+def beginsAnew (stop need : Nat) : Bool := decide (stop ≤ need)
+
+/-- Nothing that was still to be heard is thrown away, however close two holes are. -/
+theorem nothing_lost (stop need frame : Nat) (h : beginsAnew stop need = true) (hf : frame < stop) : frame < need := by
+  simp [beginsAnew] at h; omega
+
+/-- A known hole, `a` to `b`, reaches into the frames from `at` up to `to` -/
+def lacks (a b start stop : Nat) : Bool := decide (a < stop) && decide (start < b)
+
+/-- After a jump nobody waits for a piece with a hole in it or within a fade after it (it counts as `spent`): there can't ever be enough. -/
+theorem waiting_would_be_for_nothing (want : Bool) (a b start frames full there : Nat) (hl : lacks a b start (start + frames + full) = true)
+    (ht : there ≤ a - start) (hp : 0 < frames + full) : goal want there frames full = false := by
+  simp [lacks] at hl; simp [goal]; intros; omega
+
+/-! ### Sound that slipped
+
+  Pieces are placed by counting. A piece that is missing in the file moves all that follow, by less than what a real gap is told from
+  (`far`), and then their times stay off by as much. Times that are only rounded or uneven come back within a few pieces. -/
+
+/-- How many pieces in a row are off by more than `slip` -/
+def row (slip off before : Nat) : Nat := if slip < off then before + 1 else 0
+
+def torn (far few off inRow : Nat) : Bool := decide (far < off) || decide (few ≤ inRow)
+
+def rows (slip : Nat) (offs : List Nat) : Nat := offs.foldl (fun n off => row slip off n) 0
+
+theorem rounded_times_never_tear (slip far few : Nat) (offs : List Nat) (off : Nat) (hs : slip ≤ far) (hf : 0 < few)
+    (h : off ≤ slip) : torn far few off (rows slip (offs ++ [off])) = false := by
+  have : rows slip (offs ++ [off]) = 0 := by
+    unfold rows; rw [List.foldl_append]; simp [row]; omega
+  rw [this]; simp [torn]; omega
+
+theorem a_slip_that_stays_is_found (slip far off : Nat) (h : slip < off) : ∀ few, torn far few off (rows slip (List.replicate few off)) = true := by
+  have go : ∀ n b, (List.replicate n off).foldl (fun n off => row slip off n) b = b + n := by
+    intro n
+    induction n with
+    | zero => intro b; rfl
+    | succ n ih => intro b; simp only [List.replicate_succ, List.foldl_cons]; rw [ih]; unfold row; simp [h]; omega
+  intro few
+  unfold rows; rw [go]; simp [torn]
+
+/-! ## 9. One reader
+
+  The decoder beside the player and the player itself read the borrowed track by the same place in it. With both at once each would
+  miss what the other took. -/
+
+structure Reads where
+  beside : Bool
+  player : Bool
+  deriving DecidableEq
+
+def reads : Way → Reads
+  | .mixed => { beside := true, player := false }
+  | .track => { beside := false, player := true }
+
+theorem never_both (w : Way) : ((reads w).beside && (reads w).player) = false := by cases w <;> rfl
+
+/-- What's read can't be mixed any more. Turning to the borrowed track is a choice of its own, so it is asked once more whether this
+    viewer may have it (18+, another viewer); if not, the video's own goes on and nobody reads the other. -/
+def unmix (allowed : Bool) : Reads := if allowed then reads .track else { beside := false, player := false }
+
+theorem never_turned_to_unasked : (unmix false).player = false := rfl
+theorem the_decoder_always_stops (allowed : Bool) : (unmix allowed).beside = false := by cases allowed <;> rfl
+
+/-! ## 10. What counts as heard
+
+  The next episode goes on in the language that's heard. `loud`: whose sound went out alone in the last piece. -/
+
+def heard (on : Bool) (wanted loud : Option Nat) : Bool := on && loud.isSome && loud == wanted
+
+/-- Another language was picked and nothing of it came yet: it isn't the last one's sound that makes it heard. -/
+theorem not_by_the_last_one (on : Bool) (a b : Nat) (h : a ≠ b) : heard on (some b) (some a) = false := by
+  simp [heard, h]
+
 end BorrowMix

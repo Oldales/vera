@@ -116,6 +116,8 @@ class BorrowMixerTest {
         var asked = 0L
         var hurried = false
         override fun shape(shape: MixShape?) = Unit
+        var hole = LongRange.EMPTY
+        override fun lacks(from: Long, to: Long) = !hole.isEmpty() && hole.first < to && from <= hole.last
         override fun at(frame: Long, hurry: Boolean) { asked = frame; hurried = hurry }
         fun has(from: Long, to: Long) = apply {
             ring!!.restart(from)
@@ -266,6 +268,61 @@ class BorrowMixerTest {
         assertFalse("nothing more comes", b.waits(1_000_000, 1024, 0))
     }
 
+    @Test fun `another one that is picked isn't heard by the last one's sound`() {
+        val b = blend()
+        val french = Copy().has(0, 48_000)
+        b.play(french)
+        b.go(0)
+        assertTrue(b.full)
+        val spanish = Copy()
+        b.play(spanish)
+        assertFalse("nothing of it came yet", b.full)
+        b.go(1024)
+        assertFalse(b.full)
+        b.play(french)
+        b.go(2048)
+        assertTrue(b.full)
+        b.shape(null)
+        assertFalse("a receiver gets the video's own", b.full)
+    }
+
+    @Test fun `what its thread throws away in between isn't played from before`() {
+        // (at each of the times the mixer looks at the ring within one piece)
+        for (look in 1..3) {
+            val b = blend()
+            val copy = Copy().has(0, 48_000)
+            var looks = -1_000
+            val racing = object : MixSource by copy {
+                override val ring: MixRing? get() { if (++looks == look) copy.ring!!.restart(200_000); return copy.ring }
+            }
+            b.play(racing)
+            b.go(0)
+            b.go(1024).forEachIndexed { i, v -> assertEquals(dub(1024L + i), v) }
+            looks = 0
+            val out = b.go(2048)
+            assertTrue(looks >= look)
+            val stale = out.withIndex().count { (i, v) -> v == dub(1024L + i) }
+            assertEquals("look $look: the last piece once more", 0, stale)
+            assertTrue("look $look: the video's own", out.all { it == ownLevel })
+            assertTrue(b.go(3072).all { it == ownLevel })
+        }
+    }
+
+    @Test fun `after a jump into a hole nobody waits`() {
+        val b = blend()
+        val copy = Copy().has(0, 48_000)
+        b.play(copy)
+        b.go(0)
+        b.flush()
+        assertTrue(b.waits(2_000_000, 1024, 0))
+        copy.hole = 90_000L until 120_000L
+        assertFalse(b.waits(2_000_000, 1024, 0))
+        copy.hole = 96_000L + 1024 + fade - 1 until 120_000L
+        assertFalse("there's never enough before it", b.waits(2_000_000, 1024, 0))
+        copy.hole = 96_000L + 1024 + fade until 120_000L
+        assertTrue(b.waits(2_000_000, 1024, 0))
+    }
+
     @Test fun `another kind of output begins anew`() {
         val b = blend()
         val copy = Copy().has(0, 48_000)
@@ -283,15 +340,15 @@ class BorrowMixerTest {
 
     // ---- Between the player and its output, with a real track
 
-    /** Sound of [seconds], in pieces of 1536 frames; [hole]: nothing there, in frames */
-    private class File(private val seconds: Int, private val hole: LongRange = LongRange.EMPTY) : BorrowReader {
+    /** Sound of [seconds], in pieces of 1536 frames; [holes]: nothing there, in frames */
+    private class File(private val seconds: Int, private vararg val holes: LongRange) : BorrowReader {
         private var at = 0L
         override val ended get() = at >= seconds * 48_000L
         override fun seek(timeUs: Long) { at = timeUs * 48_000 / 1_000_000 / 1536 * 1536 }
         override fun read(aheadMs: Long): List<BorrowSample> = buildList {
             repeat(20) {
                 if (ended) return@buildList
-                if (at !in hole) add(BorrowSample(at * 1_000_000 / 48_000, ByteBuffer.allocate(8).putLong(at).array()))
+                if (holes.none { at in it }) add(BorrowSample(at * 1_000_000 / 48_000, ByteBuffer.allocate(8).putLong(at).array()))
                 at += 1536
             }
         }
@@ -378,6 +435,11 @@ class BorrowMixerTest {
             }
         }
 
+        fun until0(what: () -> Boolean) {
+            val began = System.nanoTime()
+            while (!what()) { assertTrue("it never came", System.nanoTime() - began < 5_000_000_000); Thread.sleep(2) }
+        }
+
         fun jump(track: BorrowTrack, frame: Long) {
             track.seek(frame * 1_000_000 / 48_000)
             sink.flush()
@@ -435,7 +497,7 @@ class BorrowMixerTest {
     }
 
     @Test fun `where the other copy has nothing the video's own is heard`() = with(Playing()) {
-        val track = track(File(60, hole = 48_000L * 3..48_000L * 5))
+        val track = track(File(60, 48_000L * 3..48_000L * 5))
         mixer.play(track)
         until { mixer.heard }
         until { at > 48_000L * 7 }
@@ -443,6 +505,63 @@ class BorrowMixerTest {
         assertTrue(out.subList(48_000 * 3 + 3_000, 48_000 * 5 - 3_000).all { it == ownLevel })
         assertTrue(mixer.heard)
         assertEquals(dub(at - 1), out.last())
+    }
+
+    /** What is heard is the dub in its place, the video's own, or a fade between them; how much is the video's own alone */
+    private fun ownIn(out: List<Int>, from: Int, to: Int): Int {
+        for (i in from until to) {
+            val dub = dub(i.toLong())
+            assertTrue("frame $i: ${out[i]}, the dub is $dub", out[i] in minOf(dub, ownLevel)..maxOf(dub, ownLevel))
+        }
+        return out.subList(from, to).count { it == ownLevel }
+    }
+
+    @Test fun `in a short hole the video's own is heard too, and nothing between two of them is lost`() = with(Playing()) {
+        // a quarter of a second, a tenth later 60 ms more, and one piece alone
+        val track = track(File(60, 48_000L * 3 until 48_000L * 3 + 12_000, 48_000L * 3 + 18_000 until 48_000L * 3 + 21_000, 48_000L * 6 until 48_000L * 6 + 1))
+        mixer.play(track)
+        until { mixer.heard }
+        val began = at.toInt()
+        while (at < 48_000L * 8) { piece(); Thread.sleep(4) }
+        val out = speaker.left()
+        val all = ownIn(out, began, out.size)
+        assertTrue("the video's own in all of them: $all", all in 12_000..30_000)
+        assertTrue("never silence", (began until out.size).none { out[it] == 0 && dub(it.toLong()) != 0 && abs(out[it] - out[it - 1]) > 2_000 })
+        val between = (48_000 * 3 + 13_000 until 48_000 * 3 + 18_000).count { out[it] == dub(it.toLong()) }
+        assertTrue("the sound between two holes is heard: $between", between > 500)
+        assertTrue(out.subList(48_000 * 5, 48_000 * 6 - 3_000).withIndex().all { (i, v) -> v == dub(48_000L * 5 + i) })
+        assertTrue(out.subList(48_000 * 7, 48_000 * 8 - 1_024).withIndex().all { (i, v) -> v == dub(48_000L * 7 + i) })
+    }
+
+    @Test fun `a slip that stays is found, times that are uneven aren't`() {
+        var inRow = 0
+        for (off in listOf(0L, 400, 1_000, 12_000, 12_000, 11_000, 900, 20_000, 20_000, 20_000, 0)) {
+            inRow = BorrowMixRules.row(off, inRow)
+            assertFalse(BorrowMixRules.torn(off, inRow))
+        }
+        repeat(BorrowMixRules.SLIP_PIECES - 1) { inRow = BorrowMixRules.row(21_333, inRow); assertFalse(BorrowMixRules.torn(21_333, inRow)) }
+        assertTrue(BorrowMixRules.torn(21_333, BorrowMixRules.row(21_333, inRow)))
+        assertTrue(BorrowMixRules.torn(40_001, 1))
+    }
+
+    @Test fun `once it's closed the player may read the track itself, and it can begin again`() = with(Playing()) {
+        val track = track(File(60))
+        mixer.play(track)
+        until { mixer.heard }
+        sink.configure(kind, 0, null)
+        mixer.close()
+        assertFalse(mixer.heard)
+        until0 { decoder!!.released }
+        val turn = track.turn
+        // (the player's output is samples again: nobody beside it wakes up)
+        sink.configure(raw, 0, null)
+        Thread.sleep(150)
+        assertEquals("nobody else reads it", turn, track.turn)
+        track.prime(at * 1_000_000 / 48_000 + 1)
+        mixer.play(track)
+        until { mixer.heard }
+        repeat(5) { piece(); Thread.sleep(3) }
+        assertEquals(dub(at - 1), speaker.left().last())
     }
 
     @Test fun `one that can't be decoded is told, and the video's own goes on`() = with(Playing(fails = true)) {
@@ -495,6 +614,8 @@ class BorrowMixerTest {
             BorrowMixRules.early(mixer = true, free, low, playing, played, ahead, done, busy)
         assertTrue(early())
         assertFalse(early(free = false) || early(low = true) || early(playing = false) || early(played = 14_999) || early(ahead = 29_999) || early(done = true) || early(busy = true))
+        assertTrue(BorrowMixRules.goesOn(free = true, asked = false) && BorrowMixRules.goesOn(free = false, asked = true))
+        assertFalse("Wi-Fi went while it loaded", BorrowMixRules.goesOn(free = false, asked = false))
         assertTrue(BorrowMixRules.warm(true, 59_999) && !BorrowMixRules.warm(true, 60_000) && !BorrowMixRules.warm(false, 10_000))
     }
 

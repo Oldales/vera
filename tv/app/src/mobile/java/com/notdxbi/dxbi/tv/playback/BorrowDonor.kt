@@ -63,7 +63,7 @@ class MixRing(val shape: MixShape, private val size: Int = shape.rate * SECONDS)
     @Synchronized
     fun restart(at: Long) { from = max(0, at); to = from }
 
-    /** What follows on; null: silence */
+    /** What follows on; null: silence, for a hole too short to fade in and out of */
     @Synchronized
     fun add(more: ShortArray?, skip: Int, frames: Int) {
         var done = 0
@@ -240,6 +240,11 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
 
     val over: Boolean get() = closed
 
+    /** The last hole that was found since it began to read here, in frames of the file */
+    @Volatile private var hole = LongRange.EMPTY
+
+    fun lacks(from: Long, to: Long): Boolean = hole.let { !it.isEmpty() && it.first < to && from <= it.last }
+
     /** The mixer is at [frame]. [hurry]: it lacks what comes there. */
     fun at(frame: Long, hurry: Boolean) {
         need = frame
@@ -276,6 +281,8 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
         private var firstUs = 0L
         private var taken = 0L
         private var next = 0L
+        /** Pieces in a row whose times aren't where counting puts them */
+        private var slipped = 0
 
         fun go() {
             while (!closed) {
@@ -284,6 +291,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                 var ring = ring
                 if (ring == null || ring.shape != shape) {
                     ring = MixRing(shape)
+                    hole = LongRange.EMPTY
                     this@BorrowDonor.ring = ring
                     // (what was read already has to come once more)
                     if (turn >= 0) track.again()
@@ -291,9 +299,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                 }
                 val now = track.turn
                 if (now != turn) begin(now, ring, shape)
-                val at = need
-                if (!met && at >= asked - shape.rate / 2 && at <= asked + 3L * shape.rate) met = true
-                val here = if (met) at else asked
+                val here = here(shape)
                 val lack = met && here > ring.to
                 val from = if (ring.holds(here)) here else ring.from
                 if (!lack && !ring.empty && ring.to >= from + AHEAD_S * shape.rate) { drain(ring, shape); rest(); continue }
@@ -315,6 +321,12 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
 
         private fun rest() = LockSupport.parkNanos(REST_NS)
 
+        private fun here(shape: MixShape): Long {
+            val at = need
+            if (!met && at >= asked - shape.rate / 2 && at <= asked + 3L * shape.rate) met = true
+            return if (met) at else asked
+        }
+
         private fun begin(now: Int, ring: MixRing, shape: MixShape) {
             turn = now
             asked = shape.frames(track.askedUs)
@@ -322,6 +334,8 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
             ended = false
             decoder.reset()
             change = null
+            slipped = 0
+            hole = LongRange.EMPTY
             // (what's there goes on; the same sound read once more is passed over)
             if (!ring.holds(asked)) ring.restart(0)
         }
@@ -332,8 +346,11 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
 
         private fun add(pcm: CastPcm, ring: MixRing, shape: MixShape) {
             if (pcm.channels < 1 || pcm.rate < 1 || pcm.samples.isEmpty()) return
-            // (files round their times, so it goes by counting: `place` in the proof)
-            if (change == null || rate != pcm.rate || channels != pcm.channels || abs(pcm.timeUs - (firstUs + taken * 1_000_000 / rate)) > TORN_US) {
+            // (files round their times, so it goes by counting: `place` and `torn` in the proof)
+            val off = if (change == null) 0 else abs(pcm.timeUs - (firstUs + taken * 1_000_000 / rate))
+            slipped = BorrowMixRules.row(off, slipped)
+            if (change == null || rate != pcm.rate || channels != pcm.channels || BorrowMixRules.torn(off, slipped)) {
+                slipped = 0
                 rate = pcm.rate
                 channels = pcm.channels
                 change = MixChange(rate, channels, shape)
@@ -345,11 +362,17 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
             taken += pcm.samples.size / pcm.channels
             val frames = more.size / shape.channels
             if (frames == 0) return
-            if (ring.empty) ring.restart(if (next > asked && next - asked <= SILENT_S * shape.rate) asked else next)
+            if (ring.empty) {
+                // (just after a jump a moment of silence isn't noticed, and the video's own for that long would be)
+                val soon = next > asked && next - asked <= BEGIN_S * shape.rate
+                if (next > asked && !soon) hole = asked until next
+                ring.restart(if (soon) asked else next)
+            }
             val gap = next - ring.to
-            if (gap > SILENT_S * shape.rate) {
-                // (the copy has nothing there: the video's own is heard until it does)
-                while (!closed && track.turn == turn && ring.there(need) > shape.fade) rest()
+            if (gap > (if (ring.empty) BEGIN_S * shape.rate else shape.fade.toDouble())) {
+                // (the copy has nothing there: the video's own is heard until it does. First the mixer has to be through with what's here.)
+                hole = ring.to until next
+                while (!closed && track.turn == turn && this@BorrowDonor.shape == shape && here(shape) < ring.to) rest()
                 ring.restart(next)
             } else if (gap > 0) ring.add(null, 0, gap.toInt())
             val skip = (ring.to - next).coerceIn(0, frames.toLong()).toInt()
@@ -360,9 +383,8 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
 
     private companion object {
         const val AHEAD_S = 2
-        /** A shorter gap in the copy is silence */
-        const val SILENT_S = 0.5
-        const val TORN_US = 40_000L
+        /** Less than this missing where it begins to be read is silence */
+        const val BEGIN_S = 0.1
         const val REST_NS = 25_000_000L
     }
 }
