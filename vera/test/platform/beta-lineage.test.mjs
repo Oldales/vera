@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { betasBefore, contains, describe, missingWork, namedDrops } from '../../beta-lineage.mjs';
+import { PUBLISH_NEEDS, betasBefore, canStillPublish, contains, describe, missingWork, namedDrops } from '../../beta-lineage.mjs';
 
 // vera/beta-lineage.mjs: a beta holds all of main and all of the beta before it (BetaLineageSpec.lean)
 
@@ -69,12 +69,12 @@ test('a pull request merged into another one counts once that one is in (#196 in
   git('checkout', '-q', 'main');
   writeFileSync(join(cwd, 'part'), 'part, squashed with the rest\n');
   const squash = commit('rest', 'Plan (#198)');
-  const pr = (merge_commit_sha, ref, merged_at) => [{ merged_at, merge_commit_sha, base: { ref } }];
-  const pullsOf = async () => pr(inner, 'plan', '2026-12-29T13:00:00Z');
+  const pr = (merge_commit_sha, ref, merged_at, head = inner) => [{ merged_at, merge_commit_sha, base: { ref }, head: { sha: head } }];
+  const pullsOf = async () => pr(inner, 'plan', '2026-12-29T13:00:00Z', part);
   const ask = (outer) => missingWork({ have: 'main', want: 'plan', cwd, pullsOf, pullsFrom: async (branch) => (branch === 'plan' ? outer : assert.fail(branch)) });
   assert.deepEqual(await ask(pr(squash, 'main', '2026-12-30T13:00:00Z')), []);
   assert.equal((await ask(pr(squash, 'main', null))).length, 1, 'the outer one is still open');
-  assert.equal((await ask(pr(squash, 'main', '2026-12-28T13:00:00Z'))).length, 1, 'the outer one was merged before this one came into its branch');
+  assert.equal((await ask(pr(squash, 'main', '2026-12-31T13:00:00Z', squash))).length, 1, 'the branch was reset and used again for something else');
   assert.equal((await ask(pr(inner, 'plan', '2026-12-30T13:00:00Z'))).length, 1, 'answers in a circle end');
 });
 
@@ -103,9 +103,25 @@ test('something is left out only when it is named', async (t) => {
   const two = commit('two');
   assert.deepEqual((await missingWork({ have: 'main', want: 'feature', cwd, pullsOf: noPulls, drops: [one.slice(0, 8)] })).map((c) => c.sha), [two]);
   git('checkout', '-q', '-b', 'beta/next', 'main');
-  commit('next', `Next beta\n\nBeta-drops: ${two.slice(0, 10)} he didn't like it\nBeta-drops: all`);
+  commit('next', `Next beta\n\nBeta-drops: ${two.slice(0, 10)} he didn't like it\nBeta-drops: all\nWe talked about Beta-drops: ${one} here`);
   assert.deepEqual(namedDrops('HEAD', 'feature', cwd), [two.slice(0, 10)], 'a word that is no commit drops nothing');
   assert.deepEqual((await missingWork({ have: 'HEAD', want: 'feature', cwd, pullsOf: noPulls })).map((c) => c.sha), [one]);
+});
+
+test('one line can name several, with commas or spaces, before the reason', (t) => {
+  const { cwd, git, commit } = repo(t);
+  const from = git('rev-parse', 'HEAD');
+  commit('next', 'Next\n\nBeta-drops: abc1234, def5678 0123abcd too slow on his TV, see 7654321\nbeta-drops: fedcba9');
+  assert.deepEqual(namedDrops('HEAD', from, cwd), ['abc1234', 'def5678', '0123abcd', 'fedcba9']);
+});
+
+test('a run with a failed test is not waited for, one that is only slow is', () => {
+  const job = (name, status = 'completed', conclusion = 'success') => ({ name, status, conclusion });
+  assert.equal(canStillPublish([]), true);
+  assert.equal(canStillPublish([job('check'), job('android-tests', 'in_progress', null), job('ios', 'in_progress', null)]), true);
+  assert.equal(canStillPublish([job('check'), job('android-tests', 'completed', 'failure'), job('ios', 'in_progress', null)]), false);
+  assert.equal(canStillPublish([job('js-tests', 'completed', 'cancelled')]), false);
+  assert.equal(canStillPublish([job('ios', 'completed', 'failure'), job('publish', 'in_progress', null)]), true, 'the iPhone never holds up the others');
 });
 
 test('a GitHub that does not answer fails the check instead of passing it', async (t) => {
@@ -125,12 +141,19 @@ test('held against the newest beta out and those still being built from other br
   assert.deepEqual(betasBefore({ tags: [], runs: [], run: 1, offset: 300, branch: 'main' }), []);
 });
 
+test('the runs are read before the tags, so a beta that comes out in between is seen', () => {
+  const js = readFileSync(new URL('../../beta-lineage.mjs', import.meta.url), 'utf8');
+  const order = ['actions/workflows/beta.yml/runs', 'refs/tags/beta-*:refs/tags/beta-*', '"tag", "--list"'].map((s) => js.indexOf(s));
+  assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), `${order}`);
+});
+
 test('beta.yml checks it before anything is built, with the whole history', () => {
   const yml = readFileSync(new URL('../../../.github/workflows/beta.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const check = yml.slice(yml.indexOf('\n  check:\n'), yml.indexOf('\n  js-tests:\n'));
   assert.match(check, /fetch-depth: 0\n/);
   assert.match(check, /permissions:\n {6}contents: read\n {6}actions: read\n {6}pull-requests: read\n/);
   assert.match(check, /node vera\/beta-lineage\.mjs --repo "\$GITHUB_REPOSITORY" --run "\$GITHUB_RUN_NUMBER" --offset "\$VERA_BETA_RUN_OFFSET" --branch "\$GITHUB_REF_NAME" --drops "\$DROPS"/);
+  assert.ok(yml.includes(`\n    needs: [${PUBLISH_NEEDS.join(', ')}]\n`), 'what publish waits for');
   assert.match(check, /DROPS: \$\{\{ inputs\.drops \}\}/);
   for (const job of ['js-tests', 'android-tests', 'android-mobile', 'android-tv', 'ios']) {
     assert.match(yml, new RegExp(`\\n  ${job}:\\n    needs: \\[check\\]`), `${job} waits for the check`);
