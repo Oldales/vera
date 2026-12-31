@@ -121,6 +121,22 @@ describe("one playback", () => {
     assert.deepEqual([line.seconds, line.end], [600, T + 10 * M]);
   }));
 
+  test("it is saved every half a minute while it plays, whether or not anything flushes", with_(async (dev) => {
+    dev.open("p1");
+    let played = dev.play("p1", 6 * M);
+    await dev.quiet();
+    const seconds = async () => (await dev.lines()).map((line) => line.seconds);
+    const [first] = await seconds();
+    assert.ok(first >= 330 && first <= 360, `${first} s`);
+    played = dev.play("p1", 5 * M, { from: played });
+    await dev.quiet();
+    assert.ok((await seconds())[0] >= first + 270);
+    await dev.start(); // (the app was killed: at most half a minute is gone)
+    dev.clock += 11 * M;
+    await dev.rec.closeStale();
+    assert.ok((await seconds())[0] >= 630);
+  }));
+
   test("a flush saves it while it plays, and what comes after the close is ignored", with_(async (dev) => {
     dev.open("p1");
     let played = dev.play("p1", 6 * M);
@@ -183,7 +199,7 @@ describe("one playback", () => {
     dev.rec.diaryClose({ playbackId: "p1", playedMs: -5, timeMs: "x" });
     await dev.quiet();
     const [line] = await dev.lines();
-    assert.deepEqual([line.seconds, line.name, "duration" in line, "season" in line], [600, "", false, false]);
+    assert.deepEqual([line.seconds, line.name, "duration" in line, "season" in line], [600, "Film", false, false], "(its name from the title's details)");
   }));
 });
 
@@ -436,7 +452,7 @@ describe("a line that is over while it plays", () => {
       await dev.flush();
       const [{ rawId }] = await dev.lines();
       await dev.store.remove("main", [rawId]);
-      played = dev.play(`p${retry}`, M, { from: played });
+      played = dev.play(`p${retry}`, 20 * S, { from: played }); // (less than the time between two saves)
       dev.close(`p${retry}`, played, { retry });
       await dev.quiet();
       assert.deepEqual([await dev.lines(), await dev.entries()], [[], []]);
@@ -661,6 +677,42 @@ describe("when saving fails", () => {
     dev.close("p1", 10 * M);
     await dev.rec.closeStale();
     await dev.quiet();
+  }));
+
+  test("Delete all: what is kept of closed ones goes too, and what plays goes on in a new line", with_(async (dev) => {
+    dev.titles.set("tt2", { id: "tt2", type: "movie", name: "Other", genres: ["Drama"] });
+    dev.open("a", { metaId: "tt2", videoId: "tt2", name: "Other" });
+    dev.play("a", 6 * M);
+    dev.close("a", 6 * M, { retry: true });
+    dev.open("k", { viewer: "kid" });
+    dev.play("k", 6 * M);
+    dev.close("k", 6 * M, { retry: true });
+    dev.open("b");
+    dev.play("b", 7 * M);
+    await dev.quiet();
+    await dev.store.deleteAll("main");
+    dev.rec.deleted(["main"]);
+    await dev.quiet();
+    assert.deepEqual((await dev.entries()).sort(), ["b", "k"]);
+    const at = dev.clock;
+    dev.play("b", 8 * M, { from: 7 * M });
+    dev.close("b", 15 * M);
+    await dev.quiet();
+    const lines = await dev.lines();
+    assert.deepEqual(lines.map((row) => [row.viewer, row.titleId, row.start - T, row.seconds]).sort(), [
+      ["kid", "tt1", 6 * M, 360], ["main", "tt1", at + 1 - T, 480]].sort());
+  }));
+
+  test("Delete all on another device: only what began before it", with_(async (dev) => {
+    for (const [id, titleId] of [["a", "tt2"], ["b", "tt3"]]) {
+      dev.open(id, { metaId: titleId, videoId: titleId });
+      dev.play(id, 6 * M);
+      dev.close(id, 6 * M, { retry: true });
+    }
+    await dev.quiet();
+    dev.rec.deleted(["main"], T + 5 * M);
+    await dev.quiet();
+    assert.deepEqual(await dev.entries(), ["b"]);
   }));
 
   test("another account: what played belongs to the one that left", with_(async (dev) => {

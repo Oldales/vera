@@ -21,6 +21,7 @@
   14. The 18+ class of two copies that meet.
   15. A delete that stays on the device (`local`): never one of a line that the server is known to have.
   16. Two viewers merged: the server makes one line of two, a device only reads them as one, and writes past them all.
+  17. A stream judged before its title is known: what may be decided at once, and what is kept for later.
 
   Ids, titles, videos, viewers and devices are numbers here; the JS compares strings the same way (one total order).
 
@@ -971,6 +972,35 @@ def restartAfterDelete (o : Session) (now : Nat) : Session :=
 
 theorem restart_has_new_id (o : Session) (now : Nat) : (restartAfterDelete o now).start ≠ o.start := by
   simp only [restartAfterDelete]; omega
+
+/-! What one report of the native player adds (`playedSince` in `vera/bridge/playback/diary.js`, in milliseconds). `passed`:
+    since the last report, `moved`: how far the place went on, 0 when it went back. -/
+
+def tickGap : Nat := 15000
+
+/-- A gap of 15 s and more is a phone that slept: only a TV can have played on meanwhile, and its place says how long. A
+    report of a pause comes some time after it, and there the place says it too. -/
+def playedSince (passed moved : Nat) (paused cast : Bool) : Nat :=
+  if tickGap ≤ passed then (if cast then min passed moved else 0) else if paused then min passed moved else passed
+
+/-- Never more than the time that passed, whatever is skipped to. -/
+theorem never_more_than_passed (p m : Nat) (paused cast : Bool) : playedSince p m paused cast ≤ p := by
+  unfold playedSince; split <;> split <;> omega
+
+example : playedSince 5000 5000 false false = 5000 ∧ playedSince 5000 3600000 true false = 5000 ∧
+    playedSince 600000 600000 false false = 0 ∧ playedSince 600000 590000 false true = 590000 ∧
+    playedSince 600000 0 true true = 0 := by decide
+
+/-- The close: the page counted `page`, the player itself `player` (0 when it doesn't say, or played on a TV). The recorder
+    adds what the player has more. -/
+def atClose (page player : Nat) : Nat := page + (player - page)
+
+/-- So a page that slept or restarted loses nothing, and nothing counts twice. -/
+theorem close_takes_the_longer (page player : Nat) : atClose page player = max page player := by
+  unfold atClose; omega
+
+theorem close_within_the_time (page player time : Nat) (h : page ≤ time) (h' : player ≤ time) : atClose page player ≤ time := by
+  rw [close_takes_the_longer]; omega
 
 -- ---------------------------------------------------------------------------
 -- 8. Finished, gave up, dropped
@@ -2139,5 +2169,61 @@ example : let ws : List Wipe := [⟨1, 100⟩]
     let row : Rated := ⟨1, none⟩
     let tombstone : Rated := ⟨1, some ⟨80, .clear, 2⟩⟩
     cutRow ws (pullLine (cutRow ws row) tombstone) = ⟨1, none⟩ ∧ pullLine (cutRow ws row) tombstone = tombstone := by decide
+
+-- ---------------------------------------------------------------------------
+-- 17. A stream judged before its title is known
+-- ---------------------------------------------------------------------------
+
+/-! `judged` in `vera/stats/plays.js`. A stream is a list of pieces (lines of its names, folders of its address), a piece a
+    list of words. A word is a marker unless it is one of the title's own (`veraStreamAdultMarked`). `flag`: an addon said
+    18+ of the stream itself, which holds unless the title is 18+ anyway. -/
+
+structure Strm where
+  pieces : List (List Nat)
+  flag : Bool
+
+/-- With `own`, the title's own words. The strictest reading is `own = []`: what is used while the title isn't known. -/
+def pieceMarked (isMarker : Nat → Bool) (own : List Nat) (piece : List Nat) : Bool :=
+  piece.any fun w => isMarker w && !own.contains w
+
+def strmMarked (isMarker : Nat → Bool) (own : List Nat) (s : Strm) : Bool :=
+  s.flag || s.pieces.any (pieceMarked isMarker own)
+
+/-- What is kept of it: the pieces with a marker under the strictest reading. -/
+def keptPieces (isMarker : Nat → Bool) (s : Strm) : List (List Nat) :=
+  s.pieces.filter (pieceMarked isMarker [])
+
+theorem piece_strictest {m : Nat → Bool} {own piece : List Nat} (h : pieceMarked m own piece = true) :
+    pieceMarked m [] piece = true := by
+  simp only [pieceMarked, List.any_eq_true, Bool.and_eq_true] at h ⊢
+  obtain ⟨w, hw, hm, _⟩ := h
+  exact ⟨w, hw, hm, by simp⟩
+
+/-- Without a marker while the title isn't known: without one whatever the title is. Nothing has to be kept. -/
+theorem unmarked_for_every_title (m : Nat → Bool) (own : List Nat) (s : Strm) (h : strmMarked m [] s = false) :
+    strmMarked m own s = false := by
+  cases hs : strmMarked m own s with
+  | false => rfl
+  | true =>
+    simp only [strmMarked, Bool.or_eq_true, List.any_eq_true] at hs
+    simp only [strmMarked, Bool.or_eq_false_iff, List.any_eq_false] at h
+    rcases hs with hs | ⟨piece, hp, hm⟩
+    · simp [hs] at h
+    · exact absurd (piece_strictest hm) (h.2 piece hp)
+
+/-- The kept pieces say the same as the whole stream, once the title is known. -/
+theorem kept_says_the_same (m : Nat → Bool) (own : List Nat) (s : Strm) (hf : s.flag = false) :
+    (keptPieces m s).any (pieceMarked m own) = strmMarked m own s := by
+  rw [Bool.eq_iff_iff]
+  simp only [strmMarked, hf, Bool.false_or, keptPieces, List.any_eq_true, List.mem_filter]
+  constructor
+  · rintro ⟨piece, ⟨hp, _⟩, hm⟩
+    exact ⟨piece, hp, hm⟩
+  · rintro ⟨piece, hp, hm⟩
+    exact ⟨piece, ⟨hp, piece_strictest hm⟩, hm⟩
+
+/-- Names alone aren't enough: a marker that is only in the address is missed (word 7 is the marker). -/
+example : let s : Strm := ⟨[[1, 2], [7]], false⟩
+    strmMarked (· == 7) [] s = true ∧ strmMarked (· == 7) [] ⟨[[1, 2]], false⟩ = false := by decide
 
 end Vera.WatchDiary

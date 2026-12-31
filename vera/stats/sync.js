@@ -169,6 +169,12 @@ export function createDiarySync(host, parts) {
         viewersAre(back, false);
         await told;
       }
+      // (Delete all on another device takes this one's old stats along: legacy.js, only what they counted before it)
+      const skew = await meta("skew", 0);
+      if (isCurrent(snapshot)) for (const { viewer, deletedAt } of viewers) if (deletedAt) {
+        host.stats().veraForget(viewer, { until: deletedAt - skew });
+        parts.recorder.deleted([viewer], deletedAt - skew);
+      }
       return done;
     }
     return broken();
@@ -221,8 +227,11 @@ export function createDiarySync(host, parts) {
     return false;
   };
 
-  // Nothing waits, here or there
-  const upToDate = () => { lastAt = host.now(); };
+  // Nothing waits, here or there. What other devices did for a viewer once is known now
+  const upToDate = () => {
+    lastAt = host.now();
+    parts.opinions.copyOnce(host.viewers().current()?.id);
+  };
 
   // ---- Markers ----
 
@@ -372,6 +381,7 @@ export function createDiarySync(host, parts) {
         await parts.store.sweep();
         if (alive()) await parts.recorder.closeStale();
         if (alive()) await parts.queue.check();
+        if (alive() && !on()) parts.opinions.copyOnce(host.viewers().current()?.id);
       });
     },
     reset() {

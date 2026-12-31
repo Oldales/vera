@@ -25,6 +25,7 @@ import { createPartyController } from "./playback/party-video.js";
 import { createCoreProfile } from "./playback/core-profile.js";
 import { createNextPreparer } from "./playback/next-prepared.js";
 import { createRetryCloseController } from "./playback/retry-close.js";
+import { createPlaybackDiary } from "./playback/diary.js";
 
 export function createPlaybackHandoff({
   host,
@@ -315,7 +316,10 @@ export function createPlaybackHandoff({
     clearTimeout(timer);
   }
 
+  const diary = createPlaybackDiary({ api });
+
   const { closeHandoff } = createRetryCloseController({
+    diary,
     tv,
     native,
     api,
@@ -644,6 +648,7 @@ export function createPlaybackHandoff({
       if (ahead) playback.veraNextPrepared = true;
     }
     session.promotePlaying(nextHandoff);
+    diary.started(nextHandoff, state);
     pending.prepared = nextHandoff;
     tv.partyVideo = new NativeVideo(playback.playbackId, hash, videoId);
     resetPartySeen();
@@ -683,6 +688,7 @@ export function createPlaybackHandoff({
       active.veraPlayedMs = (active.veraPlayedMs || 0) + (now - playingSince);
     }
     active.playingSince = paused ? 0 : now;
+    diary.progress(active, timeMs, durationMs, paused);
     silenceWebPlayer();
     if (active.coreLate) {
       watchCore(active);
@@ -736,7 +742,7 @@ export function createPlaybackHandoff({
       const veraResumed = active?.playbackId === c.playbackId
         ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
         : null;
-      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget, veraOfferOf(c));
+      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget, veraOfferOf(c), c.veraNativePlayedMs);
     } catch (err) {
       console.warn("[dx.bi TV] couldn't read how the player closed", err);
     }
@@ -846,7 +852,7 @@ export function createPlaybackHandoff({
       session.finishRestoring();
       if (closed) {
         stopPartyPoll();
-        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0, info.veraTarget, veraOfferOf(info));
+        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0, info.veraTarget, veraOfferOf(info), info.veraNativePlayedMs);
       } else {
         tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
         startPartyPoll();

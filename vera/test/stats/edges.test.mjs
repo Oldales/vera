@@ -135,7 +135,7 @@ async function synced(body, count = 1) {
       return new Response(JSON.stringify(res.body), { status: res.status });
     },
   });
-  const parts = { recorder: { closeStale: async () => {} } };
+  const parts = { recorder: { closeStale: async () => {} }, opinions: { copyOnce() {} } };
   parts.store = createDiaryStore(io.host, parts);
   parts.queue = createDiaryQueue(io.host, parts);
   parts.sync = createDiarySync(io.host, parts);

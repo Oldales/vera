@@ -43,7 +43,8 @@ async function world(body, options = {}) {
       },
     });
     const parts = {};
-    parts.recorder = { closeStale: async () => { dev.stale = (dev.stale || 0) + 1; } };
+    parts.opinions = { copyOnce() {} };
+    parts.recorder = { closeStale: async () => { dev.stale = (dev.stale || 0) + 1; }, deleted: async (...about) => { (dev.deleted ||= []).push(about); } };
     parts.store = createDiaryStore(io.host, parts);
     parts.queue = createDiaryQueue(io.host, parts);
     parts.sync = createDiarySync(io.host, parts);
@@ -279,6 +280,7 @@ describe("what a sync takes along", () => {
     await phone.idle();
     await tv.sync();
     assert.deepEqual([await seen(phone), await seen(tv), (await server.it.pull()).lines.filter((l) => !C.isTombstone(l))], [[], [], []]);
+    assert.deepEqual(tv.deleted.map(([viewers, until]) => [viewers, server.now - until < M]), [[["main"], true]]);
   }));
 });
 

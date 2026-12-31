@@ -136,6 +136,7 @@ export function createRetryCloseController({
   handOverRefused = () => {},
   takePrepared = () => null,
   coreArrived = async () => {},
+  diary = null,
   loc,
   hist,
   nav,
@@ -532,7 +533,7 @@ export function createRetryCloseController({
     if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
   }
 
-  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null) {
+  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null, playerMs = 0) {
     const tok = Number(nextToken) || 0;
     // (where it played last, not where it began: a cast picked up on the phone goes on there)
     const isCastClose = veraTarget === "Cast";
@@ -575,6 +576,13 @@ export function createRetryCloseController({
     try {
       const logPlayback = closing?.hash === hash && playbackId && closing.playbackId === playbackId ? closing : null;
       veraLogPlayerClose(logPlayback, veraRendered, !!(error || veraFailed || veraLogCode), veraLogCode);
+      // (the line is its viewer's and that video's, wherever the page is by now)
+      if (playbackId && !logPlayback?.pending) {
+        diary?.closed({
+          closing: logPlayback, playbackId, timeMs, durationMs, ended, error, switched: !!veraSwitch,
+          playerMs: Number(playerMs) || 0, creditsAt: [logPlayback?.creditsAt, logPlayback?.veraPlayerCreditsAt],
+        });
+      }
       if (PHONE && logPlayback && typeof setTimeout === "function") setTimeout(() => api.engine.repush(["continue_watching_preview"]), 1500);
       const current = () => session.isActive(closing) && loc.hash === hash &&
         mayWrite(closing) && !closing.takenBack &&

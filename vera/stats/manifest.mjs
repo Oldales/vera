@@ -12,8 +12,10 @@ export const STATS_BLOCKS = {
     "vera/stats/store.js",
   ],
   "vera/stats/recorder": [
+    "vera/stats/finished.js",
     "vera/stats/meta-fetch.js",
     "vera/stats/recorder.js",
+    "vera/stats/plays.js",
   ],
   "vera/stats/sync": [
     "vera/stats/queue.js",
@@ -61,15 +63,23 @@ export const STATS_WIRING = `const veraStats = createVeraStats({
   stats: () => stats,
   search: () => veraSearch,
   signals: () => veraSignals,
+  taste: () => veraTaste,
   watch: () => veraWatch,
   catalog: () => veraCatalog,
   addonServes: (manifest, resource, type, id) => addonServes(manifest, resource, type, id),
   metaUrl: (addon, type, id) => metadataSource.url(addon, "meta", type, id),
   pageState: () => (["board", "search"].includes(currentRoute()) ? core().getState?.(currentRoute()) : null),
+  creditsAt: (videoId) => (window.__dxbi?.skipSegmentsCached?.(videoId) || []).find((one) => one?.type === "credits")?.start || 0,
   tmdbKey: () => apiKey("tmdbKey"),
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),
   streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }),
+  adultStreamText: (stream) => veraAdultStreamText(stream),
+  // Whether one of these addresses is an 18+ addon's; null when Stremio's core can't say which addons there are
+  adultAddons: async (urls) => {
+    const addons = (await core().getState("ctx"))?.profile?.addons;
+    return Array.isArray(addons) ? addons.some((one) => urls.includes(one?.transportUrl) && veraAdultTitleMarked(one.manifest)) : null;
+  },
   fetch: (url, init) => fetch(url, init),
   indexedDB: () => (typeof indexedDB === "undefined" ? null : indexedDB),
   localStorage: () => (typeof localStorage === "undefined" ? null : localStorage),
@@ -78,3 +88,6 @@ export const STATS_WIRING = `const veraStats = createVeraStats({
   log: (...args) => log(...args),
 });
 accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());`;
+
+// The end of the vera/reco/wiring block: the likes are made there, long after veraStats.
+export const STATS_RATINGS_WIRING = `veraSignals.setRatingListener((change) => veraStats.rated(change));`;

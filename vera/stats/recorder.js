@@ -1,17 +1,21 @@
 import { veraDiaryContract } from "./contract.js";
+import { veraFinished } from "./finished.js";
 
 // Turns playback into diary lines.
 //
-// createDiaryRecorder(host, parts). The first three are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics).
+// createDiaryRecorder(host, parts). The second and third are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics);
+// what window.__dxbi.diaryStart is told comes through plays.js.
 //   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub,
-//               streamStubCut })
+//               streamStubCut, fromAdult })
 //     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
 //     build the line. viewer is the one it started for, never the current one later on. streamMarked is
-//     veraStreamAdultMarked's answer when the title's meta was ready; when it wasn't, streamStub is the stream's name,
-//     title and file name (STUB_CHARS) and the line waits as classPending. A name that didn't fit sets streamStubCut: if
+//     veraStreamAdultMarked's answer, when it is the same whatever the title turns out to be or the title's meta was ready;
+//     else streamStub has what of its names holds a marker (STUB_CHARS). A name that didn't fit sets streamStubCut: if
 //     what was kept has no marker in it, the line stays "legacy". The stub is added to the line's streamStubs, never put
 //     over an earlier one: each stream a line was played from is checked, and one marked stream marks the line. More than
-//     STUBS of them: the last one kept is marked cut.
+//     STUBS of them: the last one kept is marked cut. veraAdult is only ever told as true, and the line waits as
+//     classPending until the title's details are there. fromAdult: a promise, whether an 18+ addon gave the stream or the
+//     title. true marks the line. No answer in ANSWER_MS: it stays "legacy".
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
 //     playedMs: what this playback has really played so far. When it is less than before, its counter started again.
 //     Ignored after that playbackId was closed.
@@ -20,7 +24,8 @@ import { veraDiaryContract } from "./contract.js";
 //     playbackId of the same video and viewer. That one's entry takes the place of the old open:<playbackId> in one write.
 //     resumed: restored after a WebView restart; playedMs is then the player's own count, of the whole playback.
 //   flush() -> void
-//     Saves the open session on this device. Never uploads, never throws, and returns before it is saved.
+//     Saves the open session on this device. It is saved every 30 seconds while it plays too: nothing flushes on the web TV
+//     app, or while mpv or VLC plays on Windows. Never uploads, never throws, and returns before it is saved.
 //     store.patchSession answers:
 //       "saved"    open:<playbackId> notes that the line was saved (again), and is only taken away once the line is closed.
 //       "refused"  nothing is lost and nothing new starts. The line and its open:<playbackId> stay as they are, and the next
@@ -34,14 +39,15 @@ import { veraDiaryContract } from "./contract.js";
 //                  saved in open:<playbackId> before anything else, and it too exists from MIN_WATCH_SECONDS on. When
 //                  diaryClose or closeStale saved the line, nothing starts, and the entry goes.
 //     What is told goes one after the other, so an answer is always for the line as it is.
-//     Accepted: a line that wasn't saved yet when Delete all was pressed is only found to be over at its first save, so what
-//     was played until then isn't counted (MIN_WATCH_SECONDS at most, or the time between two flushes).
 //     Accepted: when the stream wasn't checked, a lookup that makes the row clean while it still plays is undone by the next
 //     save, and the line waits for the next lookup.
 //     When a stream turns out to be marked after the line was saved as clean, the save makes the row "legacy" at most
 //     (store.js, Class), so the recorder calls store.reclassify after it, with "adult". The next save is "over" then. The
 //     entry keeps that the line was marked, so an app killed in between does it at the next flush or closeStale.
 //     Accepted: that viewing is then two lines on this device, with the time split between them, and counts as two.
+//   deleted(viewers, until = now) -> Promise<void>
+//                  Delete all, here or on another device: what is kept of sessions from before it goes too, with its titles.
+//                  What plays goes on in a new line.
 //   closeStale() -> Promise<void>
 //     At startup: closes open sessions older than JOIN_MS, by their last saved tick. Their entry stays for a day: Android can
 //     close Vera while a paused video waits in the background, and what is played after that goes on in the same line. Then it
@@ -53,10 +59,10 @@ import { veraDiaryContract } from "./contract.js";
 // Answers are always undefined: nothing in playback may wait for the diary.
 export function createDiaryRecorder(host, parts) {
   const C = veraDiaryContract, { MIN_WATCH_SECONDS, JOIN_MS, GAVE_UP_MS, STUBS, STUB_CHARS, NAME_CHARS } = C.NUMBERS;
-  const DAY = 86400000, MISSED_MS = 30000;
+  const DAY = 86400000, MISSED_MS = 30000, SAVE_MS = 30000, ANSWER_MS = 5000;
   const open = new Map(); // playbackId → what open:<playbackId> keeps (fresh, below)
   let changed = new Set(), over = new Set(), missed = new Map(), asked = new WeakMap();
-  let era = 0, told = Promise.resolve();
+  let era = 0, told = Promise.resolve(), savedAt = 0;
 
   const on = () => !!host.settings()?.watchStats;
   // One after the other, each with the time it was told at
@@ -79,8 +85,10 @@ export function createDiaryRecorder(host, parts) {
     else one.stubs = [...one.stubs.slice(0, -1), { ...one.stubs[one.stubs.length - 1], cut: true }];
   };
   /** What a start or a close says of the title and the stream. */
-  const heard = (one, id, { veraAdult, streamMarked, streamStub, streamStubCut }) => {
+  const heard = (one, id, { veraAdult, streamMarked, streamStub, streamStubCut }, fromAdult = false) => {
     if (veraAdult === true) one.title = "adult";
+    if (fromAdult) one.marked = true;
+    else if (fromAdult === null) one.unsure = true;
     if (typeof streamMarked === "boolean") {
       if (streamMarked) one.marked = true;
       if (veraAdult === false && one.title === "unknown") one.title = "clean";
@@ -99,8 +107,10 @@ export function createDiaryRecorder(host, parts) {
     const marked = title !== "adult" && stubs.some((stub) => host.streamAdultMarked({ title: stub.text }, meta, videoId || ""));
     return { title, marked, unsure: !marked && title !== "adult" && stubs.some((stub) => stub.cut) };
   };
+  const nameOf = (name) => (typeof name === "string" ? Array.from(name).slice(0, NAME_CHARS).join("") : "");
   const learn = (one, meta) => {
     one.facts = parts.metaFetch.facts(meta);
+    one.name ||= nameOf(meta.name);
     const said = judge(meta, one.stubs, one.videoId);
     if (!said) return;
     if (one.title !== "adult") one.title = said.title;
@@ -136,11 +146,11 @@ export function createDiaryRecorder(host, parts) {
     return answer;
   };
   /** The line is over and playback isn't: a new one from here on. */
-  const startOver = async (id, one, alive) => {
+  const startOver = async (id, one, alive, after = one.start) => {
     const again = await parts.store.get(one.viewer, C.rawAgain(rawOf(one)));
     if (!alive()) return;
     if (again?.adult === "adult") one.title = "adult";
-    const start = Math.max(host.now(), one.start + 1);
+    const start = Math.max(host.now(), after + 1);
     Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false });
     await parts.store.saveSession(id, one);
   };
@@ -157,6 +167,7 @@ export function createDiaryRecorder(host, parts) {
     }
   };
   const saveOpen = async (alive) => {
+    savedAt = host.now();
     for (const id of [...changed]) {
       const one = open.get(id);
       changed.delete(id);
@@ -195,6 +206,16 @@ export function createDiaryRecorder(host, parts) {
 
   // ---- What is told ----
 
+  /** Whether an 18+ addon gave it; null when nobody could say. What is told after it waits, with the time it was told at. */
+  const inTime = async (asked) => {
+    if (asked === undefined) return false;
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, ANSWER_MS, null); });
+    const said = await Promise.race([Promise.resolve(asked).catch(() => null), late]);
+    clearTimeout(timer);
+    return typeof said === "boolean" ? said : null;
+  };
+
   const number = (value) => (Number.isFinite(value) && value >= 0 ? value : null);
   const same = (one, other) => one.viewer === other.viewer && C.videoOf(one) === C.videoOf(other);
 
@@ -231,7 +252,7 @@ export function createDiaryRecorder(host, parts) {
     const [season, episode] = [whole(session.season), whole(session.episode)], numbered = season !== null && episode !== null;
     return {
       viewer: session.viewer, device: host.stats().device(), titleId: session.metaId, type: session.type,
-      name: Array.from(text(session.name)).slice(0, NAME_CHARS).join(""),
+      name: nameOf(session.name),
       videoId: text(session.videoId) === session.metaId ? "" : text(session.videoId),
       season: numbered ? season : null, episode: numbered ? episode : null,
       start: at, end: at, day: host.dayKey(new Date(at)),
@@ -248,10 +269,11 @@ export function createDiaryRecorder(host, parts) {
     diaryStart(session) {
       const id = session?.playbackId;
       if (!on() || !id || !session.metaId || !session.type || !session.viewer) return;
+      const fromAdult = inTime(session.fromAdult);
       then(async (at, alive) => {
-        const there = await find(id, at);
+        const adult = await fromAdult, there = await find(id, at);
         if (over.has(id) || !alive()) return;
-        if (there) { heard(there, id, session); changed.add(id); return; }
+        if (there) { heard(there, id, session, adult); changed.add(id); return; }
         const next = fresh(session, at);
         // A retry, another quality, the TV, or the page came back with a new playback: the line goes on
         const kept = new Map(await parts.store.sessions());
@@ -262,7 +284,7 @@ export function createDiaryRecorder(host, parts) {
         const one = old ? { ...old, own: 0, played: 0, at } : next;
         delete one.retry;
         delete one.waits;
-        heard(one, id, session);
+        heard(one, id, session, adult);
         if (old) {
           old.joined = true;
           over.add(before);
@@ -276,11 +298,12 @@ export function createDiaryRecorder(host, parts) {
     diaryProgress(now) {
       const id = now?.playbackId, counts = on();
       if (!id) return;
-      then(async (at) => {
+      then(async (at, alive) => {
         const one = await find(id, at);
         if (!one) return;
         tick(id, one, at, now, counts);
         ask(id, one);
+        if (Math.abs(at - savedAt) >= SAVE_MS) await saveOpen(alive);
       });
     },
     diaryClose(end) {
@@ -311,8 +334,8 @@ export function createDiaryRecorder(host, parts) {
           if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
           if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
           if (!one.rest) {
-            // (veraFinished's rule for a close whose credits aren't known; a close was told, a retry's too)
-            if (!one.closed && !one.retry) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
+            // (a close was told, a retry's too)
+            if (!one.closed && !one.retry) one.finished ||= veraFinished(one.timeMs, one.durationMs, false, null, []);
             const answer = await saveLine(one, alive);
             if (answer === "refused" || !alive()) continue;
             ask(id, one);
@@ -322,6 +345,18 @@ export function createDiaryRecorder(host, parts) {
           } else if (age > DAY) await parts.store.saveSession(id, null);
         }
         if (alive()) checkPending(alive).catch((error) => host.log("diary: the lines without a class:", error?.name));
+      });
+    },
+    deleted(viewers, until = host.now()) {
+      return then(async (_at, alive) => {
+        const kept = new Map(await parts.store.sessions());
+        for (const [id, one] of open) kept.set(id, one);
+        for (const [id, one] of kept) {
+          if (!alive()) return;
+          if (!viewers.includes(one.viewer) || one.start > until) continue;
+          if (open.has(id) && !one.closed && !one.retry) await startOver(id, one, alive, until);
+          else await forget(id);
+        }
       });
     },
     idle() { return told; },
