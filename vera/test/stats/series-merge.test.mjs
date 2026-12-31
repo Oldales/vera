@@ -27,6 +27,8 @@ describe("the rule", () => {
 
   test("an episode by the id of another addon", () => {
     const verdict = M.judge(M.showOf(raw(GALAXY), GALAXY), M.showOf(raw(MMPR), MMPR)), two = { ...verdict, map: { "tt5:1:1": "tt1:3:1", "tt5:2:1": "tt1:4:1" } };
+    assert.equal(M.onlySeason(M.showOf(raw(GALAXY), GALAXY)), 1999);
+    verdict.onlySeason = 1999;
     const at = (row, by = verdict) => { const { titleId, videoId, season, episode } = M.asMerged({ type: "series", name: "x", ...row }, by); return [titleId, videoId, season, episode]; };
     const first = [MMPR, `${MMPR}:7:1`, 7, 1];
     assert.deepEqual(at({ titleId: GALAXY, videoId: `${GALAXY}:1999:1`, season: 1999, episode: 1 }), first);
@@ -35,6 +37,7 @@ describe("the rule", () => {
     assert.deepEqual(at({ titleId: GALAXY, videoId: `${GALAXY}:0:1`, season: 0, episode: 1 }), [MMPR, `${GALAXY}:0:1`, 0, 1], "a special isn't its first episode");
     assert.deepEqual(at({ titleId: "tt5", videoId: "a", season: 2, episode: 1 }, two), [MMPR, "tt1:4:1", 4, 1]);
     assert.deepEqual(at({ titleId: "tt5", videoId: "a", season: 3, episode: 1 }, two), [MMPR, "a", undefined, undefined], "of two seasons nobody can say which");
+    assert.deepEqual(at({ titleId: "tt5", videoId: "tt5:2:1", season: 2, episode: 1 }, { ...two, onlySeason: 1, map: { "tt5:1:1": "tt1:3:1" } }), [MMPR, "tt5:2:1", undefined, undefined], "a season that the whole show doesn't have yet");
   });
 
   test("titles, names and days", () => {
@@ -68,7 +71,7 @@ describe("the rule", () => {
 
 /** Cinemeta as it was recorded. down: addresses that don't answer. */
 function device({ budget = () => 30, now = NOW, saved = {}, names = {}, made = {} } = {}) {
-  const dev = { clock: now, asked: [], down: new Set(), meta: { ...saved }, logged: [], names };
+  const dev = { clock: now, asked: [], down: new Set(), meta: { ...saved }, logged: [], names, made };
   const raw = (id) => made[id] || recorded(id);
   const results = (query) => [...[MMPR, ZEO, GALAXY, SAMURAI, POKEMON, HORIZONS].map(raw), ...Object.values(made)].filter((one) => one.name.toLowerCase().includes(query.toLowerCase()))
     .map(({ id, name, year, releaseInfo }) => ({ id, type: "series", name, releaseInfo: releaseInfo || year }));
@@ -90,7 +93,7 @@ function device({ budget = () => 30, now = NOW, saved = {}, names = {}, made = {
     },
   };
   const client = createSeriesMergeClient({ now: () => dev.clock, log: (...args) => { dev.logged.push(args.join(" ")); } }, parts);
-  return Object.assign(dev, { client, again: () => device({ budget, now: dev.clock, saved: dev.meta, names }) });
+  return Object.assign(dev, { client, again: () => device({ budget, now: dev.clock, saved: dev.meta, names, made }) });
 }
 const title = (id) => { const { name, releaseInfo, year } = raw(id); return { id, name, year: Number(/\d{4}/.exec(releaseInfo || year)?.[0]) }; };
 const parentsOf = (map) => Object.fromEntries([...map].map(([id, verdict]) => [id, verdict && verdict.parentId]));
@@ -117,6 +120,49 @@ describe("finding them", () => {
       const together = device({ made: nested });
       assert.deepEqual(parentsOf(await together.client.resolve(order)), said);
     }
+  });
+
+  test("other shows with the name before it, and shows that are watched later: it ends up the same", async () => {
+    const [TALES, KIDS] = ["tt99999924", "tt99999925"], other = (id, name, year, s) => madeUp(id, name, year, [s]);
+    const made = { ...nested, [TALES]: other(TALES, "Quiet Harbour Tales", 1980, 11), [KIDS]: other(KIDS, "Quiet Harbour Kids", 1985, 13) };
+    const one = (id) => ({ id, name: made[id].name, year: Number(made[id].releaseInfo.slice(0, 4)) });
+    for (const steps of [[[LATER, LAST, WHOLE]], [[LATER, LAST], [WHOLE]], [[LAST], [LATER], [WHOLE]], [[WHOLE], [LAST, LATER]]]) {
+      const dev = device({ made });
+      for (const step of steps) await dev.client.resolve(step.map(one));
+      assert.deepEqual([LATER, LAST, WHOLE].map((id) => dev.client.known(id)?.parentId), [WHOLE, WHOLE, undefined], JSON.stringify(steps));
+      assert.ok(dev.asked.length <= 20, String(dev.asked.length));
+    }
+  });
+
+  test("a show that has splits turns out to be one itself: its splits move along", async () => {
+    const dev = device({ made: { [LATER]: nested[LATER], [LAST]: nested[LAST] } }), all = Object.values(nested).map(({ id, name, releaseInfo }) => ({ id, name, year: Number(releaseInfo.slice(0, 4)) }));
+    await dev.client.resolve([all[2], all[1]]);
+    assert.deepEqual([dev.client.known(LAST).parentId, dev.client.known(LATER)], [LATER, null]);
+    dev.made[WHOLE] = nested[WHOLE]; // Cinemeta has it by now
+    dev.clock += 40 * DAY;
+    const next = dev.again();
+    await next.client.resolve([all[1]]);
+    assert.deepEqual([LATER, LAST].map((id) => next.client.known(id)?.parentId), [WHOLE, WHOLE]);
+    assert.deepEqual(Object.values(next.meta["series-merge"]).flatMap((one) => one.verdict?.parentId || []), [WHOLE, WHOLE]);
+  });
+
+  test("the show it was put under isn't watched itself, and turns out to be a split", async () => {
+    let dev = device({ made: { [LATER]: nested[LATER], [LAST]: nested[LAST] } });
+    const last = { id: LAST, name: nested[LAST].name, year: 2000 };
+    await dev.client.resolve([last]);
+    assert.equal(dev.client.known(LAST).parentId, LATER);
+    for (let i = 0; i < 3; i++) { // (Cinemeta says the same for months: its own answer stays as long as it has splits)
+      dev.clock += 40 * DAY;
+      dev = dev.again();
+      await dev.client.resolve([last]);
+      assert.deepEqual([dev.client.known(LAST).parentId, dev.client.known(LATER)], [LATER, null]);
+    }
+    dev.made[WHOLE] = nested[WHOLE];
+    dev.clock += 40 * DAY;
+    dev = dev.again();
+    assert.deepEqual(parentsOf(await dev.client.resolve([last])), { [LAST]: WHOLE });
+    assert.equal(dev.client.known(LATER).parentId, WHOLE);
+    assert.equal(new Set(dev.asked).size, dev.asked.length, "nothing twice");
   });
 
   test("the saved ones couldn't be read: the next time reads them again", async () => {

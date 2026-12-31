@@ -12,9 +12,10 @@
 //   shortQueries(name, max = 2) -> string[]     names to search the parent by
 //   startYear(meta) -> number | null            of a /meta answer or a search result
 //   parentVideoFor(verdict, videoId) -> string
+//   onlySeason(split) -> number | undefined     its season, when it has one besides specials. The client keeps it in the verdict
 //   asMerged(row, verdict) -> row
 //     A copy of a line or an opinion as the merged show's: its id and name, and the video, season and episode it is there. The map has
-//     Cinemeta's video ids: one of another addon is found by its season and episode, or in a split of one season by its episode. An
+//     Cinemeta's video ids: one of another addon is found by its season and episode, or its season 1 in the split's only one. An
 //     episode the map doesn't have keeps its video, so it still counts as another one, but no season and episode: those of the
 //     split are another episode's in the merged show. A special stays one. A line that lost its videoId (wireLine) gets the one
 //     it had, or it would be taken for the merged show's own season 1. Its own id (a line's) stays.
@@ -154,16 +155,17 @@ export const veraSeriesMerge = (() => {
   // ---- Rows ----
 
   const idKey = (row) => (row.titleId ? "titleId" : "id"); // an opinion has only an id
-  // Cinemeta's id of this video. An addon can have its own ids, and call a split's one season 1 where Cinemeta has the year
-  const cinemetaVideo = (own, id, { season, episode }, map) => {
-    if (map[own] || season == null || episode == null) return own;
-    const same = veraDiaryContract.videoOf({ titleId: id, season, episode });
-    if (map[same] || season === 0) return same;
-    const seasons = new Set(Object.keys(map).map((key) => Number(FROM_ID.exec(key)?.[1])).filter((n) => n !== 0));
-    return seasons.size === 1 ? veraDiaryContract.videoOf({ titleId: id, season: [...seasons][0], episode }) : same;
+  // Where it is in the merged show. An addon can have ids of its own, and call a split's only season 1 where Cinemeta has the year
+  const thereOf = (own, id, { season, episode }, { map = {}, onlySeason }) => {
+    const at = (n) => (n == null || episode == null ? undefined : map[veraDiaryContract.videoOf({ titleId: id, season: n, episode })]);
+    return map[own] || at(season) || (season === 1 ? at(onlySeason) : undefined);
+  };
+  const onlySeason = (split) => {
+    const all = [...new Set(split.eps.map((ep) => ep.season))].filter((n) => n !== 0);
+    return all.length === 1 && all[0] !== null ? all[0] : undefined;
   };
   const asMerged = (row, verdict) => {
-    const id = row[idKey(row)], own = veraDiaryContract.videoOf({ ...row, titleId: id }), map = verdict.map || {}, there = map[cinemetaVideo(own, id, row, map)];
+    const id = row[idKey(row)], own = veraDiaryContract.videoOf({ ...row, titleId: id }), there = thereOf(own, id, row, verdict);
     const at = there && FROM_ID.exec(there), merged = { ...row, [idKey(row)]: verdict.parentId, name: verdict.parentName || row.name };
     if (own !== id) merged.videoId = there || own;
     if (at) [merged.season, merged.episode] = [Number(at[1]), Number(at[2])];
@@ -183,6 +185,6 @@ export const veraSeriesMerge = (() => {
   };
   return Object.freeze({
     MIN_MATCHED, showOf, judge, accepts, normTitle, dayOf, matchEpisodes, isParentCandidate, sharesNameWord, shortQueries, startYear, parentVideoFor,
-    asMerged, shown, idsOf,
+    onlySeason, asMerged, shown, idsOf,
   });
 })();

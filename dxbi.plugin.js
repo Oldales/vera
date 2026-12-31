@@ -29895,9 +29895,10 @@ function createDiarySync(host, parts) {
 //   shortQueries(name, max = 2) -> string[]     names to search the parent by
 //   startYear(meta) -> number | null            of a /meta answer or a search result
 //   parentVideoFor(verdict, videoId) -> string
+//   onlySeason(split) -> number | undefined     its season, when it has one besides specials. The client keeps it in the verdict
 //   asMerged(row, verdict) -> row
 //     A copy of a line or an opinion as the merged show's: its id and name, and the video, season and episode it is there. The map has
-//     Cinemeta's video ids: one of another addon is found by its season and episode, or in a split of one season by its episode. An
+//     Cinemeta's video ids: one of another addon is found by its season and episode, or its season 1 in the split's only one. An
 //     episode the map doesn't have keeps its video, so it still counts as another one, but no season and episode: those of the
 //     split are another episode's in the merged show. A special stays one. A line that lost its videoId (wireLine) gets the one
 //     it had, or it would be taken for the merged show's own season 1. Its own id (a line's) stays.
@@ -30035,16 +30036,17 @@ const veraSeriesMerge = (() => {
   // ---- Rows ----
 
   const idKey = (row) => (row.titleId ? "titleId" : "id"); // an opinion has only an id
-  // Cinemeta's id of this video. An addon can have its own ids, and call a split's one season 1 where Cinemeta has the year
-  const cinemetaVideo = (own, id, { season, episode }, map) => {
-    if (map[own] || season == null || episode == null) return own;
-    const same = veraDiaryContract.videoOf({ titleId: id, season, episode });
-    if (map[same] || season === 0) return same;
-    const seasons = new Set(Object.keys(map).map((key) => Number(FROM_ID.exec(key)?.[1])).filter((n) => n !== 0));
-    return seasons.size === 1 ? veraDiaryContract.videoOf({ titleId: id, season: [...seasons][0], episode }) : same;
+  // Where it is in the merged show. An addon can have ids of its own, and call a split's only season 1 where Cinemeta has the year
+  const thereOf = (own, id, { season, episode }, { map = {}, onlySeason }) => {
+    const at = (n) => (n == null || episode == null ? undefined : map[veraDiaryContract.videoOf({ titleId: id, season: n, episode })]);
+    return map[own] || at(season) || (season === 1 ? at(onlySeason) : undefined);
+  };
+  const onlySeason = (split) => {
+    const all = [...new Set(split.eps.map((ep) => ep.season))].filter((n) => n !== 0);
+    return all.length === 1 && all[0] !== null ? all[0] : undefined;
   };
   const asMerged = (row, verdict) => {
-    const id = row[idKey(row)], own = veraDiaryContract.videoOf({ ...row, titleId: id }), map = verdict.map || {}, there = map[cinemetaVideo(own, id, row, map)];
+    const id = row[idKey(row)], own = veraDiaryContract.videoOf({ ...row, titleId: id }), there = thereOf(own, id, row, verdict);
     const at = there && FROM_ID.exec(there), merged = { ...row, [idKey(row)]: verdict.parentId, name: verdict.parentName || row.name };
     if (own !== id) merged.videoId = there || own;
     if (at) [merged.season, merged.episode] = [Number(at[1]), Number(at[2])];
@@ -30064,7 +30066,7 @@ const veraSeriesMerge = (() => {
   };
   return Object.freeze({
     MIN_MATCHED, showOf, judge, accepts, normTitle, dayOf, matchEpisodes, isParentCandidate, sharesNameWord, shortQueries, startYear, parentVideoFor,
-    asMerged, shown, idsOf,
+    onlySeason, asMerged, shown, idsOf,
   });
 })();
 
@@ -30083,13 +30085,14 @@ const veraSeriesMerge = (() => {
 //
 // Everything is asked of Cinemeta, whose ids these are, so that every device comes to the same answer. Its search is asked
 // for shorter and shorter names of the show. Titles that are watched too are candidates without a search.
-// "Not a split" is only kept when every step was answered. Merges are one level deep: a show that has splits isn't judged,
-// and one that is a split is nobody's parent (SeriesMergeSpec, one_level). Before a show takes a split in it is judged itself, so
-// the order they are looked at in changes nothing (any_order).
+// "Not a split" is only kept when every step was answered. Merges are one level deep: one that is a split is nobody's parent
+// (SeriesMergeSpec, one_level). Before a show takes a split in it is judged itself, so the order they are looked at in changes
+// nothing (any_order). It is judged again when that is due, watched itself or only its splits, and when it turns out to be a split,
+// its own splits are at once.
 function createSeriesMergeClient(host, parts) {
   const M = veraSeriesMerge, { META_PER_MINUTE } = veraDiaryContract.NUMBERS;
   const DAY = 86400000, SPLIT = 30 * DAY, NOT_SPLIT = 14 * DAY, SOONER = 3 * DAY, RECENT_DAYS = 60;
-  const MOST_PARENTS = 2, SHOWS_KEPT = 4, WAIT_MS = 5000;
+  const MOST_PARENTS = 6, SHOWS_KEPT = 4, WAIT_MS = 5000;
   const SAVED = "series-merge", CINEMETA = "https://v3-cinemeta.strem.io";
   const IMDB = /^tt\d+$/, FAILED = Symbol("failed");
 
@@ -30107,10 +30110,13 @@ function createSeriesMergeClient(host, parts) {
     throw error;
   });
   const parentIds = () => new Set([...known.values()].flatMap(({ verdict }) => verdict?.parentId || []));
+  let homeless = []; // splits of a show that is one itself by now
   const keep = async (id, verdict, ms) => {
     known.set(id, { verdict, until: host.now() + ms });
-    // (not a split, and long due: a show that isn't watched any more)
-    for (const [old, one] of known) if (!one.verdict && host.now() - one.until > SPLIT) known.delete(old);
+    if (verdict) for (const [child, one] of known) if (one.verdict?.parentId === id) { known.delete(child); homeless.push(child); }
+    // (not a split, and long due: a show that isn't watched any more, nor has splits that are)
+    const parents = parentIds();
+    for (const [old, one] of known) if (!one.verdict && !parents.has(old) && host.now() - one.until > SPLIT) known.delete(old);
     await parts.store.setMeta(SAVED, Object.fromEntries(known));
   };
 
@@ -30139,8 +30145,7 @@ function createSeriesMergeClient(host, parts) {
 
   /** The show that this one belongs to: itself, or the one it is a split of. FAILED: nobody could say (SeriesMergeSpec, any_order). */
   const rootOf = async (id, near, alive) => {
-    if (parentIds().has(id)) return id;
-    if (!known.has(id) && !tried.has(id)) {
+    if (!tried.has(id) && host.now() >= (known.get(id)?.until ?? -Infinity)) {
       tried.add(id);
       await look(id, near, alive);
     }
@@ -30192,7 +30197,7 @@ function createSeriesMergeClient(host, parts) {
       const whole = await named(verdict, alive);
       // One that is still on gets more episodes
       const last = split.eps.reduce((day, ep) => Math.max(day, ep.day ?? -Infinity), -Infinity);
-      if (alive()) await keep(id, whole, Math.floor(host.now() / DAY) - last <= RECENT_DAYS ? SOONER : SPLIT);
+      if (alive()) await keep(id, { ...whole, onlySeason: M.onlySeason(split) }, Math.floor(host.now() / DAY) - last <= RECENT_DAYS ? SOONER : SPLIT);
     } else if (!failed) await keep(id, null, capped ? SOONER : NOT_SPLIT);
   };
 
@@ -30207,8 +30212,13 @@ function createSeriesMergeClient(host, parts) {
           if (!alive()) break;
           if (tried.has(id) || host.now() < (known.get(id)?.until ?? -Infinity)) continue;
           tried.add(id);
-          if (parentIds().has(id)) await keep(id, null, NOT_SPLIT);
-          else await look(id, near, alive);
+          await look(id, near, alive);
+          while (homeless.length && alive()) {
+            const child = homeless.pop();
+            if (known.has(child)) continue; // (the one that asked for its parent: it has another by now)
+            tried.add(child);
+            await look(child, near, alive);
+          }
         }
         return new Map(alive() ? near.filter(({ id }) => known.has(id)).map(({ id }) => [id, known.get(id).verdict]) : []);
       });
@@ -30218,7 +30228,7 @@ function createSeriesMergeClient(host, parts) {
     load,
     clear() {
       era++;
-      [known, tried, shows, loading, turn] = [new Map(), new Set(), new Map(), null, Promise.resolve()];
+      [known, tried, shows, loading, turn, homeless] = [new Map(), new Set(), new Map(), null, Promise.resolve(), []];
     },
   };
   return self;
