@@ -153,6 +153,8 @@ class ScreenTests : ScreenCase() {
     @Test
     fun torn() {
         openFilm("android-torn")
+        // (the guide holds the video at its first picture, and a slow phone can lose that one)
+        VeraGestures.guideDone(app)
         tap("Streams")
         // (asked of the app itself: without a graphics card one look at the loading screen can take longer than the stream does to start)
         val failed = AtomicBoolean()
@@ -173,8 +175,7 @@ class ScreenTests : ScreenCase() {
         waitFor("Didn’t play · 4K HDR")
         // (that try counted too: this one plays)
         tap("Didn’t play · 4K HDR")
-        waitForVideo(5)
-        if (shows("Got it")) tap("Got it")
+        waitForVideo()
         back()
         waitFor("Two engineers")
         tap("Streams")
@@ -978,7 +979,6 @@ class ScreenTests : ScreenCase() {
         instrumentation.runOnMainSync { PlayerActivity.start(app, stream.toString()) }
     }
 
-    /** The drawn video is blue here, upright and sideways: on a slow phone its words are there before its picture */
     /** The player is gone and the app's own page takes taps again */
     private fun pageInFront() {
         val there = until {
@@ -989,6 +989,7 @@ class ScreenTests : ScreenCase() {
         if (!there) throw AssertionError("the player never closed")
     }
 
+    /** The drawn video is blue here, upright and sideways: on a slow phone its words are there before its picture */
     private fun waitForVideo(blue: Int = 20) {
         if (until { colour(0.85f, 0.4f).let { Color.blue(it) - Color.red(it) > blue } }) return
         keep("failed-${test.methodName}")
