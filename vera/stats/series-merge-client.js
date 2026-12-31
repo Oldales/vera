@@ -15,13 +15,13 @@ import { veraSeriesMerge } from "./series-merge.js";
 //
 // Everything is asked of Cinemeta, whose ids these are, so that every device comes to the same answer. Its search is asked
 // for shorter and shorter names of the show. Titles that are watched too are candidates without a search.
-// "Not a split" is only kept when every step was answered. Merges are one level deep: a show that has splits isn't judged,
-// and one that is a split is nobody's parent (SeriesMergeSpec, one_level). Before a show takes a split in it is judged itself, so
-// the order they are looked at in changes nothing (any_order).
+// "Not a split" is only kept when every step was answered. Merges are one level deep: one that is a split is nobody's parent
+// (SeriesMergeSpec, one_level). Before a show takes a split in it is judged itself, so the order they are looked at in changes
+// nothing (any_order). It is judged again when that is due, and when it turns out to be a split, its own splits are at once.
 export function createSeriesMergeClient(host, parts) {
   const M = veraSeriesMerge, { META_PER_MINUTE } = veraDiaryContract.NUMBERS;
   const DAY = 86400000, SPLIT = 30 * DAY, NOT_SPLIT = 14 * DAY, SOONER = 3 * DAY, RECENT_DAYS = 60;
-  const MOST_PARENTS = 2, SHOWS_KEPT = 4, WAIT_MS = 5000;
+  const MOST_PARENTS = 6, SHOWS_KEPT = 4, WAIT_MS = 5000;
   const SAVED = "series-merge", CINEMETA = "https://v3-cinemeta.strem.io";
   const IMDB = /^tt\d+$/, FAILED = Symbol("failed");
 
@@ -39,8 +39,10 @@ export function createSeriesMergeClient(host, parts) {
     throw error;
   });
   const parentIds = () => new Set([...known.values()].flatMap(({ verdict }) => verdict?.parentId || []));
+  let homeless = []; // splits of a show that is one itself by now
   const keep = async (id, verdict, ms) => {
     known.set(id, { verdict, until: host.now() + ms });
+    if (verdict) for (const [child, one] of known) if (one.verdict?.parentId === id) { known.delete(child); homeless.push(child); }
     // (not a split, and long due: a show that isn't watched any more)
     for (const [old, one] of known) if (!one.verdict && host.now() - one.until > SPLIT) known.delete(old);
     await parts.store.setMeta(SAVED, Object.fromEntries(known));
@@ -124,7 +126,7 @@ export function createSeriesMergeClient(host, parts) {
       const whole = await named(verdict, alive);
       // One that is still on gets more episodes
       const last = split.eps.reduce((day, ep) => Math.max(day, ep.day ?? -Infinity), -Infinity);
-      if (alive()) await keep(id, whole, Math.floor(host.now() / DAY) - last <= RECENT_DAYS ? SOONER : SPLIT);
+      if (alive()) await keep(id, { ...whole, onlySeason: M.onlySeason(split) }, Math.floor(host.now() / DAY) - last <= RECENT_DAYS ? SOONER : SPLIT);
     } else if (!failed) await keep(id, null, capped ? SOONER : NOT_SPLIT);
   };
 
@@ -139,8 +141,12 @@ export function createSeriesMergeClient(host, parts) {
           if (!alive()) break;
           if (tried.has(id) || host.now() < (known.get(id)?.until ?? -Infinity)) continue;
           tried.add(id);
-          if (parentIds().has(id)) await keep(id, null, NOT_SPLIT);
-          else await look(id, near, alive);
+          await look(id, near, alive);
+          while (homeless.length && alive()) {
+            const child = homeless.pop();
+            tried.add(child);
+            await look(child, near, alive);
+          }
         }
         return new Map(alive() ? near.filter(({ id }) => known.has(id)).map(({ id }) => [id, known.get(id).verdict]) : []);
       });
@@ -150,7 +156,7 @@ export function createSeriesMergeClient(host, parts) {
     load,
     clear() {
       era++;
-      [known, tried, shows, loading, turn] = [new Map(), new Set(), new Map(), null, Promise.resolve()];
+      [known, tried, shows, loading, turn, homeless] = [new Map(), new Set(), new Map(), null, Promise.resolve(), []];
     },
   };
   return self;
