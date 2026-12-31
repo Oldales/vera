@@ -1,1 +1,1 @@
-{"from": "android.json", "linkCheckMs": 20000, "failTimes": 1, "fails": ["#/player/fixture/0", "#/player/fixture/1", "#/player/fixture/2", "#/player/fixture/3"]}
+{"from": "android.json", "linkCheckMs": 12000, "failTimes": 1, "fails": ["#/player/fixture/0", "#/player/fixture/1", "#/player/fixture/2", "#/player/fixture/3"]}
