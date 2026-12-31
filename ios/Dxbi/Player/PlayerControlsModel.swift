@@ -1228,6 +1228,15 @@ enum PlayerControlsModel {
             }
         }
 
+        /** The language whose sound comes from another copy (`BorrowedAudio`): `"name|code|region"`. */
+        var borrowedAudio: String? {
+            get { defaults.string(forKey: titlePrefix + "borrowed") }
+            set {
+                if let newValue, !newValue.isEmpty { defaults.set(newValue, forKey: titlePrefix + "borrowed") }
+                else { defaults.removeObject(forKey: titlePrefix + "borrowed") }
+            }
+        }
+
         var subtitleChoice: String? {
             get { defaults.string(forKey: titlePrefix + "subs") }
             set {

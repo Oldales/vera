@@ -869,4 +869,41 @@ extension Stremio {
             self.show("Couldn't find a stream for \(label).")
         }
     }
+
+    // MARK: - Borrowed audio from another copy (`vera/playback/borrow-audio.js`)
+
+    /** Languages other copies of the playing episode/film say they have, viewer-scoped on the bridge. */
+    func borrowAudioLanguages(what: JSON, viewer: String?) async -> [BorrowLanguage]? {
+        let raw: Any?
+        if let viewer, !viewer.isEmpty {
+            raw = await dxForViewerArray(viewer, "phone.veraAudioElsewhere", [what])
+        } else {
+            raw = await ask("dx", ["method": "phone.veraAudioElsewhere", "args": [what]])
+        }
+        guard let list = raw as? [Any] else { return nil }
+        return list.compactMap { entry -> BorrowLanguage? in
+            guard let obj = entry as? JSON,
+                  let name = obj.text("name"),
+                  let code = obj.text("code") else { return nil }
+            return BorrowLanguage(name: name, code: code, region: obj.string("region"))
+        }
+    }
+
+    /** Copies to try for [name] and fallback player link when none can lend its sound, viewer-scoped on the bridge. */
+    func borrowAudioFrom(what: JSON, name: String, without: [String]? = nil, viewer: String?) async -> BorrowAudioReply? {
+        var args: [Any] = [what, name]
+        if let without { args.append(without) }
+        let raw: Any?
+        if let viewer, !viewer.isEmpty {
+            raw = await dxForViewerArray(viewer, "phone.veraAudioFrom", args)
+        } else {
+            raw = await ask("dx", ["method": "phone.veraAudioFrom", "args": args])
+        }
+        guard let obj = raw as? JSON else { return nil }
+        let copies = obj.objects("copies").compactMap { c -> BorrowCopy? in
+            guard let url = c.text("url"), !url.isEmpty else { return nil }
+            return BorrowCopy(url: url, headers: NetGuard.sanitize(c.object("headers")))
+        }
+        return BorrowAudioReply(copies: copies, link: obj.string("link"))
+    }
 }

@@ -6,6 +6,15 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy (iPhone and iPad):** the player's Audio menu lists languages the playing video doesn't have, that
+  other streams of the same episode or film say they do, among its own, as on Android. When another copy matches the
+  video's length within 500 ms and supports multi-range reads, Vera range-reads only its audio track (MKV or MP4) under the
+  same per-host `BorrowPace` rate limit and `NetGuard` redirect/header rules, and feeds a seekable audio-only stream into `mpv`
+  over local loopback (`audio-add`) without reloading the video. Otherwise it switches to that copy at the same place. If the
+  borrowed audio stops loading, playback returns to the video's own track. Remembered per profile and title so the next episode
+  borrows automatically without ever switching files automatically (`BorrowedAudio.swift`, `BorrowRules.swift`, `BorrowLink.swift`,
+  `BorrowFile.swift`, `BorrowMkv.swift`, `BorrowMp4.swift`, `BorrowTrack.swift`, `LanguageMenu.swift`, `BorrowAudioTests.swift`). Another copy is read by the same 18+ and wrong-video
+  checks as the video itself: every address on the way and the name the server gives the file (`MediaDestination`).
 - **Subtitles that sync themselves (iPhone and iPad):** the player moves an addon's subtitles to where the voices are, takes another
   file in the same language when that fits better, and says so when they seem to belong to another video, as on Android. The switch
   *Auto-sync* is in the player's *Subtitles → Size and timing*, on for each profile until it's switched off. − and + still work: the timing is then
@@ -256,7 +265,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   spinner while Vera gets it. *Best match*, *All subtitles* and *Language* are gone. The cast sheet and the TV
   player's menus work the same way; on the TV a pick leaves the menu open, *Timing* is a page of its own, and Back goes a page back
   before it closes the menu. The iPhone's are the
-  phone's, without sound from another copy
+  phone's
   (`VeraLanguageMenu.kt`, `LanguageMenu.swift`, `PlayerSheets.swift`, `PhoneControls.kt`, `CastLanguages.kt`, `PlayerControls.kt`, `LanguageMenuSpec.lean`).
 
 - **Stream and profile safety (all devices)** — Vera checks filenames, URL folders and visible redirects before handing off a video. Unrelated releases need manual selection, even when the optional AI check is unavailable. These checks also cover alternate audio and Cast subtitle timing. Vera skips adult providers and catalog options with 18+ off. A saved adult classification survives a metadata refresh. Search, previews, cached extras and marked downloads respect the current Viewer’s 18+ setting.

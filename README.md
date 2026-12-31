@@ -23,7 +23,7 @@
 
 **It gets to the good part and starts buffering.** When your connection can't keep up, Vera finds a lighter copy and puts a button on the screen, even before the film has started. One tap and you're back where you were. *(Android phone)*
 
-**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. A little early or late? Nudge it while it plays, and Vera remembers. Subtitles too, fonts and all. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone; sound also on the native TV beta, without the nudging)*
+**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. A little early or late? Nudge it while it plays, and Vera remembers. Subtitles too, fonts and all. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone; sound also on iPhone, iPad and the native TV beta, without the nudging)*
 
 **Your Continue Watching is full of someone else's cartoons.** Up to eight profiles, each with their own history and Home. Kids profiles get an age limit, and you get a PIN.
 
@@ -68,7 +68,7 @@ New things come to Android phones and tablets first.
 | Moods and watch parties | ✓ | ✓ | ✓ | ✓ |
 | Downloads | ✓ | | ✓ | ✓ |
 | Subtitles that sync themselves | ✓ | | | ✓ |
-| Sound from another copy | ✓ | ✓ (beta) | | |
+| Sound from another copy | ✓ | ✓ (beta) | | ✓ |
 | Subtitles from another copy | ✓ | | | |
 | Pictures while you drag the seek bar | ✓ | | | |
 | Casting | ✓ | | | |
