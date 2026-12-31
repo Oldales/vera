@@ -1,5 +1,6 @@
 {
   "from": "signed-out.json",
+  "settings": [],
   "dx": {
     "phone.veraContinueAsGuest": {"ok": true},
     "phone.viewers": {

@@ -137,6 +137,8 @@ struct CustomiseLumiContent: View {
     var appearance: LumiAppearance
     var startScreenStyle: String
     @Binding var activeTab: LumiCustomiseSlot
+    var stageHeight: CGFloat = 256
+    var embedded: Bool = false
     var onAppearanceChange: (LumiAppearance) -> Void
     var onUseFlare: () -> Void
 
@@ -148,12 +150,16 @@ struct CustomiseLumiContent: View {
         appearance: LumiAppearance,
         startScreenStyle: String,
         activeTab: Binding<LumiCustomiseSlot>,
+        stageHeight: CGFloat = 256,
+        embedded: Bool = false,
         onAppearanceChange: @escaping (LumiAppearance) -> Void,
         onUseFlare: @escaping () -> Void
     ) {
         self.appearance = appearance
         self.startScreenStyle = startScreenStyle
         self._activeTab = activeTab
+        self.stageHeight = stageHeight
+        self.embedded = embedded
         self.onAppearanceChange = onAppearanceChange
         self.onUseFlare = onUseFlare
         let initialStyle = Self.resolvedPreviewStyle(for: startScreenStyle)
@@ -180,8 +186,14 @@ struct CustomiseLumiContent: View {
     private var previewStyle: String { Self.resolvedPreviewStyle(for: startScreenStyle) }
 
     var body: some View {
-        ScrollView { contentStack }
-            .screenBackground()
+        Group {
+            if embedded {
+                contentStack
+            } else {
+                ScrollView { contentStack }
+                    .screenBackground()
+            }
+        }
             .background(LumiCoversScreen())
             .onChange(of: previewStyle) { _, next in syncPhysics(for: next) }
             .onChange(of: appearance.flameId) { _, _ in
@@ -241,7 +253,7 @@ struct CustomiseLumiContent: View {
             previewPhysics.releaseBody(lifted: true, heldMs: 40)
         })
         .frame(maxWidth: .infinity)
-        .frame(height: 256)
+        .frame(height: stageHeight)
         .background(Dx.ground)
         .clipShape(shape)
         .overlay(shape.strokeBorder(Dx.hairline))

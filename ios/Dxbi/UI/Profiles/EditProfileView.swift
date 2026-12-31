@@ -10,12 +10,15 @@ struct EditProfileView: View {
     @Environment(Stremio.self) private var stremio
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     var id: String
     var initialProfiles: ProfilesData? = nil
     var initialPin: String? = nil
     var onPin: ((String) -> Void)? = nil
     var onFinished: ((Bool) -> Void)? = nil
+    /** Opened from Who's watching, which asks again by itself once the profile in use is gone */
+    var fromWhoIsWatching = false
 
     @State private var profiles: ProfilesData?
     @State private var target: ProfileItem?
@@ -25,6 +28,8 @@ struct EditProfileView: View {
     @State private var sessionGeneration = 0
     @State private var sessionViewerTag: String?
     @State private var verifiedPin: String?
+    /** Counts each time the PIN was dropped: one that is checked by then isn't kept */
+    @State private var pinsForgotten = 0
     @State private var pinInput = ""
     @State private var pinCheckBusy = false
     @State private var pinCheckError: String?
@@ -130,10 +135,13 @@ struct EditProfileView: View {
         .task { await load() }
         .onChange(of: stremio.profilesLane.generation) { _, _ in closeOnSessionChange() }
         .onChange(of: stremio.veraTag(stremio.viewer)) { _, _ in closeOnSessionChange() }
-        .onDisappear {
-            verifiedPin = nil
-            pinInput = ""
-            deletePinInput = ""
+        .onDisappear { forgetPin() }
+        // (the phone may be in other hands when Vera comes back)
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .background else { return }
+            forgetPin()
+            // (what was opened with the PIN doesn't stay open over the question for it)
+            if profiles?.canManage == true, profiles?.editNeedsPin == true { closeSheets() }
         }
         .sheet(isPresented: $choosingPicture) {
             if let d = profiles {
@@ -535,9 +543,11 @@ struct EditProfileView: View {
         pinCheckBusy = true
         pinCheckError = nil
         pinInput = ""
+        let forgotten = pinsForgotten
         let r = await stremio.veraPinCheck(entered)
         guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
         pinCheckBusy = false
+        guard pinsForgotten == forgotten else { return }
         if r?.bool("ok") == true {
             verifiedPin = entered
             onPin?(entered)
@@ -601,6 +611,8 @@ struct EditProfileView: View {
     }
 
     private func createParentPin(_ newPin: String) async {
+        guard !needsParentalPinGate else { return }
+        let forgotten = pinsForgotten
         let gen = sessionGeneration
         let whoTag = sessionViewerTag
         guard stremio.sameProfileSession(gen, viewerTag: whoTag) else { return }
@@ -609,8 +621,10 @@ struct EditProfileView: View {
         if r?.bool("ok") == true {
             pinSet = true
             pinToOpen = true
-            verifiedPin = newPin
-            onPin?(newPin)
+            if pinsForgotten == forgotten {
+                verifiedPin = newPin
+                onPin?(newPin)
+            }
             VeraHaptics.confirm()
         } else {
             problem = r?.text("error") ?? "Couldn't set the PIN."
@@ -618,6 +632,7 @@ struct EditProfileView: View {
     }
 
     private func saveStremioPin(_ newPin: String) async {
+        guard !needsParentalPinGate else { return }
         guard let d = profiles, let p = target, ProfilePolicy.canEditStremioPin(limited: limited, mustChoose: d.mustChoose) else { return }
         let gen = sessionGeneration
         let whoTag = sessionViewerTag
@@ -670,8 +685,8 @@ struct EditProfileView: View {
         if r?.bool("ok") == true, signOutSeq == stremio.veraSignOutSeq {
             saving = false
             VeraHaptics.confirm()
-            if wasActive, onFinished == nil {
-                // Pushed from Profile: force App.swift's startup gate so a locked successor (`mustChoose`) is never exposed
+            if wasActive, !fromWhoIsWatching {
+                // From Profile or the setup guide: force App.swift's startup gate so a locked successor (`mustChoose`) is never exposed
                 stremio.veraRequireViewerRecheck()
             }
             finish(changed: true)
@@ -696,11 +711,7 @@ struct EditProfileView: View {
         verifiedPin = nil
         pinInput = ""
         deletePinInput = ""
-        choosingPicture = false
-        settingParentPin = false
-        settingStremioPin = false
-        confirmDelete = false
-        deletePinWhy = nil
+        closeSheets()
         saving = false
         pinBusy = false
         pinCheckBusy = false
@@ -711,6 +722,21 @@ struct EditProfileView: View {
         } else {
             dismiss()
         }
+    }
+
+    private func closeSheets() {
+        choosingPicture = false
+        settingParentPin = false
+        settingStremioPin = false
+        confirmDelete = false
+        deletePinWhy = nil
+    }
+
+    private func forgetPin() {
+        pinsForgotten += 1
+        verifiedPin = nil
+        pinInput = ""
+        deletePinInput = ""
     }
 
     private func finish(changed: Bool) {

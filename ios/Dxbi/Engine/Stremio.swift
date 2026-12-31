@@ -80,6 +80,8 @@ final class Stremio {
     var installedAddons: [Addon] = []
     var remoteAddons: [Addon] = []
     var remoteAddonsLoading = false
+    /** Settled addon descriptors for the active viewer (includes declared resources such as `stream`). */
+    var veraAddonBundle: SetupAddonBundle?
     var streamingServer: JSON?
     var profileSettings: JSON = [:]
 
@@ -131,6 +133,7 @@ final class Stremio {
         }
 
         page.onState = { [weak self] field, data in self?.apply(field, data, save: true) }
+        page.onAddons = { [weak self] data in self?.veraAddonBundle = SetupAddonBundle.parse(data) }
         page.onPageEvent = { [weak self] event, args in self?.handlePageEvent(event, args) }
         page.onReady = { [weak self] in self?.started() }
         page.onGone = { [weak self] in
@@ -445,6 +448,7 @@ final class Stremio {
         cache.set(true, forKey: "signingOut")
         veraSigningOut = true
         veraClearAccountState(signingOut: true)
+        SetupStore.shared.clearTransient()
         Downloads.shared.setAccount("")
         guest = false
         veraFinishSignOut()
@@ -546,6 +550,7 @@ final class Stremio {
         viewer = nil
         installedAddons = []
         remoteAddons = []
+        veraAddonBundle = nil
         profileSettings = [:]
         VeraAccent.shared.set("#E5A93C")
         cache.removeObject(forKey: "partyName")
