@@ -36,7 +36,7 @@ const HDR = "Film.2020.2160p.WEB-DL.HDR.H.265-AAA.mkv";
 
 describe("Dolby Vision (PickerSpec.lean Section 10)", () => {
   test("the proofs it rests on", () => {
-    for (const name of ["dv_allowed_iff_shown", "dv_without_profiles_as_before", "dv_casting_as_before", "dv_on_a_device_without",
+    for (const name of ["dv_allowed_iff_shown", "dv_without_profiles_as_before", "dv_never_first_on_a_tv", "dv_on_a_device_without",
       "dv_alone_needs_p5", "dv_plain_picture_needs_hevc", "dv_more_is_no_less", "no_p7_decoder_falls_back", "p7_decoder_kept"]) {
       assert.match(lean, new RegExp(`theorem ${name}\\b`));
     }
@@ -68,9 +68,12 @@ describe("Dolby Vision (PickerSpec.lean Section 10)", () => {
     for (const none of [undefined, null, {}]) assert.deepEqual(all.map((d) => pick(none).decodes(d)), [true, true, true, true]);
   });
 
-  test("a list for a TV is as before: this phone's plain picture isn't the TV's", () => {
+  test("a list for a TV: what this phone shows, plain picture or Dolby Vision, isn't what the TV shows", () => {
+    for (const phone of [NONE, has(true, true, true), undefined]) {
+      const q = pick(phone);
+      assert.deepEqual([DV, DVHDR, REMUX, HDR].map((f) => q.withCasting(true, () => q.decodes(stream(f).d))), [false, false, false, true]);
+    }
     const p = pick(NONE);
-    assert.deepEqual([DV, DVHDR, REMUX, HDR].map((f) => p.withCasting(true, () => p.decodes(stream(f).d))), [false, false, false, true]);
     assert.equal(p.decodes(stream(REMUX).d), true, "and only that list");
   });
 

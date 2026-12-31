@@ -639,6 +639,29 @@ describe("bridge close veraTarget: 'Cast' -> Next, autoplay, Quality, spare retr
     h.cleanup();
   });
 
+  test("the slow way to the next episode picks for the TV as well (findAnother)", async () => {
+    const { veraPick, veraStreamRules } = createStreamPicker({
+      settings: { veraMaxRate: "0", veraHdrScreen: "auto" },
+      win: { matchMedia: () => ({ matches: true }), __dxbiTv: { deviceInfo: () => ({ phone: true, veraDecoders: { dv: true, hevc4k10: false, av1: true, vc1: true, mpeg2: true } }) } },
+    });
+    const of = (name, res, codec) => ({ st: { name, url: `https://cdn.test/${name}.mkv`, deepLinks: { player: `#/player/${name}` } }, addon: "A", torrent: false, hint: { filename: `Show.S01E02.${res}p.${name}.mkv` },
+      d: { res, codec, instant: true, source: "WEB", rate: 10, size: 4e9, langs: ["English"], sound: "plain", veraTraits: [] } });
+    const items = [of("av1", 2160, "AV1"), of("hevc", 2160, "HEVC"), of("avc", 1080, "H.264")];
+    const src = between(plugin, "    async function findAnother(", "    // ---------------------------------------------------------------------------\n    // UI");
+    const findAnother = vm.runInNewContext(`${src}\nfindAnother`, {
+      core: () => ({ getState: async () => ({}) }), veraAdultTitleLookup: async () => null, veraDesiredLangs: () => ["English"], veraPick, veraStreamRules, IN_TV: true,
+      settings: { quickPlayQuality: "2160", quickPlayFallback: "best" }, veraStreamMatchesVideo: () => true,
+      veraStreamPicker: { warmTitleIdentityIfNeeded: async () => {}, warmFilmYearIfNeeded: async () => {}, prepareStreams: () => items },
+    });
+    for (const hints of [{}, { heard: "English" }]) {
+      const media = { type: "series", metaId: "tt1", videoId: "tt1:1:2", hints };
+      assert.equal((await findAnother([], null, { id: "tt1" }, media, true)).st.name, "hevc");
+      assert.equal((await findAnother([], null, { id: "tt1" }, media)).st.name, "av1", "on the phone, as ever");
+    }
+    assert.equal(veraPick.casting, false);
+    assert.match(plugin, /findAnother\(withHints, s, veraMeta, media, target === "Cast"\)/);
+  });
+
   test("Cast Next fallback rejects non-castable findStream / Stremio nextLink and accepts castable fallback with veraCastAuto: true", async () => {
     const nonCastableEp2 = packStream(
       { name: "ep2-hdr", url: "https://cdn.test/ep2-hdr.mkv", behaviorHints: { proxyHeaders: { request: { Referer: "https://ref.test/" } } } },
@@ -881,6 +904,23 @@ describe("vera/phone/streams-bridge.js: castable flag, castPick, link check, and
     assert.equal(h.lastPlayedCalls.at(-1).manual, false, "castPick counts as automatic, not manual");
     assert.equal(h.loggedPlays.at(-1).how, "best", "problem log records castPick as automatic pick, not manual");
     assert.equal(h.picker.veraPick.casting, false, "withCasting is never left enabled");
+  });
+
+  test("the stand-in of a cast is one the TV shows, not another copy of that quality in AV1", async () => {
+    const hevc = makeStreamItem("Arrival.2016.2160p.WEB-DL.HEVC.AAC.mkv", { res: 2160, d: { codec: "HEVC" } });
+    const av1 = makeStreamItem("Arrival.2016.2160p.WEB-DL.AV1.AAC.mkv", { res: 2160, d: { codec: "AV1" } });
+    const avc = makeStreamItem("Arrival.2016.1080p.WEB-DL.H.264.AAC.mkv", { res: 1080 });
+    const hevc2 = makeStreamItem("Arrival.2016.2160p.WEBRip.HEVC.AAC-TWO.mkv", { res: 2160, d: { codec: "HEVC", webRip: true } });
+    const standIn = async (items) => {
+      const h = makeStreamsBridgeHarness(items);
+      const res = await h.phone.streams("meta_details", { casting: true });
+      assert.equal(res.items[res.castPick].play, hevc.st.deepLinks.player);
+      await h.phone.play(res.castPick, false, { play: hevc.st.deepLinks.player, answer: res.answer }, 0, false, "Cast");
+      return Array.from(h.quickPlay.spares);
+    };
+    assert.deepEqual(await standIn([av1, hevc, avc]), [avc]);
+    assert.deepEqual(await standIn([av1, hevc, avc, hevc2]), [hevc2], "the same quality first, when the TV shows it");
+    assert.deepEqual(await standIn([av1, hevc]), [av1], "nothing else is left");
   });
 
   test("a library file is cast when its link can be: that's known only once it's picked", async () => {
@@ -1294,15 +1334,16 @@ describe("vera/bridge/plugin-api.js: Quality rows flagged and Cast stand-ins/ret
     };
   }
 
-  function loadPluginApi(items, { probeResult = (list) => list[0], spares = [] } = {}) {
+  function loadPluginApi(items, { probeResult = (list) => list[0], spares = [], decoders = null } = {}) {
     const picker = createStreamPicker({
       settings: { veraMaxRate: "0", veraHdrScreen: "auto", veraStreamHide: "", veraStreamPrefer: "" },
-      win: { matchMedia: () => ({ matches: true }) },
+      win: { matchMedia: () => ({ matches: true }), ...(decoders ? { __dxbiTv: { deviceInfo: () => ({ phone: true, veraDecoders: decoders }) } } : {}) },
     });
     const probed = [];
     const switched = [];
     const playedSpare = [];
     const predSrc = tryPredicateSrc();
+    const tvSrc = between(plugin, "    veraTvStreamChoices: (videoId, playing) =>", "    veraQuickPlayNext: async (videoId, expectedHash");
     const qpSrc = between(plugin, "    veraQuickPlayNext: async (videoId, expectedHash", "    veraStreamChoices: (videoId, playing) => {");
     const choicesSrc = between(plugin, "    veraStreamChoices: (videoId, playing) => {", "    // Vera: the episode's streams in Best match's order");
     const qualityStart = plugin.includes("    veraIsCastableStream:") ? "    veraIsCastableStream:" : "    veraQualityLink:";
@@ -1344,7 +1385,8 @@ describe("vera/bridge/plugin-api.js: Quality rows flagged and Cast stand-ins/ret
       String, Array, Object, Set, Map, Promise,
     };
 
-    const api = vm.runInNewContext(`${predSrc}\n({ ${qpSrc}\n${choicesSrc}\n${castQualitySrc} })`, ctx);
+    const api = vm.runInNewContext(`${predSrc}\n({ ${tvSrc}\n${qpSrc}\n${choicesSrc}\n${castQualitySrc} })`, ctx);
+    ctx.window.__dxbi = api;
     return { api, probed, switched, qp, playedSpare };
   }
 
@@ -1362,6 +1404,30 @@ describe("vera/bridge/plugin-api.js: Quality rows flagged and Cast stand-ins/ret
       { res: 1080, castable: true, current: true },
       { res: 720, castable: true, current: false },
     ]);
+  });
+
+  test("the cast screen's Quality rows go by the TV, the player's by this phone", () => {
+    const of = (file, res, codec, more) => { const x = mkQualityItem(file, res, more); x.d.codec = codec; return x; };
+    const hevc = of("Arrival.2016.2160p.WEB-DL.HEVC.AAC.mkv", 2160, "HEVC");
+    const av1 = of("Arrival.2016.2160p.WEB-DL.AV1.AAC.mkv", 2160, "AV1");
+    av1.d.rate = 14;
+    const avc = of("Arrival.2016.1080p.WEB-DL.H.264.AAC.mkv", 1080, "H.264");
+    const own = of("Arrival.2016.720p.WEB-DL.H.264.AAC.mkv", 720, "H.264", { requestHeaders: { Referer: "https://site.test/" } });
+    const NEW = { dv: true, hevc4k10: true, av1: true, vc1: true, mpeg2: true }, OLD = { dv: false, hevc4k10: false, av1: false, vc1: false, mpeg2: false };
+    const links = (rows) => Array.from(rows, (r) => r.link);
+    for (const decoders of [NEW, OLD]) {
+      const { api } = loadPluginApi([av1, hevc, avc, own], { decoders });
+      assert.deepEqual(links(api.veraTvStreamChoices(META.id, avc.st.deepLinks.player)), [hevc, avc].map((x) => x.st.deepLinks.player));
+      assert.equal(links(api.veraStreamChoices(META.id, avc.st.deepLinks.player)).includes(hevc.st.deepLinks.player), false, "the phone's own list is as it was");
+      assert.equal(links(api.veraStreamChoices(META.id, avc.st.deepLinks.player)).includes(own.st.deepLinks.player), true);
+    }
+    const { api } = loadPluginApi([av1, avc], { decoders: OLD });
+    assert.deepEqual(Array.from(api.veraTvStreamChoices(META.id, av1.st.deepLinks.player), (r) => [r.res, r.current]), [[2160, true], [1080, false]], "what plays keeps its row");
+    const only = (codec, more = {}, file = "Arrival.2016.2160p.WEB-DL.AAC.mkv") => { const x = of(file, 2160, codec); Object.assign(x.d, more); return x; };
+    for (const best of [only("AV1"), only("HEVC", { dv: true }), only("HEVC", { sound: "dts" }, "Arrival.2016.2160p.WEB-DL.HEVC.DTS.mkv")]) {
+      const rows = loadPluginApi([best, avc], { decoders: OLD }).api.veraTvStreamChoices(META.id, avc.st.deepLinks.player);
+      assert.deepEqual(links(rows), [best, avc].map((x) => x.st.deepLinks.player), "the only 4K there is can still be asked for");
+    }
   });
 
   test("a Quality row is castable when any stream of that quality is, and asking for it on the TV finds that one", async () => {
@@ -1432,5 +1498,32 @@ describe("vera/bridge/plugin-api.js: Quality rows flagged and Cast stand-ins/ret
     assert.equal(label, "720p");
     assert.deepEqual(replacedLinks, [castSpare.st.deepLinks.player]);
     assert.deepEqual(playedSpare, [castSpare]);
+  });
+
+  test("a video that began on the phone gets another stand-in on the TV when the phone's own is one a TV can't show", async () => {
+    const of = (file, res, codec, more) => { const x = mkQualityItem(file, res, more); x.d.codec = codec; return x; };
+    const one = of("Arrival.2016.2160p.WEB-DL.AV1.AAC-ONE.mkv", 2160, "AV1"), two = of("Arrival.2016.2160p.WEBRip.AV1.AAC-TWO.mkv", 2160, "AV1");
+    const hevc = of("Arrival.2016.2160p.WEB-DL.HEVC.AAC.mkv", 2160, "HEVC"), avc = of("Arrival.2016.1080p.WEB-DL.H.264.AAC.mkv", 1080, "H.264");
+    const own = of("Arrival.2016.2160p.WEB-DL.HEVC.AAC-OWN.mkv", 2160, "HEVC", { requestHeaders: { Referer: "https://x.test/" } });
+    const decoders = { dv: true, hevc4k10: true, av1: true, vc1: true, mpeg2: true };
+    const next = async (items, { playing = one, spares = [two], target = "Cast", videoId = META.id } = {}) => {
+      const { api, playedSpare, qp } = loadPluginApi(items, { spares, decoders });
+      qp.veraSparesVideoId = videoId;
+      await api.veraQuickPlayNext(videoId, playing.st.deepLinks.player, { ...(target ? { target } : {}), replaceWith: () => true });
+      return playedSpare.map((x) => x.hint.filename);
+    };
+    const file = (x) => [x.hint.filename];
+    assert.deepEqual(await next([one, two, own, avc, hevc]), file(hevc));
+    assert.deepEqual(await next([one, two, own, avc]), file(avc));
+    assert.deepEqual(await next([one, two, own]), file(two), "nothing a TV shows: the one kept");
+    assert.deepEqual(await next([one, two, hevc], { spares: [own] }), file(hevc), "the one kept can't be cast at all");
+    assert.deepEqual(await next([one, two, hevc, avc], { spares: [avc] }), file(avc), "one a TV shows stays");
+    assert.deepEqual(await next([one, two, hevc], { spares: [] }), [], "none was left: it isn't started again");
+    assert.deepEqual(await next([one, two, hevc], { target: "" }), file(two), "on the phone, as ever");
+    assert.deepEqual(await next([one, two, hevc], { videoId: "tt9" }), file(two), "the list is another video's");
+    const low = of("Arrival.2016.1080p.WEB-DL.AV1.AAC-LOW.mkv", 1080, "AV1");
+    assert.deepEqual(await next([low, two, hevc, avc], { playing: low }), file(avc), "never above what played");
+    const unnamed = of("Arrival.2016.WEB-DL.AAC.mkv", 0, "");
+    assert.deepEqual(await next([unnamed, two, avc], { playing: unnamed }), file(avc), "its own quality not known");
   });
 });

@@ -62,10 +62,13 @@
      never lets another film in (`film_pool_right_film`, `cast_film_before_sound`), and a torrent, which only plays
      on the phone, gives way to a stream the TV can reach that is no worse in film, language and decoding (`cast_choose_tv`,
      `cast_choose_right_film`, `cast_choose_keeps_language`, `cast_choose_decodes`).
+     The picture is asked of the TV too (`Codec`, `castShows`, `decodesOn`): what this phone decodes, or failed at, says
+     nothing there (`cast_ignores_this_phone`), and AV1, VC-1, MPEG-2 and Dolby Vision are never picked while another
+     usable, playable stream is listed (`cast_pick_is_shown`).
   13. Dolby Vision (Section 10): on an app that tells its profiles a stream is allowed exactly when the player shows what
      its name most likely is, as Dolby Vision or as the plain picture under it (`dv_allowed_iff_shown`,
-     `dv_on_a_device_without`). Older apps and lists for a TV get the answer from before (`dv_without_profiles_as_before`,
-     `dv_casting_as_before`), and a device with a Profile 7 decoder keeps using it unless its display is known to show no
+     `dv_on_a_device_without`). Older apps get the answer from before (`dv_without_profiles_as_before`), a list for a TV
+     has its own (point 12), and a device with a Profile 7 decoder keeps using it unless its display is known to show no
      Dolby Vision (`p7_decoder_kept`).
 -/
 
@@ -349,7 +352,35 @@ inductive Sound where
   | dts       -- DTS and TrueHD: not in Google's list for cast devices
   deriving Repr, DecidableEq
 
-/-- `veraPick.playable`: what this device decodes ([device]); while casting, not a sound the TV can't play. -/
+/-- What a stream says its picture is (`d.codec`). -/
+inductive Codec where
+  | h264 | hevc | av1 | vc1 | mpeg2
+  | unstated
+  deriving Repr, DecidableEq
+
+/-- `veraPick.castShows`: a picture to pick for a TV. Vera isn't told which TV it is, so it goes by Google's list for cast
+    devices: AV1 is there for one of them only (which has HEVC as well), Dolby Vision ([dv]) too, VC-1 and MPEG-2 for none. -/
+def castShows (c : Codec) (dv : Bool) : Bool :=
+  !dv && match c with
+    | .h264 | .hevc | .unstated => true
+    | .av1 | .vc1 | .mpeg2 => false
+
+/-- `veraPick.decodes`: while casting the TV's answer, else this device's own ([here]: its decoders and what failed on it). -/
+def decodesOn (casting here : Bool) (c : Codec) (dv : Bool) : Bool :=
+  if casting then castShows c dv else here
+
+/-- What this phone can or can't play changes nothing on the TV. -/
+theorem cast_ignores_this_phone (here other : Bool) (c : Codec) (dv : Bool) :
+    decodesOn true here c dv = decodesOn true other c dv := rfl
+
+/-- And with nothing cast, only this device counts. -/
+theorem not_casting_is_this_device (here : Bool) (c : Codec) (dv : Bool) : decodesOn false here c dv = here := rfl
+
+theorem cast_shows_iff (c : Codec) (dv : Bool) :
+    castShows c dv = true ↔ dv = false ∧ c ≠ .av1 ∧ c ≠ .vc1 ∧ c ≠ .mpeg2 := by
+  cases c <;> cases dv <;> decide
+
+/-- `veraPick.playable`: what is decoded there ([device], `decodesOn`); while casting, not a sound the TV can't play. -/
 def playableOn (casting device : Bool) (snd : Sound) : Bool :=
   device && !(casting && snd == .dts)
 
@@ -1990,6 +2021,18 @@ theorem cast_pick_is_heard (cfg : Config) (xs : List Stream) (snd : Stream → S
   intro hd
   simp [playableOn, hd] at hp
 
+/-- Nor is its picture one the TV isn't sure to show, whatever this phone ([here]) decodes. -/
+theorem cast_pick_is_shown (cfg : Config) (xs : List Stream) (snd : Stream → Sound) (codec : Stream → Codec) (dv here : Stream → Bool)
+    (hplay : ∀ s ∈ xs, s.playable = playableOn true (decodesOn true (here s) (codec s) (dv s)) (snd s))
+    (w a : Stream) (hw : w ∈ xs) (hwu : isUsable cfg w = true) (hwd : castShows (codec w) (dv w) = true) (hws : snd w ≠ .dts)
+    (h : bestOf cfg (stages cfg xs) = some a) : castShows (codec a) (dv a) = true := by
+  have hwp : w.playable = true := by simp [hplay w hw, playableOn, decodesOn, hwd, hws]
+  have hm := bestOf_mem cfg _ a h
+  have hp := (stages_usable_playable cfg xs w hw hwu hwp a hm).2
+  rw [hplay a (stages_sub cfg xs a hm)] at hp
+  simp only [playableOn, decodesOn, ite_true, Bool.and_eq_true] at hp
+  exact hp.1
+
 /-- Theorem 11c (the remembered language never costs a playable stream): when it narrows the list, the pick is
     playable here. -/
 theorem memory_pick_heard_playable (cfg : Config) (heard : Stream → Bool) (xs : List Stream)
@@ -2724,7 +2767,7 @@ theorem cast_film_key_off (cfg : Config) (sa sb : Sound) (oa ob : Bool) (a b : S
 
 /-- (REV 229) While casting: the pick from the whole list ([all]) against the one with no torrents, which only play on
     the phone ([tv]). [lang] is `castLang`: 0 another film, then 1 another language, 2 a wanted one, 3 the one
-    remembered for the series. [decodes]: what this device decodes. -/
+    remembered for the series. [decodes]: what the TV shows (`decodesOn`). -/
 def castChoose {α : Type} (decodes : α → Bool) (lang : α → Nat) (all : α) (tv : Option α) : α :=
   match tv with
   | some d => if (decodes d || !decodes all) && decide (lang all ≤ lang d) then d else all
@@ -2811,7 +2854,7 @@ theorem cast_quality_no_worse {α : Type} (res lang : α → Nat) (instant : α 
     · simp at h
 
 /-- The stand-ins for a stream in a tapped quality [q], in the order they're tried ([order]: Best match): first those of that quality
-    that are as good a pick ([good]: language and ready, as `castQualityPick` asks), then the others, never one above it. -/
+    that are as good a pick ([good]: a picture and sound the TV plays, language and ready), then the others, never one above it. -/
 def castStandIns {α : Type} (res : α → Nat) (good : α → Bool) (order : List α → List α) (q : Nat) (pool : List α) : List α :=
   order (pool.filter fun x => res x == q && good x) ++ order (pool.filter fun x => decide (res x ≤ q) && !(res x == q && good x))
 
@@ -2909,43 +2952,43 @@ def dvShown (decodes : DvProfile → Bool) (hevc : Bool) : DvProfile → Bool
   | .p5 => decodes .p5
   | p => decodes p || hevc
 
-/-- `veraPick.decodesDv`, branch by branch. [casting]: a TV is to play it, and the plain picture is only this phone's. -/
-def decodesDv (casting : Bool) (dev : DvDevice) (s : DvName) : Bool :=
-  match casting, dev.profiles with
-  | false, some has =>
+/-- `veraPick.decodesDv`, branch by branch. (A list for a TV never asks it: `castShows`) -/
+def decodesDv (dev : DvDevice) (s : DvName) : Bool :=
+  match dev.profiles with
+  | some has =>
     if !s.hdr && !s.remux then has .p5
     else (if s.remux then has .p7 else has .p8) || !(s.uhd && dev.noHevc4k)
-  | _, _ => !dev.noDv
+  | none => !dev.noDv
 
 /-- A stream is allowed exactly when the player shows what its name most likely is. -/
 theorem dv_allowed_iff_shown (dev : DvDevice) (has : DvProfile → Bool) (s : DvName) (h : dev.profiles = some has) :
-    decodesDv false dev s = dvShown has (!(s.uhd && dev.noHevc4k)) (likelyProfile s) := by
+    decodesDv dev s = dvShown has (!(s.uhd && dev.noHevc4k)) (likelyProfile s) := by
   obtain ⟨hdr, remux, uhd⟩ := s
   cases hdr <;> cases remux <;> simp [decodesDv, likelyProfile, dvShown, h]
 
 /-- An older app, and decoders that don't tell, get the answer from before: only whether there is Dolby Vision at all. -/
-theorem dv_without_profiles_as_before (casting : Bool) (dev : DvDevice) (s : DvName) (h : dev.profiles = none) :
-    decodesDv casting dev s = !dev.noDv := by
-  cases casting <;> simp [decodesDv, h]
+theorem dv_without_profiles_as_before (dev : DvDevice) (s : DvName) (h : dev.profiles = none) :
+    decodesDv dev s = !dev.noDv := by
+  simp [decodesDv, h]
 
-/-- So does a list for a TV: nothing goes there because this phone can now show its plain picture. -/
-theorem dv_casting_as_before (dev : DvDevice) (s : DvName) : decodesDv true dev s = !dev.noDv := by
-  simp [decodesDv]
+/-- Nothing goes to a TV because this phone shows Dolby Vision, or the plain picture under it. -/
+theorem dv_never_first_on_a_tv (dev : DvDevice) (s : DvName) (c : Codec) : decodesOn true (decodesDv dev s) c true = false := by
+  simp [decodesOn, castShows]
 
 /-- Without any Dolby Vision, with 4K HEVC: a remux and one that says HDR too are allowed, Dolby Vision alone isn't. -/
 theorem dv_on_a_device_without (dev : DvDevice) (s : DvName) (h : dev.profiles = some fun _ => false) (h4k : dev.noHevc4k = false) :
-    decodesDv false dev s = (s.hdr || s.remux) := by
+    decodesDv dev s = (s.hdr || s.remux) := by
   obtain ⟨hdr, remux, uhd⟩ := s
   cases hdr <;> cases remux <;> simp [decodesDv, h, h4k]
 
 /-- Dolby Vision alone is only ever allowed with a decoder for Profile 5, whatever else there is. -/
 theorem dv_alone_needs_p5 (dev : DvDevice) (has : DvProfile → Bool) (uhd : Bool) (h : dev.profiles = some has) :
-    decodesDv false dev ⟨false, false, uhd⟩ = has .p5 := by
+    decodesDv dev ⟨false, false, uhd⟩ = has .p5 := by
   simp [decodesDv, h]
 
 /-- The plain picture needs a decoder too: in 4K, none without 4K HEVC. -/
 theorem dv_plain_picture_needs_hevc (dev : DvDevice) (s : DvName) (h : dev.profiles = some fun _ => false)
-    (h4k : dev.noHevc4k = true) (hs : s.uhd = true) : decodesDv false dev s = false := by
+    (h4k : dev.noHevc4k = true) (hs : s.uhd = true) : decodesDv dev s = false := by
   obtain ⟨hdr, remux, uhd⟩ := s
   simp only at hs
   subst hs
@@ -2954,7 +2997,7 @@ theorem dv_plain_picture_needs_hevc (dev : DvDevice) (s : DvName) (h : dev.profi
 /-- A decoder more never takes a stream away. -/
 theorem dv_more_is_no_less (noDv lack lackLess : Bool) (few more : DvProfile → Bool) (s : DvName)
     (hp : ∀ p, few p = true → more p = true) (hh : lack = false → lackLess = false)
-    (h : decodesDv false ⟨noDv, lack, some few⟩ s = true) : decodesDv false ⟨noDv, lackLess, some more⟩ s = true := by
+    (h : decodesDv ⟨noDv, lack, some few⟩ s = true) : decodesDv ⟨noDv, lackLess, some more⟩ s = true := by
   have h5 := hp .p5
   have h7 := hp .p7
   have h8 := hp .p8
@@ -3036,7 +3079,7 @@ def main : IO Unit := do
           for sz in [0, 1, 300, 405, 540, 763, 874, 1320, 1350, 4670, 7160] do
             for st in [0, 1, 55, 405, 687, 1200, 1201, 1800, 1801] do
               clips := clips.push s!"\{\"film\":{film},\"runtimeKnown\":{rk},\"res\":{res},\"runtime\":{rt},\"sizeMB\":{sz},\"stated\":{st},\"clip\":{clipOf film rk res sz st rt}}"
-  -- Dolby Vision by name and device (`decodesDv`), every combination: replayed through veraPick.decodes
+  -- Dolby Vision by name and device (`decodesDv`), every combination, here and for a TV: replayed through veraPick.decodes
   let mut dvs : Array String := #[]
   let known := (List.range 8).map fun n => some (n % 2 == 1, n / 2 % 2 == 1, n / 4 == 1)
   for casting in [false, true] do
@@ -3048,5 +3091,5 @@ def main : IO Unit := do
               for uhd in [false, true] do
                 let profiles := has.map fun (p5, p7, p8) => fun | DvProfile.p5 => p5 | .p7 => p7 | .p8 => p8
                 let told := match has with | none => "null" | some (p5, p7, p8) => s!"[{p5},{p7},{p8}]"
-                dvs := dvs.push s!"\{\"casting\":{casting},\"dv\":{!noDv},\"hevc4k10\":{!noHevc4k},\"profiles\":{told},\"hdr\":{hdr},\"remux\":{remux},\"uhd\":{uhd},\"ok\":{decodesDv casting ⟨noDv, noHevc4k, profiles⟩ ⟨hdr, remux, uhd⟩}}"
+                dvs := dvs.push s!"\{\"casting\":{casting},\"dv\":{!noDv},\"hevc4k10\":{!noHevc4k},\"profiles\":{told},\"hdr\":{hdr},\"remux\":{remux},\"uhd\":{uhd},\"ok\":{decodesOn casting (decodesDv ⟨noDv, noHevc4k, profiles⟩ ⟨hdr, remux, uhd⟩) .unstated true}}"
   IO.println s!"\{\"spec\":\"vera/proofs/PickerSpec.lean\",\"target\":[{",".intercalate out.toList}],\"settled\":[{",".intercalate settled.toList}],\"quick\":[{",".intercalate quick.toList}],\"fails\":[{",".intercalate fails.toList}],\"memory\":[{",".intercalate mem.toList}],\"clips\":[{",".intercalate clips.toList}],\"dolbyVision\":[{",".intercalate dvs.toList}]}"

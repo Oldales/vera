@@ -248,6 +248,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
   ]),
   streams: Object.freeze([
     "veraStreamChoices",
+    "veraTvStreamChoices",
     "veraStreamOrder",
     "veraLighterStreams",
     "veraStreamMirrors",
@@ -2082,6 +2083,7 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
       const dx = window.__dxbi;
       return (dx && dx.veraStreamChoices && dx.veraStreamChoices(videoId, hash)) || [];
     },
+    tvChoices: (videoId, hash) => window.__dxbi?.veraTvStreamChoices?.(videoId, hash) || [],
     // (what a slow connection can be offered: the player's own list, not the Quality menu's)
     lighter: (videoId, hash) => window.__dxbi?.veraLighterStreams?.(videoId, hash) || [],
     order: (videoId) => window.__dxbi?.veraStreamOrder?.(videoId) || [],
@@ -3303,6 +3305,8 @@ function createPayloadHelper({
       (!metaPath || !metaPath.id || !meta.id || meta.id === metaPath.id) ? meta : null;
     const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta, videoId) : "legacy";
     // (Vera: what the phone's player can offer on a slow connection; the loading screen's switch starts with more loaded)
+    // (the cast screen's Quality rows: a video can go to a TV at any time, so the phone always gets both)
+    const veraTvQualities = isPhone && !torrent ? api.streams.tvChoices?.(videoId, hash) || [] : [];
     const veraLighter = isPhone && !torrent ? api.streams.lighter?.(videoId, hash) || [] : [];
     const playback = {
       playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
@@ -3336,6 +3340,7 @@ function createPayloadHelper({
       veraTitle: (metaPath && metaPath.id) || "",
       metaType: skipType || "",
       qualities: api.streams.choices(videoId, hash),
+      ...(veraTvQualities.length ? { veraTvQualities } : {}),
       ...(veraLighter.length ? { veraLighter } : {}),
       ...(switched?.slowStart ? { veraSlowStart: true } : {}),
       ...(switched?.sourceTries > 0 ? { veraSourceTries: switched.sourceTries } : {}),
@@ -4285,14 +4290,15 @@ function createRetryCloseController({
   }
 
   // Step 1 of closeHandoff: update retry trait/bandwidth narrowing, record play note & veraPlayed synchronously.
-  function recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying, mirrored = false }) {
+  function recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying, mirrored = false, onTv = false }) {
     if (retrying) {
       narrowRetryFailure(closing, { veraFailed, traitsOfLabel: api.streams.traitsOfLabel });
     }
+    // (what a TV played or couldn't says nothing about this phone's decoders: veraTvMs is the time on it)
     if (closing.veraRelease) {
       const veraLabel = closing.veraTraitLabel || closing.veraRelease;
-      if (isDecoderFailure(veraFailed, error, veraResumed)) api.streams.playNote(veraLabel, true);
-      else if (!error && (closing.veraPlayedMs || 0) >= 120000) api.streams.playNote(veraLabel, false);
+      if (!onTv && isDecoderFailure(veraFailed, error, veraResumed)) api.streams.playNote(veraLabel, true);
+      else if (!error && (closing.veraPlayedMs || 0) - (closing.veraTvMs || 0) >= 120000) api.streams.playNote(veraLabel, false);
     }
     const veraSince = closing.playingSince && Date.now() - closing.playingSince < 15000 ? Date.now() - closing.playingSince : 0;
     const veraPlayedMs = Math.max((closing.veraPlayedMs || 0) + veraSince, !PHONE ? closing.veraNativePlayedMs || 0 : 0);
@@ -4611,7 +4617,7 @@ function createRetryCloseController({
       const canResumeFallback = veraResumed && api.engine.hasResumeFailed();
       const mirrorEligible = !!(mirrorsEnabled && !canResumeFallback && isMirrorRetryCode(veraFailed) && closing.veraMirrors?.length > 0);
       let retrying = !canResumeFallback && !!veraFailed && (closing.veraNext?.length > 0 || mirrorEligible);
-      const { veraWas, outcome } = recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying, mirrored: mirrorEligible });
+      const { veraWas, outcome } = recordCloseOutcome({ closing, error, veraSwitch, veraResumed, veraFailed, veraRendered, retrying, mirrored: mirrorEligible, onTv: isCastClose });
       // (a stream the viewer tapped: the app opens its list again instead of playing another one. The older TV page has no
       // such list, and there Continue Watching counts as tapped too: it goes on by itself)
       const manual = closing.veraManual ?? !!veraWas?.manual;
@@ -5448,6 +5454,7 @@ function createPlaybackHandoff({
     if (!paused && playingSince && now - playingSince < 15000) {
       api.diagnostics.statsPlayed((now - playingSince) / 1000);
       active.veraPlayedMs = (active.veraPlayedMs || 0) + (now - playingSince);
+      if (active.veraTarget === "Cast") active.veraTvMs = (active.veraTvMs || 0) + (now - playingSince);
     }
     active.playingSince = paused ? 0 : now;
     diary.progress(active, timeMs, durationMs, paused);

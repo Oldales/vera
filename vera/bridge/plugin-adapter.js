@@ -62,6 +62,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
       const dx = window.__dxbi;
       return (dx && dx.veraStreamChoices && dx.veraStreamChoices(videoId, hash)) || [];
     },
+    tvChoices: (videoId, hash) => window.__dxbi?.veraTvStreamChoices?.(videoId, hash) || [],
     // (what a slow connection can be offered: the player's own list, not the Quality menu's)
     lighter: (videoId, hash) => window.__dxbi?.veraLighterStreams?.(videoId, hash) || [],
     order: (videoId) => window.__dxbi?.veraStreamOrder?.(videoId) || [],

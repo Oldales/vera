@@ -33,6 +33,14 @@ class CastExtrasTest {
         assertEquals("credits in the first half are none", 0.0, extras.creditsAtSec(2 * hour), 0.0)
     }
 
+    @Test
+    fun theCastScreensQualitiesAreTheTvsOwn() {
+        val row = { link: String, label: String -> """{"link":"$link","label":"$label","castable":true}""" }
+        val phone = """"qualities":[${row("#/av1", "4K")},${row("#/avc", "1080p")}]"""
+        assertEquals(listOf("#/hevc", "#/avc"), of("""{$phone,"veraTvQualities":[${row("#/hevc", "4K")},${row("#/avc", "1080p")}]}""").streams.map { it.link })
+        assertEquals("a page that sends none", listOf("#/av1", "#/avc"), of("{$phone}").streams.map { it.link })
+    }
+
     /** movingKeepsEverything: phone to TV and back, with what came in between on either side */
     @Test
     fun aVideoGoesToTheTvAndBackWithAllThereIs() {
