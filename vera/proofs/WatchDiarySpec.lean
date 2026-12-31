@@ -1607,6 +1607,29 @@ theorem old_titles_before_delete_gone (wiped started : Nat) (ts : List Nat) (h :
   have : ¬ wiped < started := by omega
   simp [oldTitles, after, this]
 
+/-! The old total of a title has no days, so it is frozen when the device's first line is saved (`veraCutover` in
+    `vera/stats/legacy.js`), without that line's own seconds: the old stats counted them too, and go on counting. -/
+
+/-- `total`: the old total at that moment. `line`: the seconds of the line that was just saved, for its title only. -/
+def freeze (kept : Option Nat) (total line : Nat) : Option Nat := some (kept.getD (total - line))
+
+/-- What is frozen is the time from before the line. -/
+theorem frozen_is_before_the_line (before line : Nat) : freeze none (before + line) line = some before := by
+  simp [freeze]
+
+/-- Later saves, with ever larger totals, don't move it. -/
+theorem frozen_never_moves (kept : Nat) (saves : List (Nat × Nat)) :
+    saves.foldl (fun k s => freeze k s.1 s.2) (some kept) = some kept := by
+  induction saves with
+  | nil => rfl
+  | cons s saves ih => simpa [freeze] using ih
+
+/-- So the frozen total and the lines hold every second once, also what is played after it was frozen. The running old total
+    with the lines would hold `line + later` twice. -/
+theorem every_second_once (before line later : Nat) :
+    (freeze none (before + line) line).getD 0 + (line + later) = before + line + later := by
+  simp [freeze]; omega
+
 /-- An estimated line: `import:title[:S:E]`, or `legacy:title` with no video. -/
 structure Est where
   imported : Bool
@@ -2174,56 +2197,43 @@ example : let ws : List Wipe := [⟨1, 100⟩]
 -- 17. A stream judged before its title is known
 -- ---------------------------------------------------------------------------
 
-/-! `judged` in `vera/stats/plays.js`. A stream is a list of pieces (lines of its names, folders of its address), a piece a
-    list of words. A word is a marker unless it is one of the title's own (`veraStreamAdultMarked`). `flag`: an addon said
-    18+ of the stream itself, which holds unless the title is 18+ anyway. -/
+/-! `judged` in `vera/stats/plays.js`. The markers are looked for in the whole text of a stream at once (`veraAdultMarkers`):
+    all its names and folders, one after the other, so one that is split over two lines or folders is found too. A marker
+    counts unless it is one of the title's own words (`veraStreamAdultMarked`). `flag`: an addon said 18+ of the stream
+    itself, which holds unless the title is 18+ anyway. -/
 
 structure Strm where
-  pieces : List (List Nat)
+  markers : List Nat
   flag : Bool
 
 /-- With `own`, the title's own words. The strictest reading is `own = []`: what is used while the title isn't known. -/
-def pieceMarked (isMarker : Nat → Bool) (own : List Nat) (piece : List Nat) : Bool :=
-  piece.any fun w => isMarker w && !own.contains w
+def anyMarker (own markers : List Nat) : Bool := markers.any fun w => !own.contains w
 
-def strmMarked (isMarker : Nat → Bool) (own : List Nat) (s : Strm) : Bool :=
-  s.flag || s.pieces.any (pieceMarked isMarker own)
+def strmMarked (own : List Nat) (s : Strm) : Bool := s.flag || anyMarker own s.markers
 
-/-- What is kept of it: the pieces with a marker under the strictest reading. -/
-def keptPieces (isMarker : Nat → Bool) (s : Strm) : List (List Nat) :=
-  s.pieces.filter (pieceMarked isMarker [])
-
-theorem piece_strictest {m : Nat → Bool} {own piece : List Nat} (h : pieceMarked m own piece = true) :
-    pieceMarked m [] piece = true := by
-  simp only [pieceMarked, List.any_eq_true, Bool.and_eq_true] at h ⊢
-  obtain ⟨w, hw, hm, _⟩ := h
-  exact ⟨w, hw, hm, by simp⟩
+/-- What is kept of it: every marker that was found, each once. Not the names they were in. -/
+def keptMarkers (s : Strm) : List Nat := s.markers.eraseDups
 
 /-- Without a marker while the title isn't known: without one whatever the title is. Nothing has to be kept. -/
-theorem unmarked_for_every_title (m : Nat → Bool) (own : List Nat) (s : Strm) (h : strmMarked m [] s = false) :
-    strmMarked m own s = false := by
-  cases hs : strmMarked m own s with
-  | false => rfl
-  | true =>
-    simp only [strmMarked, Bool.or_eq_true, List.any_eq_true] at hs
-    simp only [strmMarked, Bool.or_eq_false_iff, List.any_eq_false] at h
-    rcases hs with hs | ⟨piece, hp, hm⟩
-    · simp [hs] at h
-    · exact absurd (piece_strictest hm) (h.2 piece hp)
+theorem unmarked_for_every_title (own : List Nat) (s : Strm) (h : strmMarked [] s = false) : strmMarked own s = false := by
+  simp only [strmMarked, anyMarker, Bool.or_eq_false_iff, List.any_eq_false] at h ⊢
+  exact ⟨h.1, fun w hw => absurd (by simp) (h.2 w hw)⟩
 
-/-- The kept pieces say the same as the whole stream, once the title is known. -/
-theorem kept_says_the_same (m : Nat → Bool) (own : List Nat) (s : Strm) (hf : s.flag = false) :
-    (keptPieces m s).any (pieceMarked m own) = strmMarked m own s := by
+/-- The kept markers say the same as the whole stream, once the title is known. -/
+theorem kept_says_the_same (own : List Nat) (s : Strm) (hf : s.flag = false) :
+    anyMarker own (keptMarkers s) = strmMarked own s := by
   rw [Bool.eq_iff_iff]
-  simp only [strmMarked, hf, Bool.false_or, keptPieces, List.any_eq_true, List.mem_filter]
-  constructor
-  · rintro ⟨piece, ⟨hp, _⟩, hm⟩
-    exact ⟨piece, hp, hm⟩
-  · rintro ⟨piece, hp, hm⟩
-    exact ⟨piece, ⟨hp, piece_strictest hm⟩, hm⟩
+  simp only [strmMarked, hf, Bool.false_or, anyMarker, keptMarkers, List.any_eq_true, List.mem_eraseDups]
 
-/-- Names alone aren't enough: a marker that is only in the address is missed (word 7 is the marker). -/
-example : let s : Strm := ⟨[[1, 2], [7]], false⟩
-    strmMarked (· == 7) [] s = true ∧ strmMarked (· == 7) [] ⟨[[1, 2]], false⟩ = false := by decide
+/-- Looking line by line isn't enough. Word 7 is a marker, and so is 1 followed by 2 (then called 12). A title whose own word
+    is 7, with 1 and 2 in two folders: line by line only 7 is found, and the stream would be clean. -/
+def finds : List Nat → List Nat
+  | 1 :: 2 :: rest => 12 :: finds rest
+  | 7 :: rest => 7 :: finds rest
+  | _ :: rest => finds rest
+  | [] => []
+
+example : let pieces := [[7, 3], [1], [2]]
+    anyMarker [7] (pieces.flatMap finds) = false ∧ anyMarker [7] (finds pieces.flatten) = true := by decide
 
 end Vera.WatchDiary

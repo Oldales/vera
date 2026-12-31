@@ -2532,7 +2532,7 @@ const veraDiaryContract = (() => {
   const SOURCES = Object.freeze(["vera", "estimated", "opinion"]);
   const OPINIONS = Object.freeze(["like", "dislike", ""]);
   const CLASSES = Object.freeze(["clean", "adult", "legacy"]);
-  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device)
+  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device. The apps don't set it: legacy.js, veraCutover, keeps it with the old stats)
   const VIEWER_STATES = Object.freeze(["hidden", "restored", "deleted"]);
   const OPS = Object.freeze(["upload", "pull", "deleteAll", "rekeyViewer", "hideViewer", "restoreViewer", "mark"]);
   const REJECT = Object.freeze({
@@ -2894,6 +2894,8 @@ const veraDiaryContract = (() => {
 //     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
 //     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch. A group
 //     comes back as its first line, with the time that all of them played together.
+//   timeOf(line, "session" | "opinion" | "delete", skew) -> number | null
+//     When that part was written, in server time, or the guess of contract.js (TIMES). null: the line has no such part.
 const veraDiaryMerge = (() => {
   const C = veraDiaryContract;
   const OPINION = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt", "opinionAfter"];
@@ -3131,7 +3133,7 @@ const veraDiaryMerge = (() => {
     return out;
   };
 
-  return Object.freeze({ mergeLines, asOne, overlaps, countOnce });
+  return Object.freeze({ mergeLines, asOne, overlaps, countOnce, timeOf });
 })();
 
 /* VERA:SUBMODULE vera/sync/worker/diary.js */

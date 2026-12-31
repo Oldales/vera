@@ -91,7 +91,6 @@ export function createDiaryRecorder(host, parts) {
     else if (fromAdult === null) one.unsure = true;
     if (typeof streamMarked === "boolean") {
       if (streamMarked) one.marked = true;
-      if (veraAdult === false && one.title === "unknown") one.title = "clean";
       // This playback's stream was judged after all
       if (one.waits?.id === id) one.stubs = one.stubs.filter((stub) => stub.text !== one.waits.text);
       delete one.waits;
@@ -137,6 +136,8 @@ export function createDiaryRecorder(host, parts) {
     if (answer !== "saved" || !alive()) return answer;
     const first = !one.saved;
     one.saved = true;
+    // (the old stats counted all of it too: from here on they only say what was before the diary)
+    host.stats().veraCutover(one.viewer, one.day, one.titleId, secondsOf(one));
     // A save never makes a row's class cleaner, and "adult" is reclassify's to write
     if (adult === "adult" || one.unsure || (!first && one.said !== adult)) {
       // (not saved: this line isn't done, or an 18+ one would stay on the server)
@@ -355,7 +356,10 @@ export function createDiaryRecorder(host, parts) {
           if (!alive()) return;
           if (!viewers.includes(one.viewer) || one.start > until) continue;
           if (open.has(id) && !one.closed && !one.retry) await startOver(id, one, alive, until);
-          else await forget(id);
+          else {
+            one.joined = true; // (a title's lookup that is on its way doesn't write it back)
+            await forget(id);
+          }
         }
       });
     },

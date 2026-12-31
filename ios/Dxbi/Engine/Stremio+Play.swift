@@ -792,7 +792,7 @@ extension Stremio {
                 nextToken: transitionToken,
                 sameViewer: plan.sameViewer
             )
-            if ctx.playedMs > 0 { close["veraNativePlayedMs"] = ctx.playedMs }
+            if let played = ctx.playedMs { close["veraNativePlayedMs"] = played }
             let clearSpares = StreamRetry.shouldClearPageSparesOnClose(
                 sameViewer: plan.sameViewer,
                 switching: veraSwitchDepth > 0,

@@ -95,8 +95,8 @@ enum StreamRetry {
         var guestInParty: Bool = false
         var nextTitle: String? = nil
         var suppressProgress: Bool = false
-        /** How long it really played, for the watch diary: the page can have slept meanwhile */
-        var playedMs: Int = 0
+        /** How long it really played, for the watch diary: the page can have slept meanwhile. nil: nobody counted */
+        var playedMs: Int?
     }
 
     struct CloseTransitionPlan: Equatable {

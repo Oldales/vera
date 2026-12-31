@@ -499,7 +499,7 @@ final class Playback: Identifiable, PlayLaneActive {
         mpv.onSeekSettled = { [weak self] position in
             guard let self, !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
             self.savedOfflineSeekTarget = nil
-            keepPlace(position, duration: mpv.duration, paused: mpv.paused, seek: true)
+            keepPlace(position, duration: mpv.duration, paused: mpv.paused || buffering, seek: true)
         }
         mpv.onLoaded = { [weak self] in self?.loaded() }
         mpv.onEndDetail = { [weak self] ended, code, error, logs in
@@ -1169,7 +1169,7 @@ final class Playback: Identifiable, PlayLaneActive {
     func flushProgress() {
         guard !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
         let at = mpv.pendingSeekTarget ?? position
-        keepPlace(at, duration: duration, paused: paused, seek: true)
+        keepPlace(at, duration: duration, paused: paused || buffering, seek: true)
     }
 
     // MARK: - Skip intro, up next

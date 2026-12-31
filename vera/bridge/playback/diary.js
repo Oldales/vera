@@ -35,14 +35,14 @@ export function createPlaybackDiary({ api, now = Date.now } = {}) {
     },
     /**
      * The player closed. [closing]: the page's own playback, null when it had let go of it. playerMs: how long the player
-     * itself says it played. It is over when it was watched to the end. If not, the same video goes on in the same line
+     * itself says it played, null when it doesn't say. It is over when it was watched to the end. If not, the same video goes on in the same line
      * for ten minutes: another stream or quality, the TV, or a short break (WatchDiarySpec.lean, joins).
      */
-    closed({ closing, playbackId, timeMs, durationMs, ended, error, switched, playerMs = 0, creditsAt = [] }) {
+    closed({ closing, playbackId, timeMs, durationMs, ended, error, switched, playerMs = null, creditsAt = [] }) {
       // (the player's own count has what came after the last report; on a TV the page counts)
-      const own = playerMs > 0 && closing?.veraTarget !== "Cast";
+      const own = playerMs !== null && closing?.veraTarget !== "Cast";
       const pageMs = !closing ? 0 : own ? closing.diary?.ms || 0 : count(closing, timeMs, !closing.diary?.playingSince);
-      const longer = playerMs > pageMs;
+      const longer = (playerMs || 0) > pageMs;
       const finished = !switched && veraFinished(timeMs, durationMs, ended, error, creditsAt);
       tell("diaryClose", {
         playbackId, durationMs, ...(error ? {} : { timeMs }), finished, retry: !finished,

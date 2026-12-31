@@ -183,6 +183,31 @@ describe("the likes there were before the diary", () => {
     assert.deepEqual(await dev.store.lines("main"), []);
   });
 
+  test("not over a delete that is still on its way to the server, written after it had heard a later time", async () => {
+    const dev = await device({ signals: { tt1: { type: "movie", name: "One", likedAt: T - 5 * M } } }).start();
+    const id = C.rawOpinion("tt1"), real = dev.store.get;
+    dev.store.get = async (viewer, raw) => (raw === id ? { id, viewer, deletedAt: T - 10 * M, deletedAfter: T } : real(viewer, raw));
+    await dev.opinions.copyOnce("main");
+    assert.deepEqual(await dev.store.lines("main"), []);
+  });
+
+  test("something breaks: the next time does it", async () => {
+    const dev = await device({ signals }).start(), real = dev.host.signals;
+    dev.host.signals = () => { throw new Error("not there yet"); };
+    await dev.opinions.copyOnce("main");
+    assert.equal(dev.markers.size, 0);
+    dev.host.signals = real;
+    await dev.opinions.copyOnce("main");
+    assert.deepEqual([(await dev.store.lines("main")).length, dev.markers.size], [2, 1]);
+  });
+
+  test("of two profiles that were merged, both are marked: the marker counts when all have it", async () => {
+    const dev = await device({ signals }).start();
+    await dev.store.merged("kitchen", "main");
+    await dev.opinions.copyOnce("main");
+    assert.deepEqual([...dev.markers].sort(), [`kitchen ${C.MARKERS.OPINIONS}`, `main ${C.MARKERS.OPINIONS}`]);
+  });
+
   test("none that Delete all took, none of a kid, and none when another device did it", async () => {
     const dev = await device({ signals: { ...signals, tt6: { type: "movie", name: "Six", likedAt: T + M } } }).start();
     await dev.store.deleteAll("main");

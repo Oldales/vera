@@ -74,12 +74,8 @@ export const STATS_WIRING = `const veraStats = createVeraStats({
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),
   streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }),
-  adultStreamText: (stream) => veraAdultStreamText(stream),
-  // Whether one of these addresses is an 18+ addon's; null when Stremio's core can't say which addons there are
-  adultAddons: async (urls) => {
-    const addons = (await core().getState("ctx"))?.profile?.addons;
-    return Array.isArray(addons) ? addons.some((one) => urls.includes(one?.transportUrl) && veraAdultTitleMarked(one.manifest)) : null;
-  },
+  adultMarkers: (stream) => veraAdultMarkers(stream),
+  adultAddons: async (urls) => veraAdultAddons((await core().getState("ctx"))?.profile?.addons, urls),
   fetch: (url, init) => fetch(url, init),
   indexedDB: () => (typeof indexedDB === "undefined" ? null : indexedDB),
   localStorage: () => (typeof localStorage === "undefined" ? null : localStorage),

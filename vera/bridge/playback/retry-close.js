@@ -533,7 +533,7 @@ export function createRetryCloseController({
     if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
   }
 
-  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null, playerMs = 0) {
+  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null, playerMs = null) {
     const tok = Number(nextToken) || 0;
     // (where it played last, not where it began: a cast picked up on the phone goes on there)
     const isCastClose = veraTarget === "Cast";
@@ -580,7 +580,7 @@ export function createRetryCloseController({
       if (playbackId && !logPlayback?.pending) {
         diary?.closed({
           closing: logPlayback, playbackId, timeMs, durationMs, ended, error, switched: !!veraSwitch,
-          playerMs: Number(playerMs) || 0, creditsAt: [logPlayback?.creditsAt, logPlayback?.veraPlayerCreditsAt],
+          playerMs: Number.isFinite(playerMs) ? playerMs : null, creditsAt: [logPlayback?.creditsAt, logPlayback?.veraPlayerCreditsAt],
         });
       }
       if (PHONE && logPlayback && typeof setTimeout === "function") setTimeout(() => api.engine.repush(["continue_watching_preview"]), 1500);

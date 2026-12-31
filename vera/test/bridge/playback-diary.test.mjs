@@ -180,6 +180,11 @@ test("the player's count and the page's: the longer one, never both", () => {
   assert.deepEqual([close(12 * S).playedMs, close(12 * S).resumed], [12 * S, true]);
   at += 14 * S; // (it stood still, waiting for the network, since the last report)
   assert.deepEqual([close(9 * S).playedMs, close(11 * S).playedMs], [10 * S, 11 * S], "what came after the last report is the player's to say");
+  const waited = { playbackId: "p", hash: "#/player/a" };
+  diary.progress(waited, 0, FILM, false);
+  at += 14 * S;
+  assert.deepEqual([close(0, waited).playedMs, close(null, waited).playedMs], [0, 14 * S], "it never got going, which isn't the same as not saying");
+  at -= 14 * S;
   active.veraTarget = "Cast";
   assert.equal(close(9 * S).playedMs, 24 * S);
   assert.deepEqual([close(0, null).playedMs, close(7 * S, null).playedMs, close(7 * S, null).resumed], [undefined, 7 * S, true], "a page that had let go of it");

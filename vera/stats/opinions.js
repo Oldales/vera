@@ -1,4 +1,5 @@
 import { veraDiaryContract } from "./contract.js";
+import { veraDiaryMerge } from "./merge.js";
 
 // Mirrors likes and dislikes into the diary.
 //
@@ -92,7 +93,7 @@ export function createStatsOpinions(host, parts) {
     copyOnce(viewer) {
       if (!viewer || copied.has(viewer) || !on()) return told;
       copied.add(viewer);
-      return then(async (alive) => {
+      const copy = async (alive) => {
         const current = host.viewers().current();
         // (somebody else by now: asked again at this one's next video)
         if (current?.id !== viewer || host.search().isKidsViewer()) { copied.delete(viewer); return; }
@@ -105,7 +106,7 @@ export function createStatsOpinions(host, parts) {
           if (!signal.type || !at || at + skew <= cut || (!liked && !host.taste().tasteIsExplicitDisliked(signal))) continue;
           const own = await ownRow(viewer, id);
           if (!alive()) return;
-          const gone = own.row?.serverDeletedAt ?? (own.row?.deletedAt ? own.row.deletedAt + skew : 0);
+          const gone = (own.row && veraDiaryMerge.timeOf(own.row, "delete", skew)) || 0;
           if (own.row?.opinion != null || gone >= at + skew) continue;
           all = await parts.store.patchOpinion(viewer, own.raw, {
             opinion: liked ? "like" : "dislike", opinionAt: at, titleId: id, type: signal.type, name: String(signal.name || "").slice(0, C.NUMBERS.NAME_CHARS),
@@ -114,8 +115,13 @@ export function createStatsOpinions(host, parts) {
         }
         if (!all) { copied.delete(viewer); return; }
         // (last: copied twice is the same row with the same stamp, and an app killed in between copies again)
-        if (!(await parts.sync.mark(viewer, C.MARKERS.OPINIONS)).at && alive()) copied.delete(viewer);
-      });
+        // (every id that was merged into this one too: the marker only counts when all of them have it)
+        for (const id of await parts.store.family(viewer)) if (alive() && !(await parts.sync.mark(id, C.MARKERS.OPINIONS)).at) copied.delete(viewer);
+      };
+      return then((alive) => copy(alive).catch((error) => {
+        if (alive()) copied.delete(viewer); // (tried again)
+        throw error;
+      }));
     },
     idle() { return told; },
     reset() {
