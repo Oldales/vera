@@ -28,7 +28,8 @@ object Lab {
  * answers by method. `web`: answers by the start of an address (the longest wins; a number: nothing there). `tmdb`: what TMDB
  * says besides (LabTmdb). A picture is `drawn:poster:Name`,
  * `drawn:wide:Name`, `drawn:logo:Name`, `drawn:face:Name` or `drawn:art:Name` (a poster without its name).
- * `at:2026-01-31T21:15:00` is that moment on the phone's clock, in ms. `stats`: LabStats.
+ * `at:2026-01-31T21:15:00` is that moment on the phone's clock, in ms. `stats`: LabStats. `fails`: the streams that don't play, by their links; the others open
+ * `android-player.json` after `linkCheckMs`.
  */
 class LabData(private val file: JSONObject) {
     val states: JSONObject = file.optJSONObject("states") ?: JSONObject()
@@ -39,6 +40,11 @@ class LabData(private val file: JSONObject) {
     val settings: Any = file.opt("settings") ?: JSONArray()
     val rules: JSONObject? = file.optJSONObject("rules")
     val stats: JSONObject? = file.optJSONObject("stats")
+    /** The links of the streams that don't play */
+    val fails: List<String> = with(LabTmdb) { file.optJSONArray("fails").strings() }
+    /** Each of them fails this often, then plays */
+    val failTimes: Int = file.optInt("failTimes", Int.MAX_VALUE)
+    val linkCheckMs: Long = file.optLong("linkCheckMs", 1_800)
 
     /** Never starts: the page doesn't say it's ready */
     val ready: Boolean = file.optBoolean("ready", true)

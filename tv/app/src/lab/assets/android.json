@@ -1,5 +1,6 @@
 {
   "from": "plugin.json",
+  "fails": ["#/player/fixture/3"],
   "titles": {"tt99999902": {"meta": {"runtime": "148 min"}}, "tt99999911": {"meta": {"runtime": "52 min"}}},
   "tmdb": {
     "tt99999902": {

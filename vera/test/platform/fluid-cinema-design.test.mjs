@@ -43,13 +43,13 @@ test("Sonnenfeld cinema-obsidian palette and filmic shadow grading live in VeraL
 });
 
 test("raw semantic hex literals are purged from StreamPicker, DownloadUi, PartySheet, and VeraShare", { skip }, () => {
-    for (const file of ["StreamPicker.kt", "DownloadUi.kt", "PartySheet.kt", "settings/VeraShare.kt", "detail/VeraDetailBlur.kt"]) {
+    for (const file of ["StreamPicker.kt", "StreamTicket.kt", "DownloadUi.kt", "PartySheet.kt", "settings/VeraShare.kt", "detail/VeraDetailBlur.kt"]) {
         assert.doesNotMatch(readUi(file), /Color\(0x/, `${file} still contains raw Color(0x...) literal`);
     }
-    const picker = readUi("StreamPicker.kt");
-    assert.match(picker, /VeraTokens\.StatusOkBadge/);
-    assert.match(picker, /VeraTokens\.StatusWarnBadge/);
-    assert.match(picker, /VeraTokens\.DestructiveBadge/);
+    // (a ticket's good and bad inks belong to its paper)
+    const ticket = readUi("StreamTicket.kt");
+    assert.match(ticket, /if \(instant\) "Instant" to look\.good else if \(pending\) "Not cached" to look\.bad else null/);
+    assert.match(ticket, /if \(words\.poor\) paper\.bad else paper\.ink/);
 });
 
 test("watery-droplet springs, dark glass overlays, live billboard drag, and HoldMenu exit are wired", { skip }, () => {

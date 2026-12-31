@@ -56,7 +56,8 @@ test("Android phone UI uses VeraTokens.OnAccent / onColour on all Dx.Accent text
   assert.match(profile, /Text\(it\.uppercase\(\), color = VeraTokens\.OnLight/);
   assert.match(profile, /ButtonDefaults\.buttonColors\(containerColor = Dx\.Accent, contentColor = VeraTokens\.OnAccent\)/);
   assert.match(profile, /CircularProgressIndicator\(color = VeraTokens\.OnAccent/);
-  assert.match(picker, /colour != null -> VeraTokens\.onColour\(colour\)/);
+  // (the stream tickets have their own inks, each checked against its paper: VeraTicketTest)
+  assert.match(picker, /if \(selected\) VeraTokens\.onColour\(Dx\.Text\) else Dx\.Text/);
   assert.match(dl, /CheckboxDefaults\.colors\(checkedColor = Dx\.Accent, checkmarkColor = VeraTokens\.OnAccent\)/);
   assert.match(dl, /item\.done -> Icon\(VeraUiIcons\.Check, contentDescription = "Downloaded", tint = VeraTokens\.OnAccent/);
   assert.match(controls, /VeraUiIcons\.Lock, contentDescription = "Unlock the screen", tint = com\.notdxbi\.dxbi\.tv\.phone\.ui\.shared\.VeraTokens\.onColour\(Color\(accent\)\)/);

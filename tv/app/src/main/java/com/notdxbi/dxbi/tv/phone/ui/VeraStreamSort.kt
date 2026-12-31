@@ -30,11 +30,3 @@ internal fun List<StreamOption>.forTv(sort: StreamSort, quality: String?, first:
 /** What there is to filter by, best quality first */
 internal fun List<StreamOption>.qualities(): List<String> = map { it.quality }.distinct().sortedByDescending { q -> first { it.quality == q }.res }
 internal fun List<StreamOption>.providers(): List<String> = map { it.provider }.filter { it.isNotBlank() }.distinct()
-
-/** A stream's second line: size, seeds, languages, and the addon it came through */
-internal fun StreamOption.facts(): List<String> = listOfNotNull(
-    sizeText,
-    seeds.takeIf { it >= 0 }?.let { "$it seeds" },
-    langs.filterNot { it.startsWith("Not listed") }.takeIf { it.isNotEmpty() }?.joinToString(", "),
-    addon.takeIf { it.isNotBlank() && it != provider },
-)

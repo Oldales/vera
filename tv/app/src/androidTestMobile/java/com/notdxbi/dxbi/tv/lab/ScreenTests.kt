@@ -132,6 +132,57 @@ class ScreenTests : ScreenCase() {
         tap("More ways to play")
         waitFor("Cast to a TV")
         shot("streams-ways")
+        back()
+        gone("Cast to a TV")
+        // (this one doesn't play: the list comes back with its stub gone. `torn` tries one again)
+        tap("HDTV torrent")
+        waitFor("Didn’t play")
+        shot("streams-torn")
+    }
+
+    /** Vera's own pick doesn't play: the list isn't opened for that, and has its ticket torn when the viewer opens it. Called off, it stays torn; once it plays it's whole */
+    @Test
+    fun torn() {
+        openFilm("android-torn")
+        tap("Streams")
+        tap("Play the best stream")
+        waitFor("Starting…")
+        gone("Starting…")
+        waitFor("Two engineers")
+        tap("Streams")
+        waitFor("Didn’t play · 4K HDR")
+        shot("streams-best-torn")
+        tap("Didn’t play · 4K HDR")
+        waitFor("Starting…")
+        back()
+        waitFor("Didn’t play · 4K HDR")
+        // (that try counted too: this one plays)
+        tap("Didn’t play · 4K HDR")
+        waitFor("Starting…")
+        waitForVideo(5)
+        if (shows("Got it")) tap("Got it")
+        back()
+        waitFor("Two engineers")
+        tap("Streams")
+        waitFor("Play the best stream")
+        gone("Didn’t play")
+    }
+
+    /** A stream picked from the list: its ticket is on the loading screen, and Back has the list again */
+    @Test
+    fun ticket() {
+        openFilm("android-ticket")
+        tap("Streams")
+        tap("Play the best stream")
+        waitFor("Starting…")
+        SystemClock.sleep(2_500)
+        keep("streams-ticket")
+        back()
+        waitFor("Any quality")
+        tap("4K")
+        waitFor("Starting…")
+        back()
+        waitFor("Any quality")
     }
 
     @Test
@@ -963,8 +1014,8 @@ class ScreenTests : ScreenCase() {
         keep(name)
     }
 
-    private fun openFilm() {
-        open()
+    private fun openFilm(fixture: String = "android") {
+        open(fixture)
         waitForHome()
         tap("More Info")
         waitFor("Two engineers")

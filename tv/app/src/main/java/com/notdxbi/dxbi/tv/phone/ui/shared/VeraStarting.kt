@@ -48,7 +48,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -64,6 +66,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -74,6 +77,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -110,6 +114,25 @@ object VeraStarting {
     /** True when opened from a black player fallback (no fade-in revealing the page underneath) */
     val instantEnter = MutableStateFlow(false)
 
+    /** The ticket tapped in the stream list, on its way here ([VeraTicketFlight]); null when nothing was picked from a list */
+    val ticket = MutableStateFlow<VeraTicketFlight?>(null)
+
+    /** The ticket that was on it at the last Back, null when there was none: the title page opens its list again */
+    val cancelledTicket: VeraTicketFlight? get() = cancelledRef?.get()
+    // (its pictures are some 9 MB: nobody keeps them once no loading screen shows them)
+    @Volatile
+    private var cancelledRef: java.lang.ref.WeakReference<VeraTicketFlight>? = null
+
+    /** How a request ([begin]'s token) went: its stream showed a picture ([played]), or was given up without one. Its ticket is
+     *  torn by that (TicketRipSpec.lean, report) */
+    data class Outcome(val request: Int, val played: Boolean)
+    val outcomes = kotlinx.coroutines.flow.MutableSharedFlow<Outcome>(extraBufferCapacity = 8)
+    fun played(request: Int) { if (request > 0) outcomes.tryEmit(Outcome(request, true)) }
+    fun didNotPlay(request: Int) { if (request > 0) outcomes.tryEmit(Outcome(request, false)) }
+
+    /** The request on its way, 0 when there is none */
+    val current: Int get() = token
+
     /** Counts Back presses on it (DetailScreen stops waiting for its pick on a new one) */
     val cancels = MutableStateFlow(0)
 
@@ -136,6 +159,7 @@ object VeraStarting {
         val backdropUrl: String?,
         val statusText: String?,
         val lumiStage: LumiStagePhysics? = null,
+        val ticket: VeraTicketFlight? = null,
     )
 
     internal val activeStage = MutableStateFlow<LumiStagePhysics?>(null)
@@ -156,6 +180,9 @@ object VeraStarting {
 
     @Volatile
     private var handoffStage: LumiStagePhysics? = null
+
+    @Volatile
+    private var handoffTicket: VeraTicketFlight? = null
 
     @Volatile
     private var handoffSnappedAtMs: Long = 0L
@@ -194,11 +221,13 @@ object VeraStarting {
             handoffBackdrop = null
             handoffStatus = null
             handoffStage = null
+            handoffTicket = null
             return HandoffSnapshot(
                 sinceMs = since.takeIf { it > 0L } ?: clockMs(),
                 backdropUrl = backdrop.value,
                 statusText = activeText,
                 lumiStage = activeStage.value,
+                ticket = ticket.value,
             )
         }
         val snappedSince = handoffSinceMs
@@ -206,16 +235,18 @@ object VeraStarting {
         val snappedBackdrop = handoffBackdrop
         val snappedStatus = handoffStatus
         val snappedStage = handoffStage
+        val snappedTicket = handoffTicket
         handoffSinceMs = 0L
         handoffSnappedAtMs = 0L
         handoffBackdrop = null
         handoffStatus = null
         handoffStage = null
+        handoffTicket = null
         handoffConsumed = false
         if (snappedSince <= 0L || (snappedAt > 0L && clockMs() - snappedAt > 5_000L)) {
             return before ?: HandoffSnapshot(0L, null, null, null)
         }
-        HandoffSnapshot(snappedSince, snappedBackdrop, snappedStatus, snappedStage)
+        HandoffSnapshot(snappedSince, snappedBackdrop, snappedStatus, snappedStage, snappedTicket)
     }
 
     private var shield: android.view.View? = null
@@ -262,6 +293,7 @@ object VeraStarting {
         titleName: String? = null,
         backdropUrl: String? = null,
         onRetry: (() -> Unit)? = null,
+        ticket: VeraTicketFlight? = null,
     ): Int = synchronized(this) {
         carried = null
         val continuing = text.value != null && !timedOut.value
@@ -274,6 +306,7 @@ object VeraStarting {
             handoffBackdrop = null
             handoffStatus = null
             handoffStage = null
+            handoffTicket = null
             handoffConsumed = false
             val resolvedStyle = previewForceStyle.value ?: VeraLook.startScreenStyle.value
             activeStage.value = LumiStagePhysics.forStyle(resolvedStyle)
@@ -287,6 +320,7 @@ object VeraStarting {
             if (!titleName.isNullOrBlank()) title.value = titleName
             if (!backdropUrl.isNullOrBlank()) backdrop.value = backdropUrl
         }
+        if (!continuing || ticket != null) this.ticket.value = ticket
         snapped.value = false
         timedOut.value = false
         instantEnter.value = instant
@@ -306,8 +340,10 @@ object VeraStarting {
         handoffBackdrop = null
         handoffStatus = null
         handoffStage = null
+        handoffTicket = null
         handoffConsumed = false
         activeStage.value = null
+        ticket.value = null
         previewForceStyle.value = null
         snapped.value = false
         timedOut.value = false
@@ -327,15 +363,18 @@ object VeraStarting {
             handoffBackdrop = backdrop.value
             handoffStatus = text.value
             handoffStage = activeStage.value
+            handoffTicket = ticket.value
         } else {
             handoffSinceMs = 0L
             handoffSnappedAtMs = 0L
             handoffBackdrop = null
             handoffStatus = null
             handoffStage = null
+            handoffTicket = null
         }
         handoffConsumed = false
         activeStage.value = null
+        ticket.value = null
         previewForceStyle.value = null
         token = 0
         since = 0L
@@ -351,6 +390,7 @@ object VeraStarting {
     fun cancel() = synchronized(this) {
         clearShield()
         val cancelled = token
+        cancelledRef = ticket.value?.let { java.lang.ref.WeakReference(it) }
         token = 0
         since = 0L
         handoffSinceMs = 0L
@@ -358,8 +398,10 @@ object VeraStarting {
         handoffBackdrop = null
         handoffStatus = null
         handoffStage = null
+        handoffTicket = null
         handoffConsumed = false
         activeStage.value = null
+        ticket.value = null
         previewForceStyle.value = null
         snapped.value = false
         timedOut.value = false
@@ -374,7 +416,9 @@ object VeraStarting {
 
     internal fun markTimedOut() = synchronized(this) {
         val expired = token
+        cancelledRef = null
         token = 0
+        didNotPlay(expired)
         timedOut.value = true
         cancels.value = cancels.value + 1
         if (expired > 0) onCancel?.invoke(expired)
@@ -481,6 +525,54 @@ fun VeraPreVideoCurtain(
     exit: LumiExit = LumiStays,
     /** Where the title and what's said under it end, from the top in px: the player's offer goes under it */
     onWordsEnd: ((Int) -> Unit)? = null,
+    /** The ticket tapped in the stream list: it rips over a still of that list, and stays here in the title's place */
+    ticket: VeraTicketFlight? = null,
+) {
+    if (ticket == null || timedOut) {
+        VeraCurtain(titleText, statusText, backdropUrl, apertureIntensity, calm, timedOut, onBack, onRetry, modifier, startStyle, stagePhysics, exit, onWordsEnd)
+        return
+    }
+    val clock = ticketClock(ticket, calm)
+    var corner by remember { mutableStateOf(Offset.Zero) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var middle by remember { mutableStateOf<Offset?>(null) }
+    // (the player can open with the phone on its side: there is no list to rip it from there. Its size is known a layout later)
+    val still = ticket.still
+    val rips = ticket.cue?.rips == true && !calm && (still == null || size == IntSize.Zero || (still.width == size.width && still.height == size.height))
+    Box(
+        modifier.fillMaxSize().onGloballyPositioned { corner = it.positionInWindow(); size = it.size }
+            .pointerInput(Unit) { detectTapGestures { } },
+    ) {
+        TicketStill(ticket, rips, { ticketDark(ticket, rips, clock.value) }) { corner }
+        VeraCurtain(
+            titleText, statusText, backdropUrl, apertureIntensity, calm, false, onBack, onRetry,
+            // (never quite 0: Android leaves what can't be seen out for a screen reader, and doesn't say when it can)
+            Modifier.graphicsLayer { alpha = ticketDark(ticket, rips, clock.value).coerceAtLeast(.002f) }, startStyle, stagePhysics, exit, onWordsEnd,
+            ticket = VeraCurtainTicket(ticket.h, { middle = it?.minus(corner) }) { ticketWords(rips, clock.value) }.takeIf { ticket.cue == null || ticket.art != null },
+        )
+        TicketOnTop(ticket, rips, clock, { corner }, { middle }, stays = true) { curtainFade(exit.now()) }
+    }
+}
+
+/** Room for a ticket [h] dp tall in the title's place: [onMiddle] says where in the window its middle is, [words] how far what's under it has come */
+private class VeraCurtainTicket(val h: Float, val onMiddle: (Offset?) -> Unit, val words: () -> Float)
+
+@Composable
+private fun VeraCurtain(
+    titleText: String?,
+    statusText: String,
+    backdropUrl: String?,
+    apertureIntensity: Float,
+    calm: Boolean,
+    timedOut: Boolean,
+    onBack: () -> Unit,
+    onRetry: (() -> Unit)?,
+    modifier: Modifier,
+    startStyle: String,
+    stagePhysics: LumiStagePhysics?,
+    exit: LumiExit,
+    onWordsEnd: ((Int) -> Unit)?,
+    ticket: VeraCurtainTicket? = null,
 ) {
     val useLumi = startStyle == "lumi" || startStyle == "lumi_flare" || startStyle == "lumi_spiral"
     // Read Ken Burns scale strictly inside graphicsLayer so the screen NEVER recomposes per frame.
@@ -681,14 +773,27 @@ fun VeraPreVideoCurtain(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    if (!useLumi) {
+                    // (on its side Lumi leaves no room above for a ticket)
+                    val held = ticket?.takeIf { !useLumi || !isLandscape }
+                    if (held != null) {
+                        val gone = androidx.compose.runtime.rememberUpdatedState(held.onMiddle)
+                        DisposableEffect(Unit) { onDispose { gone.value(null) } }
+                        Spacer(
+                            Modifier.fillMaxWidth().height(held.h.dp).semantics { titleText?.let { contentDescription = it } }
+                                .onGloballyPositioned { held.onMiddle(it.localToWindow(Offset(it.size.width / 2f, it.size.height / 2f))) },
+                        )
+                        if (!useLumi) {
+                            Spacer(Modifier.height(VeraSpace.xl))
+                            Box(Modifier.graphicsLayer { alpha = held.words() }) { TicketHoles(calm) }
+                        }
+                    } else if (!useLumi) {
                         VeraCinemaArc(
                             size = 28.dp,
                             strokeWidth = 2.dp,
                             color = VeraTokens.BrandAmber,
                         )
                     }
-                    if (!titleText.isNullOrBlank()) {
+                    if (held == null && !titleText.isNullOrBlank()) {
                         if (!useLumi) Spacer(Modifier.height(VeraSpace.xl))
                         Text(
                             text = titleText,
@@ -704,6 +809,7 @@ fun VeraPreVideoCurtain(
                         Spacer(Modifier.height(if (useLumi) VeraSpace.sm else VeraSpace.md))
                         // Single polite liveRegion on the container so TalkBack announces once, never twice during cross-fade.
                         Row(
+                            Modifier.graphicsLayer { alpha = held?.words?.invoke()?.coerceAtLeast(.002f) ?: 1f },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(VeraSpace.sm),
                         ) {
@@ -783,6 +889,7 @@ fun VeraStartingScreen() {
     val titleText by VeraStarting.title.collectAsState()
     val backdropUrl by VeraStarting.backdrop.collectAsState()
     val activeStage by VeraStarting.activeStage.collectAsState()
+    val ticket by VeraStarting.ticket.collectAsState()
     val timedOut by VeraStarting.timedOut.collectAsState()
     val snapped by VeraStarting.snapped.collectAsState()
     val instantEnter by VeraStarting.instantEnter.collectAsState()
@@ -815,15 +922,19 @@ fun VeraStartingScreen() {
     // Keep last non-null Lumi stage & mode across the 140ms Back exit fade so Lumi never snaps off-screen mid-fade.
     val lastStage = remember { arrayOf<LumiStagePhysics?>(null) }
     activeStage?.let { lastStage[0] = it }
+    val lastTicket = remember { arrayOf<VeraTicketFlight?>(null) }
+    if (shown) lastTicket[0] = ticket
     val lastStartStyle = remember { arrayOf("cinema") }
     if (shown) lastStartStyle[0] = previewForceStyle ?: VeraLook.startScreenStyle.value
 
     AnimatedVisibility(
         visible = shown,
-        enter = if (calm || instantEnter) EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)),
+        // (a ticket brings it in itself, once there's something to show)
+        enter = if (calm || instantEnter || ticket != null) EnterTransition.None else fadeIn(tween(VeraMotion.Dur.Ui, easing = VeraMotion.EaseOut)),
         exit = if (snapped || calm) ExitTransition.None else fadeOut(tween(VeraMotion.Dur.Exit, easing = VeraMotion.Accelerate)),
     ) {
         BackHandler(enabled = shown) { VeraStarting.cancel() }
+        DisposableEffect(Unit) { onDispose { lastTicket[0] = null } }
         VeraPreVideoCurtain(
             titleText = titleText ?: lastTitle[0],
             statusText = lastStatus[0],
@@ -835,6 +946,7 @@ fun VeraStartingScreen() {
             onRetry = VeraStarting.onTimeoutRetry,
             startStyle = lastStartStyle[0],
             stagePhysics = activeStage ?: lastStage[0],
+            ticket = lastTicket[0],
             modifier = Modifier.drawWithContent {
                 drawContent()
                 if (shown && instantEnter) VeraStarting.coverDrawing()
