@@ -29646,6 +29646,7 @@ function createDiaryQueue(host, parts) {
 //                                                 (its time + skew). A viewer others were merged into: 0 until all of those ids
 //                                                 have it, then the latest of them.
 //                                                 device: for the cutover, which is one per device
+//   ownMarker(viewer, name) -> Promise<number>    the same for this id alone, whoever was merged into it
 //   mark(viewer, name, device?) -> Promise<{ at, first }>
 //                                                 one operation for the outbox, which is enough for marker(). first: this device
 //                                                 didn't know of one (another can have set it earlier). at 0: it wasn't kept
@@ -29920,6 +29921,7 @@ function createDiarySync(host, parts) {
       const times = await Promise.all((await parts.store.family(viewer)).map((id) => markOf(id, name, device)));
       return times.every(Boolean) ? Math.max(0, ...times) : 0;
     },
+    ownMarker(viewer, name) { return markOf(viewer, name); },
     async mark(viewer, name, device) {
       const there = await markOf(viewer, name, device);
       if (there) return { at: there, first: false };
@@ -30369,12 +30371,14 @@ function createSeriesMergeClient(host, parts) {
 //     the kept viewer's own library is still imported. After a Delete all nothing is imported any more.
 //   imported(viewer, rows?) -> Promise<{ counted: line[], covered: line[] }>      rows: store.lines, when it was read already
 //     The imported lines, as they are stored: counted are those that no "vera" line covers (History's banner and its list),
-//     covered the others. Two devices can have chosen differently for one series: its episodes count then, and the line for the
-//     whole title doesn't (WatchDiarySpec, one_form). Both empty: nothing imported, or removed.
+//     covered the others. Two devices, or two viewers that are one now, can have chosen differently for one series: the form with
+//     more time counts then, and the episodes of two that are the same (WatchDiarySpec, one_form and longer_form_counts).
+//     Both empty: nothing imported, or removed, also when another device's lines are still coming in.
 //     A line covers an import of its title when both have the same
 //     video (veraDiaryContract.videoOf), or the import has no videoId and no episode, after parts.series put them under one
 //     show (series-merge.js, asMerged).
-//   remove(viewer) -> Promise<boolean>                the estimated lines go; the markers stay. false: it couldn't be saved.
+//   remove(viewer) -> Promise<boolean>                the estimated lines go; the markers stay, so the viewer's own library isn't
+//     imported again, whoever is merged into it later. It stops a lookup under way. false: it couldn't be saved.
 //     Until it is, nothing is imported here either, and importTitles tries it again
 //   legacyDays(viewer) -> Promise<{ "YYYY-MM-DD": seconds }>
 //     Vera's old daily totals (stats and statsShare: legacy.js, veraOld) of all devices added up, of each only the days before
@@ -30386,8 +30390,8 @@ function createSeriesMergeClient(host, parts) {
 //     The totals don't say what is 18+, so adult is (WatchDiarySpec, oldTitleClass) "adult" when a row of the title here or
 //     its details say so, else "clean" when one of those does, else "legacy": with 18+ off such a title is left out, though
 //     its days still count. Details of the last kind are looked up for a later answer (parts.metaFetch, why "import", without
-//     waiting for them; IMPORT_TITLES a launch, together with the library's) and what they say is kept in the store's meta,
-//     old-titles, with the year, cast and genres. A lookup that failed says nothing.
+//     waiting for them; OLD_TITLES_ASKED a launch, and IMPORT_TITLES together with the library's) and what they say is kept in
+//     the store's meta, old-titles, with the year, cast and genres, or how many launches couldn't tell: three are enough.
 //   tombsForLine(line, last) -> Promise<rawId[]>
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title (their rawAgain too),
 //     and with last (the title's last line) the old total. Of a split series also every import here that it covers under the
@@ -30400,10 +30404,10 @@ function createSeriesMergeClient(host, parts) {
 function createStatsImport(host, parts) {
   const C = veraDiaryContract, S = veraSeriesMerge, { IMPORT_TITLES, MIN_WATCH_SECONDS, NAME_CHARS } = C.NUMBERS;
   const MOST_EPISODES = 4000; // of one viewer: an account has room for 16,000 lines
-  const TRIES = 3, AT_ONCE = 500, OLD_TITLES = "old-titles";
+  const TRIES = 3, AT_ONCE = 500, OLD_TITLES = "old-titles", OLD_TITLES_ASKED = 100;
   const CINEMETA = "https://v3-cinemeta.strem.io/manifest.json";
-  let era = 0, running = null, runs = "", looking = false, asked = new Set();
-  let lookups = 0, failed = new Set(); // of this launch
+  let era = 0, running = null, runs = "", stop = null, looking = false, asked = new Set();
+  let lookups = 0, oldLookups = 0, failed = new Set(); // of this launch
   const removed = new Set(), cleaned = new Set(); // viewers: Remove was pressed here; nothing of theirs is left
 
   const live = (row) => !C.isTombstone(row);
@@ -30455,7 +30459,7 @@ function createStatsImport(host, parts) {
 
   // ---- A run ----
 
-  const run = async (current, alive) => {
+  const run = async (current, alive, signal) => {
     const viewer = current.id, key = `import:${viewer}`, no = { added: 0, done: false };
     if (await parts.sync.marker(viewer, C.MARKERS.IMPORT)) return { added: 0, done: true };
     if (!alive()) return no;
@@ -30472,14 +30476,17 @@ function createStatsImport(host, parts) {
     const save = () => parts.store.setMeta(key, progress, alive);
     // (the marker: another device's Remove, or its import)
     const goesOn = async () => !(await parts.sync.marker(viewer, C.MARKERS.IMPORT)) && alive();
+    // (a title that was begun is finished after another device's import: with some of its episodes it would be less than it was)
+    const removedNow = () => parts.sync.ownMarker(viewer, C.MARKERS.REMOVED);
     const write = async (id, lines) => {
+      if (!(await goesOn())) return false;
       if (!Array.isArray(progress[id])) {
         progress[id] = lines;
         if (!(await save())) return false;
       }
       for (const [raw, fields] of lines) {
         // ("over": its tombstone is there already)
-        if (!(await goesOn()) || await parts.store.patchSession(viewer, raw, fields) === "refused") return false;
+        if (await removedNow() || !alive() || await parts.store.patchSession(viewer, raw, fields) === "refused") return false;
         if (fields.episode !== undefined) room--;
       }
       progress[id] = "done";
@@ -30498,14 +30505,15 @@ function createStatsImport(host, parts) {
       if (failed.has(id)) continue;
       if (lookups >= IMPORT_TITLES) break;
       lookups++;
-      const meta = await parts.metaFetch.meta(item.type, id, { why: "import" });
+      const meta = await parts.metaFetch.meta(item.type, id, { why: "import", signal });
       if (!alive()) return { added, done: false };
       if (meta) {
         if (!(await write(id, linesOf(item, meta, room)))) return { added, done: false };
         continue;
       }
+      if (lookups >= IMPORT_TITLES) break;
       lookups++;
-      if (!(await parts.metaFetch.json(CINEMETA, { why: "import" })) || !alive()) return { added, done: false };
+      if (!(await parts.metaFetch.json(CINEMETA, { why: "import", signal })) || !alive()) return { added, done: false };
       failed.add(id);
       progress[id] = (had || 0) + 1;
       if (!(await save())) return { added, done: false };
@@ -30525,11 +30533,13 @@ function createStatsImport(host, parts) {
     return all;
   };
   /** A run, unless the import was removed, here or on another device: then what is left of it goes, also what this run added. */
-  const runOrClean = async (current, alive) => {
-    const viewer = current.id, gone = () => parts.sync.marker(viewer, C.MARKERS.REMOVED);
-    const out = await gone() ? null : await run(current, alive);
+  const runOrClean = async (current, alive, signal) => {
+    const viewer = current.id, gone = () => parts.sync.ownMarker(viewer, C.MARKERS.REMOVED);
+    const out = await gone() ? null : await run(current, alive, signal);
     if (out && (!alive() || !(await gone()))) return out;
-    if ((out || !cleaned.has(viewer)) && !(await takeAway(viewer, alive))) return { added: 0, done: false };
+    // (not what came with a viewer who was merged into this one since: that import is still there to be removed)
+    const all = (out || !cleaned.has(viewer)) && await parts.sync.marker(viewer, C.MARKERS.REMOVED);
+    if (all && !(await takeAway(viewer, alive))) return { added: 0, done: false };
     if (alive()) cleaned.add(viewer);
     return { added: 0, done: true };
   };
@@ -30541,10 +30551,14 @@ function createStatsImport(host, parts) {
     return verdict?.parentId ? S.asMerged(row, verdict) : row;
   };
   const wholeTitle = (row) => !row.videoId && row.episode == null;
-  /** The imports whose title has its episodes imported as well: the same time twice. */
+  /** Of titles that were imported whole and by the episode, the same time twice: the lines of the form with less of it. */
   const twice = (imports) => {
-    const split = new Set(imports.filter((row) => !wholeTitle(row)).map((row) => row.titleId));
-    return new Set(imports.filter((row) => wholeTitle(row) && split.has(row.titleId)));
+    const time = (rows) => rows.reduce((sum, row) => sum + row.seconds, 0), titles = new Map();
+    for (const row of imports) {
+      if (!titles.has(row.titleId)) titles.set(row.titleId, [[], []]);
+      titles.get(row.titleId)[wholeTitle(row) ? 0 : 1].push(row);
+    }
+    return new Set([...titles.values()].flatMap(([whole, episodes]) => (time(whole) <= time(episodes) ? whole : episodes)));
   };
   /** Whether a "vera" line covers this import: seen, the videos of each title that has lines. */
   const isCovered = (row, seen) => {
@@ -30571,16 +30585,21 @@ function createStatsImport(host, parts) {
     looking = true;
     const mine = era;
     try {
-      for (const { id, type } of titles.filter((one) => !asked.has(one.id))) {
-        if (lookups >= IMPORT_TITLES) return;
-        lookups++;
-        asked.add(id);
+      const before = await parts.store.meta(OLD_TITLES) || {};
+      for (const { id, type } of titles.filter((one) => !asked.has(one.id) && !(before[one.id]?.tries >= TRIES))) {
+        // (two for each: the second when the first said nothing)
+        if (era !== mine || lookups + 2 > IMPORT_TITLES || oldLookups + 2 > OLD_TITLES_ASKED) return;
+        [lookups, oldLookups] = [lookups + 1, oldLookups + 1];
         const meta = await parts.metaFetch.meta(type, id, { why: "import" }), adult = meta ? host.adultTitleClass(meta) : "unknown";
         if (era !== mine) return;
-        if (adult === "unknown") continue;
+        if (!meta) {
+          [lookups, oldLookups] = [lookups + 1, oldLookups + 1];
+          if (!(await parts.metaFetch.json(CINEMETA, { why: "import" })) || era !== mine) return;
+        }
+        asked.add(id);
         const said = await parts.store.meta(OLD_TITLES);
         if (era !== mine) return;
-        await parts.store.setMeta(OLD_TITLES, { ...said, [id]: { adult, ...parts.metaFetch.facts(meta) } });
+        await parts.store.setMeta(OLD_TITLES, { ...said, [id]: adult === "unknown" ? { tries: (said?.[id]?.tries || 0) + 1 } : { adult, ...parts.metaFetch.facts(meta) } });
       }
     } catch (error) { host.log("diary: old titles:", error?.name); } finally { if (era === mine) looking = false; }
   };
@@ -30588,29 +30607,39 @@ function createStatsImport(host, parts) {
   const self = {
     importTitles() {
       const mine = era, current = host.viewers().current();
-      // (another viewer's run ends at its next step)
-      if (running) return runs === current?.id ? running : running.then(() => (era === mine ? self.importTitles() : { added: 0, done: false }));
+      if (running && runs === current?.id) return running;
+      if (running) {
+        stop.abort();
+        return running.then(() => (era === mine ? self.importTitles() : { added: 0, done: false }));
+      }
       if (!on() || !current?.id) return Promise.resolve({ added: 0, done: false });
       if (removed.has(current.id)) return self.remove(current.id).then((done) => ({ added: 0, done }));
       const alive = () => era === mine && on() && host.viewers().current()?.id === current.id && !removed.has(current.id);
-      const one = runOrClean(current, alive).catch((error) => { host.log("diary: the import:", error?.name, error?.message); return { added: 0, done: false }; })
+      stop = new AbortController();
+      const one = runOrClean(current, alive, stop.signal).catch((error) => { host.log("diary: the import:", error?.name, error?.message); return { added: 0, done: false }; })
         .finally(() => { if (running === one) running = null; });
       [running, runs] = [one, current.id];
       return one;
     },
     async imported(viewer, rows) {
       const lines = (rows || await parts.store.lines(viewer)).filter(live), seen = seenOf(lines.filter((row) => row.source === "vera"));
-      const imports = lines.filter((row) => row.source === "estimated"), again = twice(imports), out = { counted: [], covered: [] };
-      for (const row of imports) out[again.has(row) || isCovered(row, seen) ? "covered" : "counted"].push(row);
-      return out;
+      if (await parts.sync.marker(viewer, C.MARKERS.REMOVED)) return { counted: [], covered: [] };
+      const imports = lines.filter((row) => row.source === "estimated"), open = imports.filter((row) => !isCovered(row, seen)), less = twice(open);
+      const counted = new Set(open.filter((row) => !less.has(row)));
+      return { counted: [...counted], covered: imports.filter((row) => !counted.has(row)) };
     },
     async remove(viewer) {
       const mine = era, alive = () => era === mine;
       removed.add(viewer);
       // (Remove's own first: with it alone the rest is still done at the next launch)
       for (const name of [C.MARKERS.REMOVED, C.MARKERS.IMPORT]) if (!(await markAll(viewer, name, alive))) return false;
+      stop?.abort();
       await running;
-      return alive() && await takeAway(viewer, alive);
+      if (!alive() || !(await takeAway(viewer, alive))) return false;
+      // (from here on the marker says it, for whom it was set)
+      removed.delete(viewer);
+      cleaned.add(viewer);
+      return true;
     },
     async legacyDays(viewer) {
       const { until, copies } = await oldOf(viewer), days = {};
@@ -30639,7 +30668,7 @@ function createStatsImport(host, parts) {
       for (const { id, type, name, seconds } of titles.values()) {
         const rawId = C.rawLegacy(id);
         if (gone.has(await C.opaqueId(salt, rawId))) continue;
-        const { adult: found, ...facts } = said[id] || {}, own = classes.get(id);
+        const { adult: found, tries, ...facts } = said[id] || {}, own = classes.get(id);
         out.push({
           id: rawId, rawId, viewer, titleId: id, type, name, ...facts, day: "", start: 0, end: 0, seconds, finished: false, source: "estimated",
           adult: own === "adult" || found === "adult" ? "adult" : own || found || "legacy", editedAt: 0,
@@ -30662,7 +30691,8 @@ function createStatsImport(host, parts) {
     },
     reset() {
       era++;
-      [running, looking, asked, lookups, failed] = [null, false, new Set(), 0, new Set()];
+      stop?.abort();
+      [running, looking, asked, lookups, oldLookups, failed] = [null, false, new Set(), 0, 0, new Set()];
       removed.clear();
       cleaned.clear();
     },
@@ -31467,10 +31497,10 @@ function createVeraStats(host) {
   const OK = Object.freeze({ ok: true }), FAILED = Object.freeze({ ok: false, reason: "failed" }), FULL = Object.freeze({ ok: false, reason: "full" });
   let era = 0, pulling = false, page = null;
 
-  /** Who asks. still(): it is them that would get the answer. */
+  /** Who asks. still(): it is them that would get the answer. home(): it is still their account. */
   const asker = () => {
     const mine = era, { id: viewer, stremioId } = host.viewers().current();
-    return { viewer, still: () => { const now = host.viewers().current(); return era === mine && now?.id === viewer && now.stremioId === stremioId; } };
+    return { viewer, home: () => era === mine, still: () => { const now = host.viewers().current(); return era === mine && now?.id === viewer && now.stremioId === stremioId; } };
   };
   const answer = async (make, first) => {
     try {
@@ -31499,8 +31529,7 @@ function createVeraStats(host) {
   };
   const edit = async (make) => {
     try {
-      const { viewer, still } = asker();
-      const done = await make({ viewer, still });
+      const who = asker(), done = await make(who);
       // (after a failed send it waits its turn, unlike the page opening)
       if (done.ok) parts.sync.run({ why: "edit" });
       return done;
@@ -31615,10 +31644,12 @@ function createVeraStats(host) {
     },
     // The diary, and the old stats with it, on every device (PLAN, item 15). What plays goes on in a new line
     statsDeleteAll() {
-      return edit(async ({ viewer, still }) => {
+      return edit(async ({ viewer, still, home }) => {
         const family = await parts.store.family(viewer);
         if (!still()) return FAILED;
         if (!(await parts.store.deleteAll(viewer))) return { ok: false, reason: "storage" };
+        // ("main" is somebody in every account. What the old stats have from before a Delete all counts nowhere anyway)
+        if (!home()) return OK;
         for (const id of family) host.stats().veraForget(id, { everywhere: true });
         await parts.recorder.deleted(family);
         return OK;

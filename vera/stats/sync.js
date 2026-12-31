@@ -59,6 +59,7 @@ import { syncPack } from "../sync/pack.js";
 //                                                 (its time + skew). A viewer others were merged into: 0 until all of those ids
 //                                                 have it, then the latest of them.
 //                                                 device: for the cutover, which is one per device
+//   ownMarker(viewer, name) -> Promise<number>    the same for this id alone, whoever was merged into it
 //   mark(viewer, name, device?) -> Promise<{ at, first }>
 //                                                 one operation for the outbox, which is enough for marker(). first: this device
 //                                                 didn't know of one (another can have set it earlier). at 0: it wasn't kept
@@ -333,6 +334,7 @@ export function createDiarySync(host, parts) {
       const times = await Promise.all((await parts.store.family(viewer)).map((id) => markOf(id, name, device)));
       return times.every(Boolean) ? Math.max(0, ...times) : 0;
     },
+    ownMarker(viewer, name) { return markOf(viewer, name); },
     async mark(viewer, name, device) {
       const there = await markOf(viewer, name, device);
       if (there) return { at: there, first: false };

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { IDBObjectStore } from "fake-indexeddb";
 import { STATS_DX_METHODS, VERA_FILTERED_DX_METHODS } from "../../bridge/contract.js";
 import { createVeraStats } from "../../stats/api.js";
 import { veraDiaryContract as contract } from "../../stats/contract.js";
@@ -391,7 +392,7 @@ describe("veraStats", () => {
     ]);
   });
 
-  test("Delete all: the diary first, then the old stats of every id that is this viewer", async () => {
+  test("Delete all: the diary first, then the old stats of every id that is this viewer", async (t) => {
     const device = diaryHost({
       now: () => 1000, viewers: () => ({ current: () => ({ id: "main" }) }), cloudSync: () => null, search: () => ({ isKidsViewer: () => true }),
       adultTitleClass: () => "clean", streamAdultMarked: () => false,
@@ -410,9 +411,15 @@ describe("veraStats", () => {
     const { meta } = await dump(device.databases);
     assert.deepEqual([...meta.keys()].filter((key) => key.startsWith("open:")), []);
     assert.deepEqual(meta.get("outbox").filter((op) => op.op === "deleteAll").map((op) => op.viewers), [["main", "kid"]]);
+    // Another account while it is saved: its own old stats stay
+    forgot.length = 0;
+    const put = IDBObjectStore.prototype.put;
+    t.mock.method(IDBObjectStore.prototype, "put", function (...row) { stats.accountSwitched(); return put.apply(this, row); });
+    await stats.statsDeleteAll();
+    t.mock.restoreAll();
+    assert.deepEqual(forgot, []);
     device.without();
     stats.accountSwitched();
-    forgot.length = 0;
     assert.deepEqual([await stats.statsDeleteAll(), forgot], [{ ok: false, reason: "storage" }, []], "nothing goes when the diary couldn't");
     await stats.accountSwitched();
   });

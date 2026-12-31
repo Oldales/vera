@@ -58,10 +58,10 @@ export function createVeraStats(host) {
   const OK = Object.freeze({ ok: true }), FAILED = Object.freeze({ ok: false, reason: "failed" }), FULL = Object.freeze({ ok: false, reason: "full" });
   let era = 0, pulling = false, page = null;
 
-  /** Who asks. still(): it is them that would get the answer. */
+  /** Who asks. still(): it is them that would get the answer. home(): it is still their account. */
   const asker = () => {
     const mine = era, { id: viewer, stremioId } = host.viewers().current();
-    return { viewer, still: () => { const now = host.viewers().current(); return era === mine && now?.id === viewer && now.stremioId === stremioId; } };
+    return { viewer, home: () => era === mine, still: () => { const now = host.viewers().current(); return era === mine && now?.id === viewer && now.stremioId === stremioId; } };
   };
   const answer = async (make, first) => {
     try {
@@ -90,8 +90,7 @@ export function createVeraStats(host) {
   };
   const edit = async (make) => {
     try {
-      const { viewer, still } = asker();
-      const done = await make({ viewer, still });
+      const who = asker(), done = await make(who);
       // (after a failed send it waits its turn, unlike the page opening)
       if (done.ok) parts.sync.run({ why: "edit" });
       return done;
@@ -206,10 +205,12 @@ export function createVeraStats(host) {
     },
     // The diary, and the old stats with it, on every device (PLAN, item 15). What plays goes on in a new line
     statsDeleteAll() {
-      return edit(async ({ viewer, still }) => {
+      return edit(async ({ viewer, still, home }) => {
         const family = await parts.store.family(viewer);
         if (!still()) return FAILED;
         if (!(await parts.store.deleteAll(viewer))) return { ok: false, reason: "storage" };
+        // ("main" is somebody in every account. What the old stats have from before a Delete all counts nowhere anyway)
+        if (!home()) return OK;
         for (const id of family) host.stats().veraForget(id, { everywhere: true });
         await parts.recorder.deleted(family);
         return OK;
