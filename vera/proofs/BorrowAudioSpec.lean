@@ -930,6 +930,18 @@ theorem asked_for_the_last_pick (p : Player) (e : Event) (h : p.offer = false) (
 theorem anyway_keeps_the_picture (p : Player) (h : p.anyway = true) :
     (step p .yes).playing = p.playing ∧ (step p .yes).turn = p.turn + 1 ∧ (step p .yes).anyway = false := by simp [step, h]
 
+/-- One that can't be told goes on being listened to since turn `t`. Once it's known to fit it comes on by itself, as if picked, but
+    only when the viewer has chosen nothing since. -/
+def comesOn (p : Player) (t : Nat) : Player :=
+  if t = p.turn ∧ p.playing then step (step p .pick) (.found (p.turn + 1) (.borrow 0)) else p
+
+theorem comes_on (p : Player) (h : p.playing = true) : (comesOn p p.turn).sound = .borrowed (p.turn + 1) ∧ (comesOn p p.turn).playing = true := by
+  simp [comesOn, h, step]
+
+theorem never_over_a_newer_choice (p : Player) :
+    comesOn (step p .pickOwn) p.turn = step p .pickOwn ∧ comesOn (step p .pick) p.turn = step p .pick := by
+  constructor <;> simp [comesOn, step]
+
 /-- Another choice takes the question away. -/
 theorem another_pick_ends_it (p : Player) : (step p .pick).offer = false ∧ (step p .pickOwn).offer = false ∧
     (step p .pick).anyway = false ∧ (step p .pickOwn).anyway = false := ⟨rfl, rfl, rfl, rfl⟩

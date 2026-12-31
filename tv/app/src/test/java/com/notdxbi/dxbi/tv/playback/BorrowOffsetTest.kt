@@ -464,9 +464,23 @@ class BorrowOffsetTest {
         assertEquals(1_000_000L, track.viewerUs)
     }
 
+    /** Mixed in it goes as far as a copy is looked for (`most` in the proof) */
+    @Test fun mixedInItGoesToThirtySeconds() {
+        timing().run {
+            val track = track(files = BorrowTiming.files(1, 0, 1))
+            plays(track, spanish)
+            far = { true }
+            repeat(40) { shift(1_000) }
+            assertEquals(30_000L, laterMs)
+            assertEquals(30_000_000L, track.laterUs)
+            repeat(80) { shift(-1_000) }
+            assertEquals(-30_000L, laterMs)
+        }
+    }
+
     @Test fun brokenNotesAreNothing() {
         for (saved in listOf(null, "", "50", "x|1.0.1", "|1.0.1", "50|")) assertEquals(0L, BorrowTiming.start(saved, "1.0.1"))
-        assertEquals(5_000L, BorrowTiming.start("99999|1.0.1", "1.0.1"))
+        assertEquals(30_000L, BorrowTiming.start("99999|1.0.1", "1.0.1"))
         assertEquals(-50L, BorrowTiming.start("-50|1.0.1", "1.0.1"))
         assertEquals("", BorrowTiming.files(-1, 0, 5))
         assertEquals("", BorrowTiming.files(5, 0, C.TIME_UNSET))

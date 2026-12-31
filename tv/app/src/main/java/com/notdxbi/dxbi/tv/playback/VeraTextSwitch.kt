@@ -39,8 +39,9 @@ class VeraTextSwitch(
     /** The file on its way for a replay, and whether it may still show */
     private var replay: Pair<String, () -> Boolean>? = null
 
-    /** [mayShow]: for a replay, asked again when the file is there. One that can't be had is then left out without a word. */
-    fun show(sub: LateSubtitle, mayShow: (() -> Boolean)? = null) {
+    /** [byViewer]: they tapped it, so what turned on by itself meanwhile makes way (`showsOnceThere` in `BorrowSubtitleSpec.lean`).
+     *  [mayShow]: for a replay, asked again when the file is there. One that can't be had is then left out without a word. */
+    fun show(sub: LateSubtitle, byViewer: Boolean = false, mayShow: (() -> Boolean)? = null) {
         if (mayShow?.invoke() == false) return
         if (mayShow != null && replay?.first == sub.url) {
             // (the jump before this one asked for it)
@@ -61,7 +62,7 @@ class VeraTextSwitch(
                 val may = replay?.second
                 loading = false
                 replay = null
-                if (chosen() != before || may?.invoke() == false) return@execute
+                if (!byViewer && chosen() != before || may?.invoke() == false) return@execute
                 if (cues != null) turnOn(sub, cues) else if (may == null) failed(sub)
             }
         }

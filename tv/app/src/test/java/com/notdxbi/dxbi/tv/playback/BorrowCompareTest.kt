@@ -16,6 +16,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -210,6 +211,34 @@ class BorrowCompareTest {
         val fit = c.ask(spare("a"))
         assertEquals(BorrowFit.Unsure(120), fit)
         c.accept(BorrowUnsure(BorrowLanguage("Spanish", "spa"), spare("a"), fit), file.durationMs)
-        assertEquals(BorrowFit.Fits(120), c.ask(spare("a")))
+        // (played at once from then on, and listened to while it plays)
+        val again = spare("a")
+        assertEquals(BorrowFit.Unsure(120), c.ask(again))
+        assertTrue(again.anyway)
+    }
+
+    @Test fun oneThatCouldntBeToldIsListenedToAndThatIsKept() = runBlocking<Unit> {
+        val video = 3_600_000L
+        val c = compare { _, _ -> BorrowFit.Unsure(null) }
+        val a = spare("a")
+        assertEquals(BorrowFit.Unsure(null), c.fit(a, video, 10_000))
+        assertNull(c.verdict(a, video, free = true))
+        var fails = true
+        asks = { copy -> object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look {
+                if (fails) throw IOException("cut off")
+                copy.bytes.read(0, 16)
+                return BorrowFitRules.Look(2_500L.takeIf { kotlin.math.abs(it - aroundMs) < reachMs })
+            }
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        assertFalse("a connection that broke is no answer", c.listen(a, video, 10_000))
+        assertEquals(0, a.listen!!.looked)
+        fails = false
+        while (c.verdict(a, video, free = true) == null) assertTrue(c.listen(a, video, 10_000))
+        assertEquals(BorrowFit.Fits(2_500), a.fit)
+        assertTrue(a.pieces!!.begun)
+        assertTrue(kept.values.single().startsWith("fits:2500"))
+        assertEquals("known at once the next time", BorrowFit.Fits(2_500), c.fit(spare("b"), video, 10_000))
     }
 }

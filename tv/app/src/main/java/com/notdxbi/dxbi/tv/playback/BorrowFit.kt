@@ -165,7 +165,8 @@ object BorrowFitRules {
         is BorrowFit.Unsure -> if (anyway) "anyway:${fit.guessMs ?: 0}" else null
     }
 
-    class Saved(val fit: BorrowFit, val pieces: BorrowPieces?)
+    /** [anyway]: it still isn't known, but the viewer said to play it, so it's listened to while it does */
+    class Saved(val fit: BorrowFit, val pieces: BorrowPieces?, val anyway: Boolean = false)
 
     fun saved(of: String?, videoMs: Long): Saved? {
         val word = of?.substringBefore(':') ?: return null
@@ -175,7 +176,8 @@ object BorrowFitRules {
             "another" -> Saved(BorrowFit.Another, null)
             "fits", "anyway" -> {
                 val off = rest.substringBefore(':').toLongOrNull()?.takeIf { abs(it) <= WIDE_MS + NARROW_MS } ?: return null
-                val more = if (word == "fits") pieces(rest.substringAfter(':', "")) ?: BorrowPieces(videoMs, DUB_MS, PLACES.associate { (videoMs * it).toLong() to off }, fits = true) else null
+                if (word == "anyway") return Saved(BorrowFit.Unsure(off), null, anyway = true)
+                val more = pieces(rest.substringAfter(':', "")) ?: BorrowPieces(videoMs, DUB_MS, PLACES.associate { (videoMs * it).toLong() to off }, fits = true)
                 Saved(BorrowFit.Fits(off), more)
             }
             "cut" -> if (rest.isEmpty()) Saved(BorrowFit.Moves, null) else pieces(rest)?.let { Saved(BorrowFit.Moves, it) }

@@ -193,6 +193,9 @@ class PlayerTrackController(
     }
 
     private var lateSubs: List<LateSubtitle> = emptyList()
+    /** The subtitle the player is told to show right now is one the viewer tapped, not one that turns on by itself */
+    var asksForViewer = false
+        private set
     private var restored = false
     private var audioRestored = false
     private var subsTouched = false
@@ -306,7 +309,7 @@ class PlayerTrackController(
         allowAgain = false
         player.onUserSubtitleAction()
         if (wasReplaying) player.disableSubtitles()
-        applySubtitle(choice)
+        applySubtitle(choice, byViewer = true)
         prefs.saveSubtitles(SavedSubtitles.on(choice))
         player.onStateChanged()
     }
@@ -375,7 +378,7 @@ class PlayerTrackController(
         val saved = SavedSubtitles.parse(prefs.read().subtitles)?.takeIf { !it.off || it.lang.isNotEmpty() }
         val same = turnedOff?.let { id -> snap.subtitles.firstOrNull { it.id == id } }
         val pick = same ?: ccPick(snap, saved) ?: return ToggleSubtitleResult.NONE_AVAILABLE
-        applySubtitle(pick)
+        applySubtitle(pick, byViewer = true)
         prefs.saveSubtitles(SavedSubtitles.on(pick))
         player.onStateChanged()
         return ToggleSubtitleResult.TURNED_ON
@@ -554,11 +557,12 @@ class PlayerTrackController(
         return VeraSubtitles.best(choices, wanted, second, automatic, dubLanguage) { it.isLate }
     }
 
-    private fun applySubtitle(choice: SubtitleChoice) {
+    private fun applySubtitle(choice: SubtitleChoice, byViewer: Boolean = false) {
         // (a menu can be behind: the file it has as a track may have made way for another since)
         val late = if (choice.isLate) choice else choice.id?.let { id -> subtitleChoices().firstOrNull { it.isLate && it.id == id } }
         if (late != null) {
-            player.attachLateSubtitle(late, lateSubs.toList())
+            asksForViewer = byViewer
+            try { player.attachLateSubtitle(late, lateSubs.toList()) } finally { asksForViewer = false }
         } else {
             player.selectSubtitle(choice)
         }

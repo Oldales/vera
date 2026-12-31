@@ -1985,7 +1985,7 @@ class PlayerActivity : AppCompatActivity() {
         if (extras?.isBorrowedSubtitle(chosen.url) == true) extras?.borrowedSubtitlePicked(chosen.url)
         // (all of them stay to choose from)
         if (lateSubtitles.none { it.url == chosen.url }) lateSubtitles = candidates
-        switch.show(chosen)
+        switch.show(chosen, byViewer = ::controls.isInitialized && controls.tracks.asksForViewer)
     }
 
     private fun attachLateSubtitlesByReload(chosen: LateSubtitle, candidates: List<LateSubtitle>) {

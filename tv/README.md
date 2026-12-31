@@ -183,7 +183,7 @@ are the same episode and cut. So a few seconds of both are read at 10, 50 and 85
 | all three places within 100 ms of each other | it plays, moved by that much, with the viewer's own − and + on top |
 | places that disagree: something is cut, or it runs at another speed | the next copy is tried; when none fits as it is, this one is looked at further and plays *in pieces* (below) |
 | nothing alike, with a language both files have and sound everywhere | another episode: not played, and not offered as a stream to switch to |
-| anything else, also when reading failed | the next copy is tried, then the viewer is asked: *Play anyway* |
+| anything else, also when reading failed | the next copy is tried, then Vera goes on listening: *Syncing…* (below) |
 
 - Both files' original language is compared when the copy has it too (5 s a place), else the dub itself with the video's sound (15 s), where music and noises are what's alike.
 - With the same length it looks 2 s either way. With another, or nothing found, 30 s either way in the middle, then at the start. An unclear place is tried again 25 s
@@ -192,7 +192,18 @@ are the same episode and cut. So a few seconds of both are read at 10, 50 and 85
   line and 64 MB (`inOneGo`; 4 MB on mobile data); sound alone took 48 requests for one place. A check is 6 to 9 requests and 4 to 7 s in the emulator.
 - The copy's sound begins to load when the first place agrees, not before: that takes dozens of requests, and one spent on a copy that's then left was missing for the next.
 - A spare is compared later, once what plays has 15 s loaded and both hosts have 17 requests left. One that wasn't compared never takes over.
-- An answer is kept per profile and video, for the two files' sizes, the track and the video's length. *Can't tell* isn't, unless the viewer said yes.
+- An answer is kept per profile and video, for the two files' sizes, the track and the video's length. *Can't tell* isn't, unless the viewer said yes: then it plays at once the next time, and is still listened to.
+
+**Listening on** (phone; `BorrowListen`, `BorrowedAudio.listen`, `BorrowSyncSpec.lean` section 6). What three places can't tell, more of them may. The video keeps its own sound, the *Audio* menu says *Syncing…*, and the sound comes on by itself.
+
+- Up to 15 places a copy, 5 when the connection counts its data, three minutes and three copies at the most. The copy with the most alike so far goes first.
+- A shift counts once a second place has it within 100 ms, and it has to be found in each third of the video. A shared opening is never enough, however often it's heard. One place alone can be chance: it's left out.
+- It looks 2 s around what's known, and 30 s either way in a third where nothing is sure yet: a copy that was cut has another shift there. Shifts that differ, or that grow by a thousandth, make it *in pieces*.
+- One look at a time, only when the video has enough loaded and both hosts have requests left. In the emulator a look took 1 to 4 s and 2 to 6 requests.
+- *Play anyway* plays it by the best guess at once. Listening goes on, and once it's known the sound moves there and the viewer's own − and + goes back to 0, as it was for want of this. Not mixed in, it starts again at the new place.
+- When it can't be told, the sound is left alone: *Couldn't sync*, with *Try again* at other places.
+- Measured with this Kotlin on 22 real pairs of old and open films, each with three starts: nine pairs were unsure at first. The two that only needed a shift got it, right to 65 ms, which is how much those two dubs waver themselves. The
+  other seven were recut several times, are over 30 s off, too noisy, or have other music, and stayed unsure. No wrong shift, and none of 231 pairs of different films was accepted. No modern show was in it.
 
 **In pieces, or at another speed** (phone; `BorrowPieces`, `BorrowMap`, `BorrowPiecesSpec.lean`). Of 17 real copies of eight episodes six had no one shift: two ran a
 thousandth slower (24 pictures a second against 23.976: 2.5 s over an episode), and four lacked three breaks of 2.1 to 2.5 s each.
@@ -218,7 +229,7 @@ The numbers come from 25 files, two episodes each of four shows (Andor, Arcane, 
 
 Films, and shows with other mixes, weren't in it. The TV doesn't compare: there the length within 500 ms decides.
 
-**Earlier and later.** While borrowed sound plays, the *Audio* menu has *Timing* with − and +, 50 ms a step and 5 s at the most (`BorrowTiming`).
+**Earlier and later.** While borrowed sound plays, the *Audio* menu has *Timing* with − and +, 50 ms a step (ten times that after a moment when held) and 30 s at the most, 5 s when it isn't mixed in (`BorrowTiming`). Below it: *Syncing…*, *In sync*, or *Couldn't sync* with *Try again*.
 `BorrowShift` does it on decoded sound, first in the player's own line of sound: it puts in silence to have it later and leaves out
 sound to have it earlier, to the sample, with 5 ms of fade. The player's clock counts what comes out, so the picture isn't touched, nothing is
 asked for again and the decoder goes on. It's heard once the sound the phone had already queued has played, within a second. Earlier needs

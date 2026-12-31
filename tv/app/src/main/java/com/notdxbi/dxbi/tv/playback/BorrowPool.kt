@@ -61,6 +61,11 @@ internal class BorrowSpare(
     var fit: BorrowFit? = null
     /** What's known of where it fits, and can be found out further ([BorrowCompare.more]) */
     var pieces: BorrowPieces? = null
+    /** Where it was found, by place, when that wasn't enough to tell, and what listening on makes of it ([BorrowCompare.listen]) */
+    var hits: Map<Long, Long> = emptyMap()
+    var listen: BorrowListen? = null
+    /** The viewer has it played although it can't be told whether it fits */
+    var anyway = false
 }
 
 internal class BorrowOpenOutcome(

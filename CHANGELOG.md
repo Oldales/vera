@@ -6,6 +6,15 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy syncs by itself (Android phone and tablet):** when Vera couldn't tell whether another copy's sound fits, it only offered *Play anyway*, and
+  the viewer had to move it by hand. Now the video goes on with its own sound, the *Audio* menu says *Syncing…*, and Vera listens to up to 15 more places (5 on mobile data). Once
+  the beginning, middle and end agree it moves the sound and fades it in. *Play anyway* stays there meanwhile, and the sound still moves into place after that tap.
+  When it can't be told it says *Couldn't sync*, and *Timing* has *Try again*. *Timing*'s − and + go to 30 seconds instead of 5, faster when held
+  (`BorrowListen.kt`, `BorrowedAudio.listen`, `BorrowSyncSpec.lean` section 6).
+- **A tap on audio or subtitles counts the first time (Android phone and tablet):** the *Subtitles* menu ignored every tap for 0.6 seconds each time a file arrived, also when no row had
+  moved. Now only when rows were added. A subtitle file picked while it loads shows once it's there, and another copy's language isn't listed before
+  the video's own tracks are known, so a tap on it no longer ends in "Couldn't get it" (`BorrowSubtitleRules.movedAt`, `VeraTextSwitch.kt`, `BorrowedAudio.others`,
+  `BorrowSubtitleSpec.lean` section 10).
 - **Audio from another copy plays in sync when that copy was cut differently (Android phone and tablet):** a copy that lacks a few seconds here and there, has
   scenes the video hasn't, or runs a thousandth faster or slower was refused. Vera now finds out where the cuts are and moves the sound at each one. Where
   the other copy has nothing, or it can't be told, the video's own sound is heard for that stretch. It starts as soon as it knows the part you're at and checks the
@@ -13,7 +22,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   `BorrowPiecesSpec.lean`).
 - **Audio from another copy is checked before you hear it (Android phone and tablet):** Vera listens to a few seconds of both files at three
   places far apart and only plays the other sound when all three agree. A copy that starts a few seconds earlier or later is moved into place, so
-  copies up to 2 minutes longer or shorter can be used now, not only those of the same length. Another episode's sound isn't played, and the next copy is tried. When it can't tell, it asks: *Can't tell if the Italian audio fits · Play anyway*.
+  copies up to 2 minutes longer or shorter can be used now, not only those of the same length. Another episode's sound isn't played, and the next copy is tried. When it can't tell, it goes on listening (above).
   It takes 4 to 7 seconds the first time, and is remembered for those two files. The spare copy is checked the same way before it may take over
   (`BorrowFit.kt`, `BorrowCompare.kt`, `BorrowProver.kt`, `BorrowSyncSpec.lean` section 5, `BorrowAudioSpec.lean`).
 - **Audio from another copy no longer flips back and forth (Android phone and tablet):** on a slow connection the sound could change

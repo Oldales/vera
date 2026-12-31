@@ -7,7 +7,8 @@ namespace BorrowSync
 
 /-! ## 1. How far -/
 
-def most : Int := 5000
+/-- As far as a copy is looked for either way (`wideMs`) -/
+def most : Int := 30000
 def clamp (x : Int) : Int := if x < -most then -most else if most < x then most else x
 
 theorem clamp_within (x : Int) : -most ≤ clamp x ∧ clamp x ≤ most := by
@@ -449,5 +450,76 @@ def mostMs (both : Bool) : Nat := 3 * lookMs narrowMs (pieceMs both) + 2 * lookM
 
 theorem same_length_is_cheap : 3 * lookMs narrowMs (pieceMs true) = 27000 := rfl
 theorem never_more_than (both : Bool) : mostMs both ≤ 321000 := by cases both <;> decide
+
+/-! ## 6. Listening on (phone: `BorrowListen`)
+
+  What three places couldn't tell, more of them may. The video goes on with its own sound meanwhile. A place alone says nothing,
+  as a chance likeness is one place: only shifts that a second place has too are counted. And they have to be found near the start,
+  in the middle and near the end, as in section 5, so an opening two episodes share is still not enough however often it's heard. -/
+
+structure Hit where
+  place : Nat
+  third : Nat      -- 0: near the start, 1: in the middle, 2: near the end
+  off : Int
+  deriving DecidableEq
+
+def backed (hs : List Hit) (h : Hit) : Bool := hs.any fun g => decide (g.place ≠ h.place) && near g.off h.off
+def counted (hs : List Hit) : List Hit := hs.filter (backed hs)
+def covers (hs : List Hit) : Bool := hs.any (·.third = 0) && hs.any (·.third = 1) && hs.any (·.third = 2)
+def alike (hs : List Hit) : Bool := hs.all fun a => hs.all fun b => near a.off b.off
+
+inductive Heard | fits | moves | on deriving DecidableEq
+
+def verdict (hs : List Hit) : Heard :=
+  if covers (counted hs) then (if alike (counted hs) then .fits else .moves) else .on
+
+/-- It's held to what section 5 asks: three places far apart that agree. -/
+theorem listening_asks_no_less (hs : List Hit) (h : verdict hs = .fits) :
+    ∃ a ∈ hs, ∃ m ∈ hs, ∃ z ∈ hs, a.third = 0 ∧ m.third = 1 ∧ z.third = 2 ∧
+      judge (some a.off) (some m.off) (some z.off) = .fits (middle a.off m.off z.off) := by
+  unfold verdict at h
+  split at h
+  · rename_i hc
+    split at h
+    · rename_i ha
+      simp only [covers, Bool.and_eq_true, List.any_eq_true, decide_eq_true_eq] at hc
+      obtain ⟨⟨⟨a, ha', h0⟩, ⟨m, hm', h1⟩⟩, ⟨z, hz', h2⟩⟩ := hc
+      simp only [alike, List.all_eq_true] at ha
+      have am := ha a ha' m hm'
+      have mz := ha m hm' z hz'
+      have az := ha a ha' z hz'
+      exact ⟨a, (List.mem_filter.mp ha').1, m, (List.mem_filter.mp hm').1, z, (List.mem_filter.mp hz').1, h0, h1, h2,
+        by simp [judge, am, mz, az]⟩
+    · cases h
+  · cases h
+
+/-- Places in one part of the video never decide anything, however many: an opening, or the credits. -/
+theorem one_part_never_decides (hs : List Hit) (k : Nat) (h : ∀ x ∈ hs, x.third = k) : verdict hs = .on := by
+  have hc : covers (counted hs) = false := by
+    cases hv : covers (counted hs) with
+    | false => rfl
+    | true =>
+      simp only [covers, Bool.and_eq_true, List.any_eq_true, decide_eq_true_eq] at hv
+      obtain ⟨⟨⟨a, ha, h0⟩, ⟨m, hm, h1⟩⟩, _⟩ := hv
+      have := h a (List.mem_filter.mp ha).1
+      have := h m (List.mem_filter.mp hm).1
+      omega
+  simp [verdict, hc]
+
+/-- A likeness that no other place has isn't counted, so it can't stand in the way either. -/
+theorem chance_isnt_counted (hs : List Hit) (h : Hit) (hn : backed hs h = false) : h ∉ counted hs := by
+  intro hm; have := (List.mem_filter.mp hm).2; simp [hn] at this
+
+/-- It ends: after so many places the viewer is asked, as before. On data that's counted it's fewer. -/
+def mostPlaces (free : Bool) : Nat := if free then 15 else 5
+def goesOn (free : Bool) (looked : Nat) (hs : List Hit) : Bool := decide (verdict hs = .on) && decide (looked < mostPlaces free)
+
+theorem it_ends (free : Bool) (looked : Nat) (hs : List Hit) (h : mostPlaces free ≤ looked) : goesOn free looked hs = false := by
+  simp [goesOn]; omega
+
+/-- What was found takes the place of what the viewer set by ear while it wasn't known: the two don't add up. -/
+def landed (_ : Placed) (found : Int) : Placed := { found, viewer := 0 }
+
+theorem lands_in_place (p : Placed) (found t : Int) : (t + found) + later (landed p found) = t := in_place found t
 
 end BorrowSync

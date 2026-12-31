@@ -71,7 +71,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -395,8 +397,18 @@ class PhoneControls(
         val had = tracks.subtitleChoices().mapNotNullTo(HashSet()) { it.url }
         val new = list.map { it.url }.filter { it !in had }
         if (openLanguage != null) cameLate = cameLate + new
-        if (new.isNotEmpty()) subtitleRowsMovedAt = android.os.SystemClock.uptimeMillis()
+        val shown = page == Page.Subtitles || page == Page.SubtitlesMore
+        val before = if (shown) subtitleRowKeys() else emptyList()
         tracks.onLateSubtitlesUpdated(list)
+        if (shown) subtitleRowsMovedAt = com.notdxbi.dxbi.tv.playback.BorrowSubtitleRules.movedAt(before, subtitleRowKeys(), subtitleRowsMovedAt, android.os.SystemClock.uptimeMillis())
+    }
+
+    /** The rows the Subtitles menu has on screen, from the top */
+    private fun subtitleRowKeys(): List<String> {
+        val all = subtitleLanguages()
+        val rows = VeraLanguageMenu.look(subtitleMenu.rows, all, subtitleMenu.wanted, null)
+        val keys = if (page == Page.SubtitlesMore) rows.more else rows.main + (if (rows.more.isEmpty()) emptyList() else listOf("more"))
+        return keys + all.firstOrNull { it.key == openLanguage }?.versions.orEmpty().indices.map { "version $it" }
     }
 
     override fun lateSubtitleFailed(sub: LateSubtitle) = tracks.onLateSubtitleFailed(sub)
@@ -1055,10 +1067,11 @@ class PhoneControls(
     private fun androidx.compose.foundation.layout.BoxScope.LighterOfferOverlay(sideways: Boolean) {
         val calm = VeraCalm.current()
         // (a stream that stops is the more urgent of the two)
-        val other = borrowed.offer
+        // (while it's listened to only the menu offers it)
+        val other = borrowed.offer?.takeIf { borrowed.syncing == null }
         val current = lighterOffer ?: remember(other) {
             other?.let {
-                if (it.anyway) LighterOffer("Can't tell if the ${it.language.name} audio fits", "Play anyway", borrowed::takeOffer, borrowed::leaveOffer)
+                if (it.anyway) LighterOffer("Couldn't sync the ${it.language.name} audio", "Play anyway", borrowed::takeOffer, borrowed::leaveOffer)
                 else LighterOffer("Only another stream has ${it.language.name}", "Tap to switch", borrowed::takeOffer, borrowed::leaveOffer)
             }
         }
@@ -1721,6 +1734,7 @@ class PhoneControls(
                 when (if (it is AudioVersion.Track && it.borrowed) borrowed.has else (it as? AudioVersion.Elsewhere)?.language) {
                     null -> null
                     borrowed.getting -> VersionStatus.GETTING
+                    borrowed.syncing -> VersionStatus.SYNCING
                     borrowed.offer?.language -> if (borrowed.offer?.anyway == true) VersionStatus.UNSURE else VersionStatus.OFFER
                     in borrowed.unfit -> VersionStatus.UNFIT
                     in borrowed.failed -> VersionStatus.FAILED
@@ -1750,7 +1764,7 @@ class PhoneControls(
             val can = enabled(best)
             LanguageRow(
                 language, on, open = openLanguage == language.key, enabled = can,
-                status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.OFFER.takeIf { it in said } ?: VersionStatus.UNSURE.takeIf { it in said } ?: VersionStatus.UNFIT.takeIf { it in said && !on } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
+                status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.SYNCING.takeIf { it in said } ?: VersionStatus.OFFER.takeIf { it in said } ?: VersionStatus.UNSURE.takeIf { it in said } ?: VersionStatus.UNFIT.takeIf { it in said && !on } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
                 plays = plays, versionEnabled = enabled, versionStatus = status,
                 onVersion = { v -> if (counts() && (!plays(v) || getting)) pick(v) },
             ) {
@@ -1772,7 +1786,7 @@ class PhoneControls(
         }
     }
 
-    private enum class VersionStatus { GETTING, OFFER, UNSURE, UNFIT, FAILED }
+    private enum class VersionStatus { GETTING, SYNCING, OFFER, UNSURE, UNFIT, FAILED }
 
     /** A language: the tick when it plays, then how many versions it has, which open under it */
     @Composable
@@ -1835,7 +1849,8 @@ class PhoneControls(
     private fun Status(status: VersionStatus) = when (status) {
         VersionStatus.GETTING -> VeraCinemaArc(Modifier.semantics { contentDescription = "Getting it" }, size = 16.dp, color = VeraTokens.TextPrimary)
         VersionStatus.OFFER -> Text("In another stream · Switch", color = VeraTokens.TextPrimary, fontSize = 13.sp)
-        VersionStatus.UNSURE -> Text("Can't tell if it fits · Play anyway", color = VeraTokens.TextPrimary, fontSize = 13.sp)
+        VersionStatus.SYNCING -> Text("Syncing… · Play anyway", color = VeraTokens.TextPrimary, fontSize = 13.sp)
+        VersionStatus.UNSURE -> Text("Couldn't sync · Play anyway", color = VeraTokens.TextPrimary, fontSize = 13.sp)
         VersionStatus.UNFIT -> Text("Doesn't match this video", color = VeraTokens.TextTertiary, fontSize = 13.sp)
         VersionStatus.FAILED -> Text("Couldn't get it", color = VeraTokens.TextTertiary, fontSize = 13.sp)
     }
@@ -1888,9 +1903,21 @@ class PhoneControls(
         Box(Modifier.fillMaxWidth().height(1.dp).background(VeraTokens.Divider))
         Setting("Timing") {
             FlowRow(verticalArrangement = Arrangement.Center) {
-                Stepper("%+.2f s".format(timing.laterMs / 1000f), { timing.shift(-BorrowTiming.STEP_MS) }, said = Said("Sound earlier", "Sound later", BorrowTiming.said(timing.laterMs))) { timing.shift(BorrowTiming.STEP_MS) }
+                Stepper("%+.2f s".format(timing.laterMs / 1000f), { timing.shift(-BorrowTiming.STEP_MS) }, said = Said("Sound earlier", "Sound later", BorrowTiming.said(timing.laterMs)), onHeld = { timing.shift(it * BorrowTiming.STEP_MS) }) { timing.shift(BorrowTiming.STEP_MS) }
                 if (timing.laterMs != 0L) Text("Reset", color = VeraTokens.TextSecondary, fontSize = 13.sp, maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.CenterVertically).padding(start = 10.dp).veraPress(0.95f).clip(CircleShape).clickable(onClickLabel = "Sound as the file has it", role = Role.Button) { timing.reset(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
             }
+        }
+        val sync = borrowed.sync
+        if (sync != com.notdxbi.dxbi.tv.playback.BorrowSync.NONE) Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when (sync) {
+                    com.notdxbi.dxbi.tv.playback.BorrowSync.SYNCING -> "Syncing…"
+                    com.notdxbi.dxbi.tv.playback.BorrowSync.SYNCED -> "In sync"
+                    else -> "Couldn't sync"
+                },
+                color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            if (sync == com.notdxbi.dxbi.tv.playback.BorrowSync.FAILED) Text("Try again", color = VeraTokens.TextPrimary, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp).veraPress(0.95f).clip(CircleShape).clickable(role = Role.Button) { borrowed.syncAgain(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
         }
     }
 
@@ -2084,13 +2111,36 @@ class PhoneControls(
 
     /** − value + */
     @Composable
-    private fun Stepper(value: String, onLess: () -> Unit, said: Said? = null, onMore: () -> Unit) {
+    private fun Stepper(value: String, onLess: () -> Unit, said: Said? = null, onHeld: ((Int) -> Unit)? = null, onMore: () -> Unit) {
         fun Modifier.says(what: String?) = if (what == null) this else clearAndSetSemantics { contentDescription = what; role = Role.Button }
         Row(Modifier.height(32.dp).clip(CircleShape).border(1.dp, VeraTokens.BorderStrong, CircleShape), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onLess(); picked() }, contentAlignment = Alignment.Center) { Text("−", color = VeraTokens.TextPrimary, fontSize = 17.sp, modifier = Modifier.says(said?.less)) }
+            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).steps(-1, onHeld, onLess), contentAlignment = Alignment.Center) { Text("−", color = VeraTokens.TextPrimary, fontSize = 17.sp, modifier = Modifier.says(said?.less)) }
             Text(value, color = VeraTokens.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false, modifier = Modifier.widthIn(min = 64.dp).then(if (said == null) Modifier else Modifier.clearAndSetSemantics { contentDescription = said.value; liveRegion = LiveRegionMode.Polite }))
-            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).clickable { onMore(); picked() }, contentAlignment = Alignment.Center) { Text("+", color = VeraTokens.TextPrimary, fontSize = 17.sp, modifier = Modifier.says(said?.more)) }
+            Box(Modifier.width(40.dp).fillMaxHeight().veraPress(0.95f).steps(1, onHeld, onMore), contentAlignment = Alignment.Center) { Text("+", color = VeraTokens.TextPrimary, fontSize = 17.sp, modifier = Modifier.says(said?.more)) }
         }
+    }
+
+    /** A tap is one step. Held, with [onHeld], it goes on by itself, and after a moment ten steps at a time ([way]: -1 or 1). */
+    @Composable
+    private fun Modifier.steps(way: Int, onHeld: ((Int) -> Unit)?, onTap: () -> Unit): Modifier {
+        if (onHeld == null) return clickable { onTap(); picked() }
+        val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+        val pressed by source.collectIsPressedAsState()
+        val step by rememberUpdatedState(onHeld)
+        val held = remember { booleanArrayOf(false) }
+        LaunchedEffect(pressed) {
+            if (!pressed) return@LaunchedEffect
+            held[0] = false
+            kotlinx.coroutines.delay(450)
+            held[0] = true
+            var n = 0
+            while (true) {
+                step(if (n++ < 8) way else way * 10)
+                picked()
+                kotlinx.coroutines.delay(110)
+            }
+        }
+        return clickable(source, androidx.compose.foundation.LocalIndication.current) { if (!held[0]) { onTap(); picked() }; held[0] = false }
     }
 
     @Composable

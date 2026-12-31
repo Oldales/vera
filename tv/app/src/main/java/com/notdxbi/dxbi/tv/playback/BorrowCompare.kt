@@ -7,8 +7,9 @@ import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** A copy whose sound may or may not fit: the viewer is asked. [fit]: where it was found so far, which it's played by then. */
-internal class BorrowUnsure(val language: BorrowLanguage, val copy: BorrowSpare, val fit: BorrowFit)
+/** A copy whose sound may or may not fit. [fit]: where it was found so far, which it's played by when the viewer says so. [all]: with the
+ *  others that couldn't be told, to be listened to one after the other. */
+internal class BorrowUnsure(val language: BorrowLanguage, val copy: BorrowSpare, val fit: BorrowFit, val all: List<BorrowSpare> = listOf(copy))
 
 /**
  * Compares copies with the video, one at a time ([BorrowProof]), over connections of its own: the copy's sound loads for playing
@@ -76,7 +77,7 @@ internal class BorrowCompare(
      */
     suspend fun fit(copy: BorrowSpare, videoMs: Long, mostMs: Long, leaves: Long = BorrowPace.RESERVE, likely: (Long) -> Unit = {}): BorrowFit {
         val files = BorrowTiming.files(copy.size, copy.trackIndex, videoMs)
-        if (files.isNotEmpty()) BorrowFitRules.saved(saved(files), videoMs)?.let { copy.pieces = it.pieces; copy.fit = it.fit; return it.fit }
+        if (files.isNotEmpty()) BorrowFitRules.saved(saved(files), videoMs)?.let { copy.pieces = it.pieces; copy.fit = it.fit; copy.anyway = it.anyway; return it.fit }
         val hits = java.util.TreeMap<Long, Long>()
         val fit = attempt(copy, mostMs, leaves, BorrowFit.Unsure(null), { "compared: ${BorrowFitRules.word(it)} ${it.laterUs / 1000} ms" }) { film, theirs, both, stop ->
             if (theirs == null) BorrowFit.Unsure(null)
@@ -84,6 +85,8 @@ internal class BorrowCompare(
         }
         compared++
         copy.fit = fit
+        copy.hits = hits
+        copy.listen = null
         // (cuts of a few seconds each can be further apart than it looked: then only one place was found)
         copy.pieces = if (hits.isEmpty()) null else BorrowPieces(videoMs, pieceMs(copy), if (fit is BorrowFit.Fits) hits.mapValues { fit.offMs } else hits, fits = fit is BorrowFit.Fits)
         // (one that moves is looked at further before that's kept)
@@ -115,6 +118,26 @@ internal class BorrowCompare(
         if (found == false || pieces.begun) save(copy, videoMs)
         return pieces.begun && found != false && pieces.map.known(fromMs * 1000)
     }
+
+    /** What listening to [copy] has come to; null: it goes on */
+    fun verdict(copy: BorrowSpare, videoMs: Long, free: Boolean): BorrowFit? {
+        val fit = copy.listen?.verdict(free) ?: return null
+        if (fit == copy.fit) return fit
+        copy.fit = fit
+        val found = copy.listen!!.places(fit)
+        if (fit is BorrowFit.Fits || fit === BorrowFit.Moves) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), found, fits = fit is BorrowFit.Fits)
+        // (one that moves is looked at further before that's kept)
+        if (fit !== BorrowFit.Moves) save(copy, videoMs)
+        return fit
+    }
+
+    /** Listens to one more place of a copy that couldn't be told ([BorrowListen]). false: it couldn't be read just now. */
+    suspend fun listen(copy: BorrowSpare, videoMs: Long, mostMs: Long): Boolean =
+        attempt(copy, mostMs, BorrowPace.LOW, false, { "listened: $it, ${copy.listen?.looked} places" }) { film, theirs, both, stop ->
+            if (theirs == null) false
+            else (copy.listen ?: BorrowListen(videoMs, BorrowFitRules.pieceMs(both), both, copy.hits.toMap()).also { copy.listen = it })
+                .step(proof.ask(film!!, theirs, stop), stop)
+        }
 
     /** One more thing about a copy that plays; false: there's nothing left to find out from [fromMs] to [tillMs] */
     suspend fun more(copy: BorrowSpare, videoMs: Long, fromMs: Long, tillMs: Long, mostMs: Long): Boolean {

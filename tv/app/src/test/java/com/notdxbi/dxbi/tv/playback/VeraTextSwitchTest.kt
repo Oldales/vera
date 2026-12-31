@@ -600,6 +600,20 @@ class VeraTextSwitchTest {
         assertEquals(0, failures)
     }
 
+    /** `a_tap_isnt_lost`, `the_last_tap_counts` */
+    @Test
+    fun `one the viewer tapped shows once it's there, whatever turned on by itself meanwhile`() {
+        switch.show(late, byViewer = true)
+        choose(english)
+        coming.removeFirst().run()
+        assertEquals(late, slots.subtitleIn(slots.activeSlotId))
+        // they turned them off since, or picked another one
+        switch.show(third, byViewer = true)
+        switch.cancel()
+        coming.removeFirst().run()
+        assertEquals(late, slots.subtitleIn(slots.activeSlotId))
+    }
+
     @Test
     fun `a file that fails once is tried again, and one that can't be had changes nothing`() {
         broken = 1

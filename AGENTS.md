@@ -396,6 +396,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   sound inside Android (scrcpy's `--audio-source=output`), as the emulator's own recorder is often silent. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
   **Whether it fits** (phone, `BorrowSyncSpec.lean` section 5, table in [tv/README.md](tv/README.md)): with a `BorrowProof` nothing is heard that `BorrowCompare` didn't pass or the
   viewer didn't ask for (*Play anyway*). `BorrowTrack.map` is what was found and `move` the viewer's part: keep them apart. An exception, a timeout or silence is `Unsure`, never `Another`.
+  What's `Unsure` is listened to further (`BorrowListen`, section 6): each third of the video needs a shift that a second place has too. Fewer is a shared opening. Only `BorrowedAudio.listen` and `listenOn` start it, and every new pick ends it (`stop`).
+  In the menus, a tap may only be ignored when rows really moved (`BorrowSubtitleRules.movedAt`), never because something arrived.
   **In pieces** (`BorrowPiecesSpec.lean`): `BorrowMap` says which place of the copy belongs to which place of the video. The track keeps the file's times and everything in
   `MixRing` has the video's. A map that isn't `simple` can only be mixed, and what isn't `known` in it plays the video's own sound: never fill it with a guess.
   Begin loading a copy only once a place agreed (`likely`): all copies can be on one host, and `BorrowPace` runs out. `BorrowFitRules`' numbers are from 25 files: don't tune them on one.

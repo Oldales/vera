@@ -113,13 +113,21 @@ class BorrowedAudio(
     var offer by mutableStateOf<BorrowOffer?>(null)
         private set
 
+    /** The language that's listened to until it's known how it fits ([listen]). The video's own sound, or what was borrowed before, plays on. */
+    var syncing by mutableStateOf<BorrowLanguage?>(null)
+        private set
+    /** How the one that plays goes with the video */
+    var sync by mutableStateOf(BorrowSync.NONE)
+        private set
+    private var listenJob: Job? = null
+
     /** Copy URL and MKV track number of the currently active borrowed subtitle slot, if any (used to hide the duplicate *From another copy* row). */
     var activeSubtitleKey by mutableStateOf<Pair<String, Long>?>(null)
         private set
 
     /** How much later or earlier the viewer has it */
     private val videoKey = stream.optString("videoId").ifEmpty { stream.optString("metaId") }
-    val timing = BorrowTiming(prefs, videoKey, ::stillAllowed)
+    val timing = BorrowTiming(prefs, videoKey, ::stillAllowed).also { it.far = { mixed } }
     /** Moves the sound that plays, in the player's own line of sound */
     val shift: BorrowShift? get() = sources?.shift
 
@@ -158,6 +166,8 @@ class BorrowedAudio(
     /** Compares [spares] until one fits, which is [spare] then */
     private var spareJob: Job? = null
     private var spares = emptyList<BorrowSpare>()
+    /** The copy [track] is from, when that was compared */
+    private var playing: BorrowSpare? = null
     /** Finds out how [track] goes with the video further on ([keep]) */
     private var keepJob: Job? = null
     /** [track] can't go on, and whether there's a spare isn't known yet */
@@ -292,7 +302,7 @@ class BorrowedAudio(
     )
 
     /** Those the video doesn't have, nor the borrowed sound is */
-    fun others(): List<BorrowLanguage> = (spoken() + listOfNotNull(has?.let { track }?.let { spoken(it.group.getFormat(0), plays = true) })).let { mine -> languages.orEmpty().filter { it != has && !BorrowRules.has(mine, it, stream.optString("originalLanguage")) } }
+    fun others(): List<BorrowLanguage> = if (exo?.currentTracks?.isEmpty != false && has == null) emptyList() else (spoken() + listOfNotNull(has?.let { track }?.let { spoken(it.group.getFormat(0), plays = true) })).let { mine -> languages.orEmpty().filter { it != has && !BorrowRules.has(mine, it, stream.optString("originalLanguage")) } }
 
     // ---- What there is
 
@@ -394,6 +404,7 @@ class BorrowedAudio(
             activateBorrowSub(which.subtitles)
             if (!plays || mixed) mixIn(exo, which)
             select()
+            playing?.let { if (sync == BorrowSync.FAILED && it.fit is BorrowFit.Unsure && it.listen?.verdict(freeLine()) == null) listenOn(which, it) }
         }
         if (ready()) return begin()
         returning = true
@@ -415,7 +426,11 @@ class BorrowedAudio(
     }
 
     private fun stop() {
-        if (asking?.isActive == true && spareJob?.isActive != true) compare?.done()
+        if ((asking?.isActive == true || listenJob?.isActive == true) && spareJob?.isActive != true) compare?.done()
+        listenJob?.cancel()
+        listenJob = null
+        syncing = null
+        if (sync == BorrowSync.SYNCING) sync = BorrowSync.FAILED
         asking?.cancel()
         asking = null
         // (the player never came to read it, so nobody else says it may rest)
@@ -501,7 +516,7 @@ class BorrowedAudio(
     /** The video goes on as it is until the other sound is there. */
     fun pick(language: BorrowLanguage, byItself: Boolean = false) = pick(language, byItself, null)
 
-    /** [anyway]: the viewer wants this one although it can't be told whether it fits */
+    /** [anyway]: the viewer wants this one although it can't be told whether it fits. Or it's known by now, and comes on by itself. */
     private fun pick(language: BorrowLanguage, byItself: Boolean, anyway: BorrowUnsure?) {
         if (!possible || getting == language || !stillAllowed()) return
         started = true
@@ -523,13 +538,18 @@ class BorrowedAudio(
         unfit -= language
         stateChanged()
         asking = scope.launch {
-            val openStartMs = now()
+            var openStartMs = now()
             // (the last copy has what's left of [ALL_MS])
             fun left() = minOf(PRIME_MS, ALL_MS - (now() - openStartMs))
             coming?.join()
+            // (a tap while the video is still being opened: how long it is says which copies fit)
+            val opening = now()
+            while ((exo?.duration ?: 0) <= 0 && now() - opening < PRIME_MS && stillAllowed()) delay(WAIT_STEP_MS)
+            openStartMs = now()
             var round = (if (anyway != null) anyway(anyway, language, ::left) else takeAhead(language)?.takeIf { waitUntilReady(it.found!!, minOf(AHEAD_MS, left())) != null })
-                ?: look(language, byItself, ::left)
-            if (BorrowRules.triesAgain(0, round.found != null || round.unsure != null, byItself, round.link.isNotEmpty(), round.copies.isNotEmpty(), round.wire) && left() > AGAIN_MS && stillAllowed()) {
+                ?: if (anyway != null && byItself) Round(listOf(anyway.copy.copy), BorrowOpenOutcome(null, null, 0, 0, 0, 1, 0, false), null, null, null, "", true, 0)
+                else look(language, byItself, ::left)
+            if (anyway == null && BorrowRules.triesAgain(0, round.found != null || round.unsure != null, byItself, round.link.isNotEmpty(), round.copies.isNotEmpty(), round.wire) && left() > AGAIN_MS && stillAllowed()) {
                 Log.i(TAG, "none of ${round.copies.size}, once more")
                 delay(AGAIN_MS)
                 round = look(language, byItself, ::left)
@@ -597,8 +617,11 @@ class BorrowedAudio(
                     proveSpare(round.spares)
                 }
                 BorrowTurns.Answer.ASK -> {
-                    ask(BorrowOffer(language, "", anyway = true))
                     unsure = round.unsure
+                    // (they can have it played at once: until it's told, the row in the menu says so)
+                    offer = BorrowOffer(language, "", anyway = true)
+                    syncing = language
+                    stateChanged()
                 }
                 BorrowTurns.Answer.SWITCH -> {
                     ask(BorrowOffer(language, link))
@@ -618,11 +641,102 @@ class BorrowedAudio(
             }
             if (answer != BorrowTurns.Answer.BORROW) {
                 asking = null
-                compare?.done()
+                if (answer == BorrowTurns.Answer.ASK) round.unsure?.let { listen(it, turn, byItself) } else compare?.done()
                 // (what plays goes on, and its spare was being looked at)
                 if (track != null && spare == null) proveSpare(spares)
             }
         }
+    }
+
+    /**
+     * More places of [copy] until it's known how it goes with the video. [BorrowFit.Unsure]: it can't be told. What plays goes first, and
+     * [goesOn] says whether anybody still wants to know.
+     */
+    private suspend fun hearOut(compare: BorrowCompare, copy: BorrowSpare, goesOn: () -> Boolean): BorrowFit? {
+        var spentMs = 0L
+        while (goesOn() && stillAllowed()) {
+            val exo = exo ?: return null
+            compare.verdict(copy, exo.duration, freeLine())?.let { return it }
+            if (spentMs >= LISTEN_MS) return BorrowFit.Unsure(copy.listen?.guess())
+            val began = now()
+            val busy = asking?.isActive == true || failoverJob?.isActive == true || spareJob?.isActive == true
+            // (near its end the video has little left to load)
+            val low = filmBufMs < BorrowRules.FILM_LOW_MS && exo.isLoading
+            if (busy || low || paceLeft(copy) < LOOK_NEEDS) delay(TICK_MS)
+            else if (!compare.listen(copy, exo.duration, PRIME_MS)) delay(SPARE_LATER_MS)
+            spentMs += now() - began
+        }
+        return null
+    }
+
+    /** What can't be told yet is listened to while the video goes on with what it has. Once one fits it comes on by itself (`comesOn`). */
+    private fun listen(of: BorrowUnsure, turn: Int, byItself: Boolean) {
+        val compare = compare ?: return
+        val language = of.language
+        if (!byItself) host.flash("Syncing the ${language.name} audio. It comes on by itself", 4000)
+        listenJob = scope.launch {
+            var ready: BorrowSpare? = null
+            var known = true
+            for (copy in of.all.take(LISTEN_COPIES)) {
+                val fit = hearOut(compare, copy) { turns.turn == turn } ?: break
+                if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && looksOn(copy)) { ready = copy; break }
+                if (fit is BorrowFit.Unsure) known = false
+            }
+            if (turns.turn != turn) return@launch
+            listenJob = null // (from here on it's a pick like any other, which would stop this)
+            syncing = null
+            offer = null
+            stateChanged()
+            if (!stillAllowed()) return@launch compare.done()
+            if (ready != null) return@launch pick(language, byItself = true, BorrowUnsure(language, ready, ready.fit!!))
+            compare.done()
+            if (known) {
+                failed += language
+                unfit += language
+                host.flash("${language.name} audio doesn't match this copy. Using its own.", 3500)
+            } else {
+                unsure = BorrowUnsure(language, of.copy, BorrowFit.Unsure(of.copy.listen?.guess() ?: (of.fit as? BorrowFit.Unsure)?.guessMs))
+                ask(BorrowOffer(language, "", anyway = true))
+            }
+        }
+    }
+
+    /** The viewer didn't want to wait: [which] plays by a guess, and is put in its place once that's known */
+    private fun listenOn(which: BorrowTrack, copy: BorrowSpare) {
+        val compare = compare ?: return
+        val language = has ?: return
+        sync = BorrowSync.SYNCING
+        listenJob = scope.launch {
+            val fit = hearOut(compare, copy) { track === which && !which.over } ?: return@launch
+            val exo = exo ?: return@launch
+            if (fit === BorrowFit.Moves && looksOn(copy)) exo.currentPosition.let { compare.pieces(copy, exo.duration, it, it + PIECES_AHEAD_MS, PRIME_MS) }
+            if (track !== which) return@launch
+            listenJob = null
+            val map = if (fit is BorrowFit.Fits || fit === BorrowFit.Moves) way(copy) else null
+            if (map == null) {
+                sync = BorrowSync.FAILED
+                stateChanged()
+                return@launch compare.done()
+            }
+            // (`landed`: what they set by ear was for want of this)
+            timing.reset()
+            // (the player's own line of sound can't be moved that far while it plays)
+            if (!mixed) return@launch pick(language, byItself = true, BorrowUnsure(language, copy, copy.fit!!))
+            which.fit(map)
+            sync = BorrowSync.SYNCED
+            stateChanged()
+            keep(which, copy)
+        }
+    }
+
+    /** The viewer wants the one that plays to be tried once more */
+    fun syncAgain() {
+        val which = track ?: return
+        val copy = playing ?: return
+        if (sync != BorrowSync.FAILED || !stillAllowed()) return
+        copy.listen?.again()
+        copy.fit = BorrowFit.Unsure(copy.listen?.guess())
+        listenOn(which, copy)
     }
 
     private fun ask(new: BorrowOffer) {
@@ -713,11 +827,19 @@ class BorrowedAudio(
     /** The copy that may not fit, with enough loaded to turn to it; null when it's gone */
     private suspend fun anyway(of: BorrowUnsure, language: BorrowLanguage, left: () -> Long): Round? {
         val exo = exo ?: return null
-        val opened = promoteSpareLink(of.copy, LinkedHashSet()) ?: return null
-        val made = startTrackFor(opened, language, BorrowMap.shift(of.fit.laterUs)) ?: run { opened.closeLink(); return null }
+        val copy = of.copy
+        fun round(opened: BorrowOpened, found: BorrowTrack) =
+            Round(listOf(copy.copy), BorrowOpenOutcome(null, null, 0, 0, 0, 1, 0, false), opened, null, found, "", false, 0, fit = copy.fit, copy = copy)
+        if (copy.fit === BorrowFit.Moves) return inPieces(compare ?: return null, copy, language, LinkedHashSet(), left)?.let { (opened, sound) -> round(opened, sound) }
+        val opened = promoteSpareLink(copy, LinkedHashSet()) ?: return null
+        val made = startTrackFor(opened, language, way(copy) ?: BorrowMap.shift(of.fit.laterUs)) ?: run { opened.closeLink(); return null }
         val found = waitUntilReady(made, left()) ?: return null
-        compare?.accept(of, exo.duration)
-        return Round(listOf(of.copy.copy), BorrowOpenOutcome(null, null, 0, 0, 0, 1, 0, false), opened, null, found, "", false, 0, fit = of.fit)
+        if (copy.fit !is BorrowFit.Fits) {
+            copy.anyway = true
+            copy.fit = of.fit
+            compare?.accept(of, exo.duration)
+        }
+        return round(opened, found)
     }
 
     /**
@@ -732,7 +854,7 @@ class BorrowedAudio(
     ): Round {
         val queue = ArrayDeque(others)
         var next: BorrowOpened? = first
-        var unsure: BorrowUnsure? = null
+        val maybe = ArrayList<BorrowSpare>()
         var known = true
         val moving = ArrayList<BorrowSpare>()
         while (true) {
@@ -770,7 +892,7 @@ class BorrowedAudio(
             else if (looksOn(index)) moving += index
             if (!fit.knownNot) known = false
             if (fit === BorrowFit.Another) without += opened.copy.url
-            if (fit is BorrowFit.Unsure && unsure == null) unsure = BorrowUnsure(language, index, fit)
+            if (fit is BorrowFit.Unsure) maybe += index
             next = null
             while (next == null && queue.isNotEmpty() && left() > (if (moving.isEmpty()) LEAST_MS else PIECES_MS) && stillAllowed()) next = promoteSpareLink(queue.removeFirst(), without)
         }
@@ -779,6 +901,9 @@ class BorrowedAudio(
             val (opened, sound) = inPieces(compare, index, language, without, left) ?: continue
             return done(index, opened, sound, sound.map.let { if (it.simple) BorrowFit.Fits(-it.laterAt(0) / 1000) else BorrowFit.Moves }, queue.toList() + (moving - index), null, false)
         }
+        // (the one with the most alike so far is listened to first: another episode's would take all its places before it's left)
+        maybe.sortByDescending { it.hits.size }
+        val unsure = maybe.firstOrNull()?.let { BorrowUnsure(language, it, it.fit!!, maybe) }
         return done(null, null, null, unsure?.fit, emptyList(), unsure, known && queue.isEmpty())
     }
 
@@ -795,6 +920,7 @@ class BorrowedAudio(
             map != null && !map.simple -> map.takeIf { pieces.begun && canMix(exo, copy.format) && it.known(exo.currentPosition * 1000) }
             fit is BorrowFit.Fits -> BorrowMap.shift(fit.laterUs)
             fit === BorrowFit.Moves -> map?.takeIf { pieces.begun }
+            fit is BorrowFit.Unsure && copy.anyway -> BorrowMap.shift(fit.laterUs)
             else -> null
         }
     }
@@ -1352,7 +1478,9 @@ class BorrowedAudio(
         if (new.over) return lost(new, IOException("lost at once"))
         if (!mixes && !new.map.simple) return finishLost(exo, new, language, "unmixed")
         keepJob?.cancel()
-        of?.let { keep(new, it) }
+        playing = of
+        sync = if (of == null) BorrowSync.NONE else BorrowSync.SYNCED
+        of?.let { if (it.fit is BorrowFit.Unsure) listenOn(new, it) else keep(new, it) }
     }
 
     private fun choose(
@@ -1605,6 +1733,9 @@ class BorrowedAudio(
         mix?.rest(which)
         track = null
         spare = null
+        playing = null
+        if (sync == BorrowSync.SYNCING) { listenJob?.cancel(); listenJob = null }
+        sync = BorrowSync.NONE
         which.close()
         prefs.borrowedSince = null
         wholeBps = 0
@@ -1641,6 +1772,9 @@ class BorrowedAudio(
         /** Between a round in which none could be had and the second one */
         const val AGAIN_MS = 1_000L
         const val OFFER_MS = 30_000L
+        /** So long at the most one that can't be told is listened to, and so many of them */
+        const val LISTEN_MS = 180_000L
+        const val LISTEN_COPIES = 3
         /** With less time than this left another copy isn't begun with */
         const val LEAST_MS = 3_000L
         /** ... nor with so little when one was found that's only cut differently: that one takes this long */

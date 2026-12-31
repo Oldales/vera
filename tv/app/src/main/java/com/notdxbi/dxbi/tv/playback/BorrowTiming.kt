@@ -27,7 +27,10 @@ class BorrowTiming(private val prefs: VeraPlayerPrefs, private val video: String
         laterMs = new.viewerUs / 1000
     }
 
-    fun shift(byMs: Long) = set(press(allowed(), laterMs, byMs))
+    /** Mixed in it can be moved as far as a copy is looked for. The player's own line of sound only has what's loaded. */
+    var far: () -> Boolean = { false }
+
+    fun shift(byMs: Long) = set(press(allowed(), laterMs, byMs, if (far()) MOST_MS else NEAR_MS))
 
     fun reset() = shift(-laterMs)
 
@@ -49,9 +52,11 @@ class BorrowTiming(private val prefs: VeraPlayerPrefs, private val video: String
     companion object {
         /** Lips show it from about 45 ms on; subtitles' quarter of a second is too coarse */
         const val STEP_MS = 50L
-        const val MOST_MS = 5000L
+        const val MOST_MS = 30_000L
+        const val NEAR_MS = 5_000L
 
-        fun press(allowed: Boolean, nowMs: Long, byMs: Long): Long = if (allowed) (nowMs + byMs).coerceIn(-MOST_MS, MOST_MS) else nowMs
+        fun press(allowed: Boolean, nowMs: Long, byMs: Long, mostMs: Long = MOST_MS): Long =
+            if (allowed) (nowMs + byMs).coerceIn(-maxOf(mostMs, kotlin.math.abs(nowMs)), maxOf(mostMs, kotlin.math.abs(nowMs))) else nowMs
 
         /** [saved]: "later|files" */
         fun start(saved: String?, files: String): Long {
