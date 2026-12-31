@@ -16,7 +16,8 @@ import { veraSeriesMerge } from "./series-merge.js";
 // Everything is asked of Cinemeta, whose ids these are, so that every device comes to the same answer. Its search is asked
 // for shorter and shorter names of the show. Titles that are watched too are candidates without a search.
 // "Not a split" is only kept when every step was answered. Merges are one level deep: a show that has splits isn't judged,
-// and one that is a split is nobody's parent (SeriesMergeSpec, one_level).
+// and one that is a split is nobody's parent (SeriesMergeSpec, one_level). Before a show takes a split in it is judged itself, so
+// the order they are looked at in changes nothing (any_order).
 export function createSeriesMergeClient(host, parts) {
   const M = veraSeriesMerge, { META_PER_MINUTE } = veraDiaryContract.NUMBERS;
   const DAY = 86400000, SPLIT = 30 * DAY, NOT_SPLIT = 14 * DAY, SOONER = 3 * DAY, RECENT_DAYS = 60;
@@ -33,7 +34,10 @@ export function createSeriesMergeClient(host, parts) {
     const mine = era, saved = await parts.store.meta(SAVED);
     if (era !== mine || !saved || typeof saved !== "object") return;
     for (const [id, one] of Object.entries(saved)) if (!known.has(id) && usable(id, one)) known.set(id, one);
-  })();
+  })().catch((error) => {
+    loading = null; // (read again the next time)
+    throw error;
+  });
   const parentIds = () => new Set([...known.values()].flatMap(({ verdict }) => verdict?.parentId || []));
   const keep = async (id, verdict, ms) => {
     known.set(id, { verdict, until: host.now() + ms });
@@ -42,7 +46,7 @@ export function createSeriesMergeClient(host, parts) {
     await parts.store.setMeta(SAVED, Object.fromEntries(known));
   };
 
-  /** Half of a minute's lookups at most: posters and what is being recorded wait for the same ones. */
+  /** About half of a minute's lookups: posters and what is being recorded wait for the same ones. */
   const room = async (alive) => {
     while (alive() && parts.metaFetch.budget("series") <= META_PER_MINUTE / 2) {
       await new Promise((resolve) => { const timer = setTimeout(resolve, WAIT_MS); timer?.unref?.(); });
@@ -65,6 +69,16 @@ export function createSeriesMergeClient(host, parts) {
     return typeof own?.name === "string" && own.name.trim() ? { ...verdict, parentName: own.name.trim() } : verdict;
   };
 
+  /** The show that this one belongs to: itself, or the one it is a split of. FAILED: nobody could say (SeriesMergeSpec, any_order). */
+  const rootOf = async (id, near, alive) => {
+    if (parentIds().has(id)) return id;
+    if (!known.has(id) && !tried.has(id)) {
+      tried.add(id);
+      await look(id, near, alive);
+    }
+    return known.has(id) ? known.get(id).verdict?.parentId || id : FAILED;
+  };
+
   const look = async (id, near, alive) => {
     const split = await showOf(id, alive);
     if (split === FAILED || !alive()) return;
@@ -73,15 +87,23 @@ export function createSeriesMergeClient(host, parts) {
     let judged = 0, failed = false, capped = false;
     const tryAll = async (candidates) => {
       for (const one of candidates) {
-        if (seen.has(one.id) || !IMDB.test(one.id) || known.get(one.id)?.verdict) continue;
-        seen.add(one.id);
+        const parentId = known.get(one.id)?.verdict?.parentId || one.id;
+        if (seen.has(parentId) || !IMDB.test(parentId)) continue;
+        seen.add(parentId);
         if (judged >= MOST_PARENTS) { capped = true; return null; }
         judged++;
-        const parent = await showOf(one.id, alive);
+        const parent = await showOf(parentId, alive);
         if (!alive()) return null;
         if (parent === FAILED) { failed = true; continue; }
-        const verdict = M.judge(split, parent);
-        if (verdict) return verdict;
+        const verdict = M.judge(split, parent), root = verdict && await rootOf(parentId, near, alive);
+        if (!alive()) return null;
+        if (root === FAILED) { failed = true; continue; }
+        if (root === parentId) return verdict;
+        if (!root) continue;
+        // A season of another show itself: that one has this split too, or nobody has
+        judged--;
+        const whole = await tryAll([{ id: root }]);
+        if (whole || !alive()) return whole;
       }
       return null;
     };

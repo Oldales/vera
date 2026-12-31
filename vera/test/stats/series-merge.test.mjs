@@ -9,7 +9,7 @@ import { veraSeriesMerge as M } from "../../stats/series-merge.js";
 import { repoRoot } from "../repo.mjs";
 
 const read = (name) => JSON.parse(readFileSync(join(repoRoot, "vera/test/fixtures/series-merge", name), "utf8"));
-const raw = (id) => read(`cinemeta-${id}.json`).meta;
+const recorded = (id) => read(`cinemeta-${id}.json`).meta, raw = recorded;
 const golden = read("verdicts.json");
 const [MMPR, ZEO, GALAXY, SAMURAI, POKEMON, HORIZONS] = ["tt0106064", "tt0115319", "tt0175059", "tt1704503", "tt0168366", "tt26692417"];
 const DAY = 86400000, NOW = Date.UTC(2026, 11, 20, 20);
@@ -23,6 +23,18 @@ describe("the rule", () => {
       [ZEO, 4, "Mighty Morphin Power Rangers"], [GALAXY, 7, "Mighty Morphin Power Rangers"], [SAMURAI, 18, "Mighty Morphin Power Rangers"], [HORIZONS, 20, "Pokémon"],
     ].sort());
     for (const { map } of found) assert.equal(new Set(Object.values(map)).size, Object.keys(map).length, "each episode once");
+  });
+
+  test("an episode by the id of another addon", () => {
+    const verdict = M.judge(M.showOf(raw(GALAXY), GALAXY), M.showOf(raw(MMPR), MMPR)), two = { ...verdict, map: { "tt5:1:1": "tt1:3:1", "tt5:2:1": "tt1:4:1" } };
+    const at = (row, by = verdict) => { const { titleId, videoId, season, episode } = M.asMerged({ type: "series", name: "x", ...row }, by); return [titleId, videoId, season, episode]; };
+    const first = [MMPR, `${MMPR}:7:1`, 7, 1];
+    assert.deepEqual(at({ titleId: GALAXY, videoId: `${GALAXY}:1999:1`, season: 1999, episode: 1 }), first);
+    assert.deepEqual(at({ titleId: GALAXY, videoId: `${GALAXY}:1:1`, season: 1, episode: 1 }), first, "season 1 of a show with one season");
+    assert.deepEqual(at({ titleId: GALAXY, videoId: "kitsu:7:1", season: 1999, episode: 1 }), first);
+    assert.deepEqual(at({ titleId: GALAXY, videoId: `${GALAXY}:0:1`, season: 0, episode: 1 }), [MMPR, `${GALAXY}:0:1`, 0, 1], "a special isn't its first episode");
+    assert.deepEqual(at({ titleId: "tt5", videoId: "a", season: 2, episode: 1 }, two), [MMPR, "tt1:4:1", 4, 1]);
+    assert.deepEqual(at({ titleId: "tt5", videoId: "a", season: 3, episode: 1 }, two), [MMPR, "a", undefined, undefined], "of two seasons nobody can say which");
   });
 
   test("titles, names and days", () => {
@@ -55,12 +67,13 @@ describe("the rule", () => {
 });
 
 /** Cinemeta as it was recorded. down: addresses that don't answer. */
-function device({ budget = () => 30, now = NOW, saved = {}, names = {} } = {}) {
+function device({ budget = () => 30, now = NOW, saved = {}, names = {}, made = {} } = {}) {
   const dev = { clock: now, asked: [], down: new Set(), meta: { ...saved }, logged: [], names };
-  const results = (query) => [MMPR, ZEO, GALAXY, SAMURAI, POKEMON, HORIZONS].map(raw).filter((one) => one.name.toLowerCase().includes(query.toLowerCase()))
+  const raw = (id) => made[id] || recorded(id);
+  const results = (query) => [...[MMPR, ZEO, GALAXY, SAMURAI, POKEMON, HORIZONS].map(raw), ...Object.values(made)].filter((one) => one.name.toLowerCase().includes(query.toLowerCase()))
     .map(({ id, name, year, releaseInfo }) => ({ id, type: "series", name, releaseInfo: releaseInfo || year }));
   const parts = {
-    store: { meta: async (key) => structuredClone(dev.meta[key] ?? null), setMeta: async (key, value) => { dev.meta[key] = structuredClone(value); return true; } },
+    store: { meta: async (key) => { if (dev.broken) throw new Error("busy"); return structuredClone(dev.meta[key] ?? null); }, setMeta: async (key, value) => { dev.meta[key] = structuredClone(value); return true; } },
     metaFetch: {
       budget,
       async json(url, { why }) {
@@ -82,7 +95,38 @@ function device({ budget = () => 30, now = NOW, saved = {}, names = {} } = {}) {
 const title = (id) => { const { name, releaseInfo, year } = raw(id); return { id, name, year: Number(/\d{4}/.exec(releaseInfo || year)?.[0]) }; };
 const parentsOf = (map) => Object.fromEntries([...map].map(([id, verdict]) => [id, verdict && verdict.parentId]));
 
+// One show with three seasons, the same with an id for the last two, and with one for the last
+const word = (i) => "amber birch cedar delta ember frost grove haven iris jade kelp lumen moss nova onyx pine quill raven sage tide".split(" ")[i % 20];
+const madeUp = (id, name, year, seasons) => ({
+  id, type: "series", name, releaseInfo: `${year}–`, videos: seasons.flatMap((s, k) => Array.from({ length: 10 }, (_, e) => ({
+    id: `${id}:${k + 1}:${e + 1}`, season: k + 1, episode: e + 1, released: new Date(Date.UTC(1985 + s * 5, 0, 8 + e * 7)).toISOString(), title: `${word(s * 7)} ${word(e)} ${word(s * 3 + e)} quest`,
+  }))),
+});
+const [WHOLE, LATER, LAST] = ["tt99999921", "tt99999922", "tt99999923"];
+const nested = { [WHOLE]: madeUp(WHOLE, "Quiet Harbour", 1990, [1, 2, 3]), [LATER]: madeUp(LATER, "Quiet Harbour Rising", 1995, [2, 3]), [LAST]: madeUp(LAST, "Quiet Harbour Final", 2000, [3]) };
+
 describe("finding them", () => {
+  test("a season of a season: under the whole show, in whatever order they are watched", async () => {
+    const all = Object.values(nested).map(({ id, name, releaseInfo }) => ({ id, name, year: Number(releaseInfo.slice(0, 4)) })), [whole, later, last] = all;
+    const right = { [WHOLE]: null, [LATER]: WHOLE, [LAST]: WHOLE };
+    for (const order of [[last, later, whole], [later, last, whole], [whole, last, later], [last], [last, later], [later, last], [last, whole]]) {
+      const dev = device({ made: nested });
+      for (const one of order) await dev.client.resolve([one]);
+      const said = Object.fromEntries(order.map(({ id }) => [id, dev.client.known(id)?.parentId ?? null]));
+      assert.deepEqual(said, Object.fromEntries(order.map(({ id }) => [id, right[id]])), order.map((one) => one.name).join(", "));
+      const together = device({ made: nested });
+      assert.deepEqual(parentsOf(await together.client.resolve(order)), said);
+    }
+  });
+
+  test("the saved ones couldn't be read: the next time reads them again", async () => {
+    const dev = device();
+    dev.broken = true;
+    assert.deepEqual([[...await dev.client.resolve([title(GALAXY)])], dev.asked], [[], []]);
+    dev.broken = false;
+    assert.deepEqual(parentsOf(await dev.client.resolve([title(GALAXY)])), { [GALAXY]: MMPR });
+  });
+
   test("by a shorter name, and the next season of the same show without another search", async () => {
     const dev = device();
     assert.equal(dev.client.known(GALAXY), undefined);
@@ -94,10 +138,11 @@ describe("finding them", () => {
     assert.deepEqual([dev.client.known(ZEO).parentId, dev.asked], [MMPR, [`meta/series/${ZEO}`]]);
   });
 
-  test("the merged show itself is watched too: no search, and it isn't judged", async () => {
+  test("the merged show itself is watched too: it is looked at once, and stays its own", async () => {
     const dev = device();
     assert.deepEqual(parentsOf(await dev.client.resolve([title(GALAXY), title(MMPR), { id: "xx1", name: "No" }])), { [GALAXY]: MMPR, [MMPR]: null });
-    assert.deepEqual(dev.asked, [`meta/series/${GALAXY}`, `meta/series/${MMPR}`]);
+    assert.deepEqual(dev.asked.filter((path) => !path.includes("search=")), [`meta/series/${GALAXY}`, `meta/series/${MMPR}`]);
+    assert.equal(new Set(dev.asked).size, dev.asked.length);
   });
 
   test("it is there after a restart, with the name of the viewer's own addons", async () => {

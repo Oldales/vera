@@ -800,4 +800,82 @@ theorem moved_once (m : Merges) (h : OneLevel m) (x : Nat) : showOf m (showOf m 
 example : let m : Merges := keep (keep (fun _ => none) 1 (some 2)) 2 (some 3)
     showOf m 1 = 2 ∧ showOf m (showOf m 1) = 3 := by decide
 
+/-! ### The same answer in every order
+
+Three shows can be seasons of one another: 1 (the oldest) has all seasons, 2 the last two, 3 the last. Were 3 looked at first and
+2 kept as its parent, 2 could never be merged into 1 any more. So the client judges a show that would take a split in first
+(`rootOf`), and offers the split to the show that this one belongs to. Shows are numbered by their first year, and a parent is
+always older. `first x`: the show the rule finds for `x`; `fits x p`: whether `x` is a season of `p`. -/
+
+def home (first : Nat → Option Nat) (fits : Nat → Nat → Bool) (x : Nat) : Nat :=
+  match first x with
+  | none => x
+  | some p => if _h : p < x then (if fits x (home first fits p) then home first fits p else x) else x
+termination_by x
+
+/-- What is merged into a show stays there: that show is its own. -/
+theorem home_of_home (first : Nat → Option Nat) (fits : Nat → Nat → Bool) (x : Nat) :
+    home first fits (home first fits x) = home first fits x := by
+  induction x using Nat.strongRecOn with
+  | ind x ih =>
+    have self : ∀ y, home first fits x = y → y = x → home first fits y = y := fun y h e => by rw [e] at h ⊢; exact h
+    cases hf : first x with
+    | none =>
+      have : home first fits x = x := by rw [home]; simp [hf]
+      rw [this, this]
+    | some p =>
+      by_cases hp : p < x
+      · by_cases hq : fits x (home first fits p) = true
+        · have : home first fits x = home first fits p := by rw [home]; simp [hf, hp, hq]
+          rw [this]; exact ih p hp
+        · have : home first fits x = x := by rw [home]; simp [hf, hp, hq]
+          rw [this, this]
+      · have : home first fits x = x := by rw [home]; simp [hf, hp]
+        rw [this, this]
+
+/-- What is known already is used, and what isn't is judged first. -/
+def judged (first : Nat → Option Nat) (fits : Nat → Nat → Bool) (known : Nat → Option Nat) (x : Nat) : Nat :=
+  match first x with
+  | none => x
+  | some p => if p < x then
+      let q := (known p).getD (home first fits p)
+      if fits x q then q else x
+    else x
+
+def look (first : Nat → Option Nat) (fits : Nat → Nat → Bool) (known : Nat → Option Nat) (x : Nat) : Nat → Option Nat :=
+  fun y => if y = x then some (judged first fits known x) else known y
+
+def Right (first : Nat → Option Nat) (fits : Nat → Nat → Bool) (known : Nat → Option Nat) : Prop :=
+  ∀ y v, known y = some v → v = home first fits y
+
+theorem judged_right (first : Nat → Option Nat) (fits : Nat → Nat → Bool) (known : Nat → Option Nat)
+    (h : Right first fits known) (x : Nat) : judged first fits known x = home first fits x := by
+  rw [home]
+  cases hf : first x with
+  | none => simp [judged, hf]
+  | some p =>
+    have : (known p).getD (home first fits p) = home first fits p := by
+      cases hk : known p with
+      | none => rfl
+      | some v => simpa using h p v hk
+    simp [judged, hf, this]
+
+/-- Whatever the shows are looked at in, and however often: each ends up where `home` says. -/
+theorem any_order (first : Nat → Option Nat) (fits : Nat → Nat → Bool) (xs : List Nat) :
+    ∀ known, Right first fits known → Right first fits (xs.foldl (look first fits) known) := by
+  induction xs with
+  | nil => intro known h; exact h
+  | cons x xs ih =>
+    intro known h
+    apply ih
+    intro y v hv
+    simp only [look] at hv
+    split at hv
+    · next e => subst e; simp only [Option.some.injEq] at hv; rw [← hv]; exact judged_right first fits known h y
+    · exact h y v hv
+
+/-- The three shows above: 3 is merged into 1 also when it is the only one looked at. -/
+example : let first : Nat → Option Nat := fun x => if x = 3 then some 2 else if x = 2 then some 1 else none
+    home first (fun _ _ => true) 3 = 1 := by simp [home]
+
 end SeriesMerge
