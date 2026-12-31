@@ -1,4 +1,8 @@
-// The diary on this device. STUB: Stream B writes it to the design below; until then nothing is opened or kept.
+import { veraDiaryContract } from "./contract.js";
+import { createDiaryRows } from "./rows.js";
+
+// The diary on this device: IndexedDB, who may write when, and what is loaded for a write. What a write does to the rows is in
+// rows.js, which knows nothing of a database; every rule below that is about rows is there.
 //
 // THE LOCAL STORE
 // One IndexedDB database per account, "veraDiary:<name>", where <name> is a hash of the account's id:
@@ -6,8 +10,9 @@
 //   while Stremio's profile is still loading on a cold start. Never the session key: a new key must open the same
 //   diary. With neither, the "guest" database, which is deleted on sign-in.
 // Object stores (version 1, and no upgrade per viewer):
-//   lines   keyPath ["viewer", "id"], index "viewer". Rows are contract lines plus the device-only fields
-//   meta    key -> value:
+//   lines   keyPath ["viewer", "id"]. Rows are contract lines plus the device-only fields. Indexes, so that a write loads only
+//           what it can touch: "viewer", "madeUnder", "rejected", and "unsent" with an entry for each part in it
+//   meta    { key, value }:
 //             salt               the account's salt from the last answer. "" before the first one and while Cloud sync
 //                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
 //             cursor             the seq up to which this device has everything: the upto of the last pull, or of a save
@@ -113,6 +118,10 @@
 //                                           merged away here
 //   waiting() -> Promise<row[]>             the rows as they are stored, each under its own viewer, that have something to
 //                                           send: unsent names a part of their wireLine, and no rejected. For the queue
+//   pending() -> Promise<row[]>             the rows that wait for their title's details (classPending). For the recorder
+//   family(viewer) -> Promise<string[]>     the viewer and every id that was merged into it, here or elsewhere
+//   addOp(op) -> Promise<boolean>           one more operation in the outbox, unless it is there as it is. A viewer hidden or
+//                                           restored takes the place of the other one that still waits for it
 //   patchSession(viewer, rawId, fields, { again }) -> Promise<"saved" | "over" | "refused">
 //                                           fields: all of the session's, with the title's labels and adult, since there may
 //                                           be no row yet. again: this line was saved before.
@@ -141,7 +150,7 @@
 //                                           rawId, here and in remove and reclassify: a row whose rawId is null is named by
 //                                           its opaque id instead (64 hex digits; a raw id always has a ":"). A new salt
 //                                           drops such a row, so that id is never hashed again and never makes a row
-//   apply({ lines, viewers, aliases, markers, upto, more, current }) -> Promise<{ changed, more }>    a whole round of a pull
+//   apply({ lines, viewers, aliases, markers, upto, more, salt, current }) -> Promise<{ changed, more, refused? }>    a whole round of a pull
 //                                           (contract.js): lines is what newestCopies gives, upto the cursor to save, more
 //                                           whether the last answer's seq was past it. All in one transaction: a cursor saved without its rows would skip them. First the deletedAt
 //                                           of every viewer record in it, then their emptiedSeq, then all four as one list by
@@ -188,7 +197,8 @@
 //                                           rejected: the reason is kept, unless a part was written since: every part's own
 //                                           stamp in the row's wireLine of now has to be the sent line's
 //                                           In the same transaction, with a Delete all still queued: the second one that
-//                                           sync.js (run) describes, right after it, and removeBefore with its time.
+//                                           sync.js (run) describes, right after it, and removeBefore with its time: only
+//                                           for lines that the Worker took.
 //                                           Then, still in it, when the stored cursor is prev and nothing here sent it back
 //                                           to 0: this save is all that changed, and the answer has it. So the lines in the
 //                                           results are applied as a last round with only lines and seq for upto would be, and
@@ -216,6 +226,11 @@
 //                                           leaves the tombstone: it is an opinion that came back on a deleted line, and
 //                                           the title's own row has the rating. false: a guard, a tombstone, or no such
 //                                           row: a row that no server can have only gets its class.
+//                                           Rows of the line that no server can have go along to that other id. clean and
+//                                           legacy only settle a class that still waits (classPending). clean leaves out
+//                                           another viewer's row with stream names of its own, and legacy every other
+//                                           viewer's: those get their own lookup. When a row of the line is adult, clean
+//                                           and legacy are adult too: it is one title.
 //                                           A row that turns clean loses local, in the same write as its class. Accepted:
 //                                           a clean copy that a pull adds to a row that is "adult" already stays on the
 //                                           server, until that row is deleted
@@ -234,7 +249,7 @@
 //   merged(from, to) -> Promise<void>       two viewers merged on this device: the alias, not heard, and the queued
 //                                           rekeyViewer, in one transaction. No row changes. Nothing at all when from is
 //                                           merged already, or when to leads to it: the Worker does nothing then either
-//   rehash(salt) -> Promise<void>           a new server, or a pruned account: all of this in one transaction, so an app
+//   rehash(salt, current) -> Promise<void>  a new server, or a pruned account: all of this in one transaction, so an app
 //                                           killed halfway does it again. Every row under its new opaque id, old keys
 //                                           removed. With the stored salt (sync.js, endpointChanged) the ids are the same:
 //                                           then no key is removed, and a row without a rawId stays and is sent too. Only a
@@ -255,28 +270,399 @@
 //                                           no alias whose rekeyViewer still is. Without the Delete alls the new server
 //                                           would take deleted lines from a device that never heard of them
 //   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
+//   sessions() -> Promise<[playbackId, entry][]>    every open:<playbackId>
+//   saveSession(playbackId, entry, instead?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
+//                                           playbackId whose entry goes in the same transaction
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
-export function createDiaryStore(_host, _parts) {
-  return {
-    async open() { return false; },
-    async get(_viewer, _id) { return null; },
-    async lines(_viewer) { return []; },
-    async waiting() { return []; },
-    async patchSession(_viewer, _rawId, _fields, _how) { return "refused"; },
-    async patchOpinion(_viewer, _rawId, _fields) { return false; },
-    async apply(_page) { return { changed: 0, more: false }; },
-    async settle(_sent, _results, _times) {},
-    async opDone(_op, _answer, _current) {},
-    async remove(_viewer, _rawIds) { return false; },
-    async reclassify(_viewer, _rawId, _adult) { return false; },
-    async deleteAll(_viewer) { return false; },
-    async removeBefore(_id, _deletedAt) { return 0; },
-    async merged(_from, _to) {},
-    async rehash(_salt) {},
-    async meta(_key) { return null; },
-    async setMeta(_key, _value, _current) { return false; },
-    reset() {},
-    async sweep() {},
+export function createDiaryStore(host, parts) {
+  const C = veraDiaryContract;
+  const PREFIX = "veraDiary:", LIST = "dxbi.diaryDbs", MARKER = "dxbi.syncAccount";
+  const REFUSED = Symbol("refused"), AGAIN = Symbol("again");
+  const PREFIXES = ["alias:", "viewer:", "marker:"], KEYS = ["salt", "cursor", "skew", "outbox"], OPEN = "open:";
+  const MOST_GETS = 400; // more rows than this by themselves take longer than all of them at once
+  const log = (...args) => host.log(...args);
+
+  let generation = 0;
+  let connection = null; // { name, db: a promise, open: the database once it is there }
+  const deleting = new Map(); // name -> until it is gone
+  const names = new Map();
+
+  // ---- Whose diary ----
+  const saved = (key, value) => {
+    try {
+      const storage = host.localStorage();
+      if (value === undefined) return storage?.getItem(key) ?? null;
+      if (value === null) storage?.removeItem(key);
+      else storage?.setItem(key, value);
+    } catch { /* (no localStorage: the sweep goes by indexedDB.databases()) */ }
+    return null;
   };
+  const accountId = () => host.accountSession().auth()?.id || saved(MARKER) || "";
+  const nameOf = async (id) => {
+    if (!id) return `${PREFIX}guest`;
+    if (!names.has(id)) names.set(id, `${PREFIX}${(await C.opaqueId("vera-diary:", id)).slice(0, 32)}`);
+    return names.get(id);
+  };
+  const guard = () => ({ id: accountId(), generation });
+  const holds = (one) => one.generation === generation && one.id === accountId();
+  const listed = () => {
+    try { return JSON.parse(saved(LIST) || "[]").filter((name) => typeof name === "string" && name.startsWith(PREFIX)); } catch { return []; }
+  };
+  const list = (name, there) => {
+    const others = listed().filter((one) => one !== name);
+    saved(LIST, JSON.stringify(there ? [...others, name] : others));
+  };
+
+  // ---- The database ----
+  const ask = (request) => new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const forget = (one) => {
+    if (connection === one) connection = null;
+    one.closed = true;
+    one.open?.close();
+  };
+  const wipe = (name) => {
+    if (deleting.has(name)) return deleting.get(name);
+    const factory = host.indexedDB();
+    if (!factory) return Promise.resolve();
+    const gone = ask(factory.deleteDatabase(name)).then(() => list(name, false), (error) => log("diary: a database is still there:", error?.name))
+      .finally(() => deleting.delete(name));
+    deleting.set(name, gone);
+    return gone;
+  };
+  const opened = (factory, name) => {
+    const request = factory.open(name, 1);
+    request.onupgradeneeded = () => {
+      const lines = request.result.createObjectStore("lines", { keyPath: ["viewer", "id"] });
+      for (const key of ["viewer", "madeUnder", "rejected", "adult"]) lines.createIndex(key, key);
+      lines.createIndex("unsent", "unsent", { multiEntry: true });
+      request.result.createObjectStore("meta", { keyPath: "key" });
+    };
+    return ask(request);
+  };
+  const connect = async (by) => {
+    const name = await nameOf(by.id);
+    while (deleting.has(name)) await deleting.get(name);
+    const factory = host.indexedDB();
+    if (!factory || !holds(by)) return null;
+    if (connection?.name === name) return connection.db;
+    if (connection) forget(connection);
+    list(name, true);
+    const one = { name, open: null, closed: false };
+    one.db = opened(factory, name).then((db) => {
+      if (one.closed) { db.close(); return null; }
+      one.open = db;
+      db.onversionchange = () => forget(one);
+      db.onclose = () => forget(one);
+      return db;
+    }, (error) => { forget(one); throw error; });
+    connection = one;
+    return one.db;
+  };
+
+  // One transaction. Nothing but its own requests may be waited for in `body`, or it ends
+  const transaction = async (by, mode, body) => {
+    for (let attempt = 0; ; attempt++) {
+      const db = await connect(by);
+      if (!db) return REFUSED;
+      let tx;
+      try { tx = db.transaction(["lines", "meta"], mode); } catch (error) {
+        // (the browser closed it)
+        if (connection?.open === db) forget(connection);
+        if (attempt) throw error;
+        continue;
+      }
+      const done = new Promise((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error || new Error("The diary's transaction ended."));
+      });
+      done.catch(() => {});
+      let out;
+      try { out = await body(tx); } catch (error) {
+        try { tx.abort(); } catch { /* (it had ended) */ }
+        throw error;
+      }
+      if (out === REFUSED || out === AGAIN) { try { tx.abort(); } catch { /* (nothing was asked of it) */ } return out; }
+      await done;
+      return out;
+    }
+  };
+
+  const readMeta = async (tx) => {
+    const store = tx.objectStore("meta");
+    const range = (prefix) => IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+    const found = await Promise.all([...KEYS.map((key) => ask(store.get(key))), ...PREFIXES.map((prefix) => ask(store.getAll(range(prefix))))]);
+    return new Map(found.flat().filter(Boolean).map(({ key, value }) => [key, value]));
+  };
+
+  // What a change needs of the rows, before it is made
+  const loader = (tx, rows) => {
+    const store = tx.objectStore("lines");
+    let whole = false;
+    const add = async (requests) => { for (const found of await Promise.all(requests)) rows.add([found].flat().filter(Boolean)); };
+    const by = (index, value) => ask(store.index(index).getAll(value));
+    const load = {
+      async all() {
+        if (!whole) await add([ask(store.getAll())]);
+        whole = true;
+      },
+      // [viewer, id] pairs, each with the rows that can be read with it. more: ids of aliases that are only being heard of
+      async ids(pairs, more = []) {
+        const linked = [...rows.linked(), ...more];
+        const keys = new Map(pairs.flatMap(([viewer, id]) => [...new Set([viewer, ...linked])].map((one) => [`${one} ${id}`, [one, id]])));
+        if (whole) return;
+        if (keys.size > MOST_GETS) await load.all();
+        else await add([...keys.values()].map((key) => ask(store.get(key))));
+      },
+      async viewers(ids) { if (!whole) await add([...new Set(ids)].map((id) => by("viewer", id))); },
+      async made(ids) { if (!whole) await add([...new Set(ids)].flatMap((id) => [by("viewer", id), by("madeUnder", id)])); },
+      async refused() { if (!whole) await add([by("rejected", C.REJECT.VIEWER_DELETED)]); },
+      // The rows that a pull which ends here can drop, and those there. aliases: as they will be
+      async astray(aliases) {
+        await load.viewers(aliases.keys());
+        if (!whole) await add([by("madeUnder")]);
+        const pairs = [...rows.rows.values()].filter((row) => (aliases.get(row.madeUnder || row.viewer) ?? row.madeUnder ?? row.viewer) !== row.viewer)
+          .map((row) => [row.viewer, row.id]);
+        if (pairs.length) await load.ids(pairs, [...aliases.values()]);
+      },
+    };
+    return load;
+  };
+  const aliasesWith = (rows, heard = []) => new Map([
+    ...rows.aliasList().filter(([, { heard: known }]) => known).map(([from, { to }]) => [from, to]), ...heard.map(({ from, to }) => [from, to]),
+  ]);
+
+  // A change of the diary: body gets the rules (rows.js) and what loads the rows, and all it changed is written at once.
+  // current: for what an answer changes. salt: the one its ids were made with
+  const change = async (body, { by = guard(), current, salt } = {}) => {
+    try {
+      return await transaction(by, "readwrite", async (tx) => {
+        const meta = await readMeta(tx);
+        if (!holds(by) || (current && !current())) return REFUSED;
+        if (salt !== undefined && (meta.get("salt") || "") !== salt) return AGAIN;
+        const rows = createDiaryRows({ meta, device: host.stats().device(), now: host.now, log });
+        const out = await body(rows, loader(tx, rows));
+        if (out === AGAIN || out === REFUSED) return out;
+        // (the server or the account can have changed while the rows were read)
+        if (current && !current()) return REFUSED;
+        const [lines, keys] = [tx.objectStore("lines"), tx.objectStore("meta")];
+        for (const [key, row] of rows.changedRows) {
+          if (row) lines.put(row);
+          else lines.delete(key.split(" "));
+        }
+        for (const [key, value] of rows.changedMeta) {
+          if (value === null) keys.delete(key);
+          else keys.put({ key, value });
+        }
+        return out;
+      });
+    } catch (error) {
+      log("diary: not saved:", error?.name, error?.message);
+      return REFUSED;
+    }
+  };
+  const look = async (body, none) => {
+    const by = guard();
+    try {
+      const out = await transaction(by, "readonly", async (tx) => {
+        const rows = createDiaryRows({ meta: await readMeta(tx), device: "", now: host.now, log });
+        return body(rows, loader(tx, rows), tx);
+      });
+      return out === REFUSED || !holds(by) ? none : out;
+    } catch (error) {
+      log("diary: not read:", error?.name, error?.message);
+      return none;
+    }
+  };
+
+  const meta = (key) => look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").get(key)))?.value ?? null, null);
+  // A raw id always has a ":", an opaque one never
+  const lineOf = async (salt, raw) => (raw.includes(":") ? { id: await C.opaqueId(salt, raw), rawId: raw } : { id: raw, rawId: null });
+  /** A write that names its lines by raw ids: with another salt by now it starts over with the new ids. */
+  const named = async (raws, body) => {
+    const by = guard();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const salt = (await meta("salt")) || "";
+      const lines = await Promise.all(raws.map((raw) => lineOf(salt, raw)));
+      const out = await change((rows, load) => body(rows, load, lines), { by, salt });
+      if (out !== AGAIN) return out;
+    }
+    return REFUSED;
+  };
+  /** A change that takes pulled lines: what they were made from is only looked up for lines that are new here. */
+  const pulling = async (salt, lines, body, current) => {
+    const by = guard(), known = new Map();
+    for (;;) {
+      const wanted = new Set();
+      const rawIdOf = ({ id }) => {
+        if (!known.has(id)) wanted.add(id);
+        return known.get(id) ?? null;
+      };
+      const out = await change(async (rows, load) => {
+        const done = await body(rows, load, rawIdOf);
+        return wanted.size ? AGAIN : done;
+      }, { by, current, salt });
+      if (out !== AGAIN || !wanted.size) return out;
+      for (const id of wanted) known.set(id, null);
+      // (two viewers can have the id, and only one of them the session it was made from)
+      for (const line of lines) {
+        if (!wanted.has(line.id) || known.get(line.id)) continue;
+        for (const raw of C.rawIdCandidates(line)) if (await C.opaqueId(salt, raw) === line.id) { known.set(line.id, raw); break; }
+      }
+    }
+  };
+  // Something here has to go to the Worker
+  const told = (out, viewer) => { if (out !== REFUSED) parts.queue?.add(viewer); return out; };
+
+  return {
+    async open() {
+      try { return !!(await connect(guard())); } catch (error) { log("diary: can't be opened:", error?.name); return false; }
+    },
+    async get(viewer, id) {
+      const { id: one } = await lineOf(id.includes(":") ? (await meta("salt")) || "" : "", id);
+      return look(async (rows, load) => { await load.ids([[viewer, one]]); return rows.read(viewer, one); }, null);
+    },
+    lines(viewer) {
+      return look(async (rows, load) => { await load.viewers(rows.family(viewer)); return rows.readAll(viewer); }, []);
+    },
+    // (every row that waits for something names it in unsent)
+    waiting() { return look(async (rows, _load, tx) => (await unsentRows(tx)).filter((row) => rows.waits(row)), []); },
+    // (not by unsent: a pull can take the last of it off a row whose class still waits)
+    pending() { return look(async (_rows, _load, tx) => (await ask(tx.objectStore("lines").index("adult").getAll("legacy"))).filter((row) => row.classPending), []); },
+    async patchSession(viewer, rawId, fields, { again = false } = {}) {
+      const out = await named([rawId], async (rows, load, [{ id }]) => {
+        await load.ids([[viewer, id]]);
+        return rows.patchSession(viewer, id, rawId, fields, { again });
+      });
+      return out === REFUSED ? "refused" : told(out, viewer);
+    },
+    async patchOpinion(viewer, rawId, fields) {
+      const out = await named([rawId], async (rows, load, [line]) => {
+        await load.ids([[viewer, line.id]]);
+        return rows.patchOpinion(viewer, line.id, line.rawId, fields);
+      });
+      return told(out, viewer) === true;
+    },
+    async apply({ current, salt, ...page }) {
+      const out = await pulling(salt, page.lines || [], async (rows, load, rawIdOf) => {
+        const { lines = [], viewers = [], aliases = [] } = page;
+        const heard = aliases.flatMap(({ from, to }) => [from, to]);
+        await load.ids(lines.map((line) => [line.viewer, line.id]), heard);
+        await load.made(viewers.filter((one) => one.deletedAt).map((one) => one.viewer));
+        await load.viewers(viewers.filter((one) => one.emptiedSeq).map((one) => one.viewer));
+        if (viewers.length || aliases.length) await load.refused();
+        if (!page.more) await load.astray(aliasesWith(rows, aliases));
+        return rows.apply(page, rawIdOf);
+      }, current);
+      return out === REFUSED || out === AGAIN ? { changed: 0, more: false, refused: true } : out;
+    },
+    async settle(sent, results, { current, salt, ...times }) {
+      const lines = results.filter((one) => one?.line).map((one) => one.line);
+      await pulling(salt, lines, async (rows, load, rawIdOf) => {
+        await load.ids([...sent.map(({ viewer, line }) => [viewer, line.id]), ...lines.map((line) => [line.viewer, line.id])]);
+        await load.made(rows.ops().filter((op) => op.op === "deleteAll" && op.at != null).flatMap((op) => op.viewers));
+        if (rows.cursor() === times.prev) await load.astray(aliasesWith(rows));
+        return rows.settle(sent, results, times, rawIdOf);
+      }, current);
+    },
+    async opDone(op, answer, current) {
+      await change(async (rows, load) => {
+        if (op.op === "deleteAll") await load.made(op.viewers);
+        rows.opDone(op, answer);
+      }, { current, salt: answer.salt });
+    },
+    family(viewer) { return look((rows) => rows.family(viewer), [viewer]); },
+    async addOp(op) { return (await change((rows) => { rows.addOp(op); return true; })) === true; },
+    async remove(viewer, rawIds) {
+      const out = await named(rawIds, async (rows, load, lines) => {
+        await load.ids(lines.map(({ id }) => [viewer, id]));
+        return rows.remove(viewer, lines);
+      });
+      return told(out, viewer) === true;
+    },
+    async reclassify(viewer, rawId, adult) {
+      const again = rawId.includes(":") ? [C.rawAgain(rawId)] : [];
+      const out = await named([rawId, ...again], async (rows, load, [line, copy]) => {
+        await load.ids([line, copy].filter(Boolean).map(({ id }) => [viewer, id]));
+        return rows.reclassify(viewer, line.id, adult, copy);
+      });
+      return told(out, viewer) === true;
+    },
+    async deleteAll(viewer) {
+      return told(await change(async (rows, load) => {
+        await load.made(rows.family(viewer)); // (one made under these can be another viewer's by now)
+        await load.made([...rows.rows.values()].map((row) => row.madeUnder).filter(Boolean));
+        return rows.deleteAll(viewer);
+      }), viewer) === true;
+    },
+    async removeBefore(id, deletedAt) {
+      const out = await change(async (rows, load) => {
+        await load.made([id]);
+        const { count, waited } = rows.removeBefore(id, deletedAt);
+        if (waited) rows.set("cursor", 0);
+        return count;
+      });
+      return out === REFUSED ? 0 : out;
+    },
+    async merged(from, to) { await change((rows) => { rows.merged(from, to); }); },
+    async rehash(salt, current) {
+      const by = guard(), ids = new Map();
+      for (;;) {
+        const wanted = new Set();
+        const out = await change(async (rows, load) => {
+          await load.all();
+          if (salt !== (rows.get("salt") || "")) {
+            for (const { rawId } of rows.rows.values()) if (rawId && !ids.has(rawId)) wanted.add(rawId);
+          }
+          if (wanted.size) return AGAIN;
+          rows.rehash(salt, (rawId) => ids.get(rawId));
+          return true;
+        }, { by, current });
+        if (out !== AGAIN) return;
+        const raws = [...wanted];
+        for (let i = 0; i < raws.length; i += 500) {
+          await Promise.all(raws.slice(i, i + 500).map(async (raw) => { ids.set(raw, await C.opaqueId(salt, raw)); }));
+        }
+      }
+    },
+    meta,
+    async setMeta(key, value, current) {
+      return (await change((rows) => { rows.set(key, value); return true; }, { current })) === true;
+    },
+    sessions() {
+      return look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").getAll(IDBKeyRange.bound(OPEN, `${OPEN}\uffff`))))
+        .map(({ key, value }) => [key.slice(OPEN.length), value]), []);
+    },
+    async saveSession(playbackId, entry, instead) {
+      return (await change((rows) => {
+        if (instead) rows.set(OPEN + instead, null);
+        rows.set(OPEN + playbackId, entry);
+        return true;
+      })) === true;
+    },
+    reset() {
+      generation++;
+      if (!connection) return;
+      const { name } = connection;
+      forget(connection);
+      wipe(name);
+    },
+    async sweep() {
+      const factory = host.indexedDB();
+      if (!factory) return;
+      const keep = new Set(await Promise.all([accountId(), saved(MARKER) || accountId()].map(nameOf)));
+      let there = [];
+      try { there = (await factory.databases?.() || []).map(({ name }) => name); } catch { /* (the list has them) */ }
+      const all = [...new Set([...there, ...listed()])].filter((name) => name?.startsWith(PREFIX) && !keep.has(name) && name !== connection?.name);
+      await Promise.all(all.map(wipe));
+    },
+  };
+
+  async function unsentRows(tx) {
+    const found = await ask(tx.objectStore("lines").index("unsent").getAll());
+    return [...new Map(found.map((row) => [`${row.viewer} ${row.id}`, row])).values()];
+  }
 }

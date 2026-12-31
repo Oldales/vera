@@ -20137,6 +20137,9 @@ const syncPack = {
       if (!this.on() || this.busy || Date.now() - this.lastTry <= 15000 || !this.due(moment)) return;
       this.run();
     },
+    // The watch diary (vera/stats/sync.js) goes with the sync that watching makes: since when some of it waits, or null
+    diaryWaiting() { return typeof veraStats !== "undefined" ? veraStats.diaryWaiting() : null; },
+    diaryWaits() { if (this.auth() && this.on()) this.schedule(); },
     // What Stremio's page tells its core of the player (every app's player goes through it)
     observe(a, model) {
       const was = this.playing(), now = Date.now();
@@ -20148,7 +20151,7 @@ const syncPack = {
         else if (action === "TimeChanged") this.player = { ...this.player, at: now };
       }
       // (paused or closed: what waited for that goes soon)
-      if (was && !this.playing() && this.dirty.size && this.on()) this.schedule();
+      if (was && !this.playing() && (this.dirty.size || this.diaryWaiting()) && this.on()) this.schedule();
     },
 
     QUEUE: "vera.syncQueue:",
@@ -20243,7 +20246,8 @@ const syncPack = {
       if (!raw || !Array.isArray(raw.list)) return [];
       const removed = new Set(Array.isArray(raw.removed) ? raw.removed : []);
       const sure = new Set(ids.filter((id) => removed.has(id) && !here.has(id)));
-      const own = /^(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|libraryCategories|progress):([\w-]{1,40})$/;
+      if (sure.size && typeof veraStats !== "undefined") veraStats.viewersPurged([...sure]);
+      const own = /^(homeLayout|hidden|statsHidden|cwDismissed|avatarPhoto|veraMoods|forYou|libraryCategories|progress):([\w-]{1,40})$/;
       const cleared = [];
       for (const k of Object.keys(store.data)) {
         const e = store.data[k];
@@ -20276,14 +20280,18 @@ const syncPack = {
     sendAt() {
       const others = this.others(), playing = this.playing(), now = Date.now();
       let at = null;
+      const goes = ({ first, last }, wait, from = 0) => {
+        if (wait === null) return;
+        const t = Math.max(from, Math.min(last + wait * 1000, first + syncPace.atMost(wait) * 1000));
+        if (at === null || t < at) at = t;
+      };
       for (const k of this.dirty) {
         if (this.held(k)) continue;
         if (!this.waiting.has(k)) this.waiting.set(k, { first: now, last: now });
-        const { first, last } = this.waiting.get(k), wait = syncPace.wait(syncPace.kind(k), others, playing);
-        if (wait === null) continue;
-        const t = Math.min(last + wait * 1000, first + syncPace.atMost(wait) * 1000);
-        if (at === null || t < at) at = t;
+        goes(this.waiting.get(k), syncPace.wait(syncPace.kind(k), others, playing));
       }
+      const diary = this.diaryWaiting();
+      if (diary) goes(diary, syncPace.wait("watching", others, playing), diary.retryAt);
       if (at === null) return null;
       // (what a run left behind, whatever stopped it, waits as a new change does: never one run after another.
       // Proved in SyncPaceSpec.lean: runs_apart)
@@ -20296,12 +20304,16 @@ const syncPack = {
       const at = soon ? Math.max(Date.now() + 2000, this.retryAt) : this.sendAt();
       if (at === null) return;
       // (played on meanwhile: it waits again)
-      this.timer = setTimeout(() => { if (soon || (this.sendAt() ?? 0) <= at) this.run(); else this.schedule(); }, Math.max(0, at - Date.now()));
+      this.timer = setTimeout(() => {
+        const now = this.sendAt();
+        if (soon || (now !== null && now <= at)) this.run();
+        else this.schedule();
+      }, Math.max(0, at - Date.now()));
     },
     // Whether going to the back sends what waits: all but what Vera makes by itself on an account's only device
     worthSending() {
       const others = this.others();
-      return [...this.dirty].some((k) => !this.held(k) && syncPace.wait(syncPace.kind(k), others, false) !== null);
+      return !!this.diaryWaiting() || [...this.dirty].some((k) => !this.held(k) && syncPace.wait(syncPace.kind(k), others, false) !== null);
     },
 
     // Another account on this device (or none): its viewers replace the last one's, never the other way round.
@@ -20478,6 +20490,7 @@ const syncPack = {
       if (typeof veraShare !== "undefined" && veraShare && typeof veraShare.resetForEndpoint === "function") {
         veraShare.resetForEndpoint();
       }
+      if (typeof veraStats !== "undefined") veraStats.endpointChanged();
     },
 
     // Proved in vera/proofs/SyncEndpointSpec.lean (reconcileEndpoint):
@@ -20520,10 +20533,12 @@ const syncPack = {
           accountSession.bumpEpoch();
         }
         clearTimeout(this.timer);
+        if (typeof veraStats !== "undefined") veraStats.syncToggled(false);
         return;
       }
       if (this.on()) {
         this.retryAt = 0;
+        if (typeof veraStats !== "undefined") veraStats.syncToggled(true);
         this.schedule(true);
       }
     },
@@ -20532,6 +20547,11 @@ const syncPack = {
     // Proved in vera/proofs/ProfileIsolationSpec.lean (decideAct). Returns true when the last account's (or the
     // guest's) data was forgotten.
     reconcileAccount() {
+      const forgotten = this.reconcileMarker();
+      if (typeof veraStats !== "undefined" && this.auth()?.id === this.local("dxbi.syncAccount")) veraStats.accountReady();
+      return forgotten;
+    },
+    reconcileMarker() {
       const auth = this.auth();
       if (!auth) { this.signedOutKey = ""; this.signedOutUntil = 0; this.noteGuest(); return false; }
       if (this.isSignedOutKey(auth.key)) return false;
@@ -20665,7 +20685,7 @@ const syncPack = {
       if (!auth || this.rejectedKey === auth.key || this.isSignedOutKey(auth.key)) return;
       if (this.signedOutKey && auth.key !== this.signedOutKey) { this.signedOutKey = ""; this.signedOutUntil = 0; }
       if (Date.now() < this.retryAt && !keepalive) {
-        if (this.dirty.size) this.schedule(); // (its timer was just cleared: it goes once the wait is over)
+        if (this.dirty.size || this.diaryWaiting()) this.schedule(); // (its timer was just cleared: it goes once the wait is over)
         return;
       }
       this.busy = true;
@@ -20679,6 +20699,7 @@ const syncPack = {
       let epoch = accountSession.epoch;
       const stillHere = () => this.auth()?.id === auth.id && this.local("dxbi.syncAccount") === auth.id && accountSession.epoch === epoch && this.activeEndpoint() === reqEndpoint;
       let attempted = [];
+      let diary = null, diaryAnswer = null; // the watch diary's part of the request, and of the answer (null: none came)
       try {
         // Vera (REV 194): the same account check as everywhere else (another account's data, or a guest's, is
         // forgotten first: never sent as this account's). A Stremio profile's own id is the same account.
@@ -20772,7 +20793,10 @@ const syncPack = {
         }
         // pack: this app can unpack. share: the answer says whether anything is shared with this account (veraShare.heard)
         const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function", shareTurn = shares ? veraShare.turn : 0;
-        const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}) });
+        // (it only goes along: a diary that can't be read doesn't keep the rest from going)
+        try { if (typeof veraStats !== "undefined") diary = await veraStats.diaryAlong(); } catch (err) { log("diary: not along with a sync", err?.message); }
+        if (!stillHere()) { requeue(); return; }
+        const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}), ...(diary ? { diary } : {}) });
         let r;
         try {
           r = await workerTransport.post("/sync", {
@@ -20850,6 +20874,7 @@ const syncPack = {
           return;
         }
         const answer = await r.json().catch(() => ({}));
+        diaryAnswer = answer.diary;
         if (!stillHere()) { requeue(); return; } // (what it refused isn't noted yet)
         this.heardTime(answer.now);
         this.noteService(answer, reqEndpoint);
@@ -20930,11 +20955,12 @@ const syncPack = {
         }
         this.busy = false;
         this.ranAt = Date.now();
+        if (diary) veraStats.diaryHeard(diary, diaryAnswer); // (whatever came of it, and nothing waits for it)
         if (this.local("dxbi.syncAccount") === auth.id) this.saveQueue(); // (Vera, REV 195)
         ran();
         for (const k of this.waiting.keys()) if (!this.dirty.has(k)) this.waiting.delete(k); // (it went)
         // (REV 195: one held back as too big alone doesn't bring the next run on)
-        if ([...this.dirty].some((k) => !this.held(k))) this.schedule();
+        if ([...this.dirty].some((k) => !this.held(k)) || this.diaryWaiting()) this.schedule();
       }
     },
 
@@ -20967,6 +20993,7 @@ const syncPack = {
     // One id for one person: everything saved under the old id moves to the kept one
     rekey(aliases) {
       if (typeof watchParty !== "undefined") watchParty.rekey(aliases);
+      if (typeof veraStats !== "undefined" && Object.keys(aliases).length) veraStats.viewersMerged({ ...aliases });
       // (each replaced id and whose it is now, for a video still open in mpv or VLC: veraWatching)
       if (typeof viewers !== "undefined") {
         const was = Object.entries(viewers.veraWas || {}).map(([from, to]) => [from, aliases[to] || to]);
@@ -20988,7 +21015,7 @@ const syncPack = {
           // Vera (REV 151): strip base on rekey (vb's base is not va's), and union existing hidden:* arrays
           const { base: _dropBase, ...moved } = store.data[k];
           const existing = store.data[target];
-          if (/^hidden:/.test(target) && existing && Array.isArray(existing.v) && Array.isArray(moved.v)) {
+          if (/^(hidden|statsHidden):/.test(target) && existing && Array.isArray(existing.v) && Array.isArray(moved.v)) {
             const merged = syncMerge.titles([], existing.v, moved.v, moved.t > existing.t);
             const changed = !syncMerge.same(merged, existing.v);
             const nextT = changed
@@ -21056,6 +21083,8 @@ const syncPack = {
             if (x && x.id && (Number(x.kids) > 0 || Number(x.maxAge) > 0) && store.get(`adultContent:${x.id}`, null) != null) store.set(`adultContent:${x.id}`, null);
           }
           const kept = this.keep(key, e, before, merged.value, syncMerge.shared);
+          const { list: there, veraOver = [], veraOutside = [] } = merged.value;
+          if (typeof veraStats !== "undefined") veraStats.viewersSeen([...there, ...veraOver, ...veraOutside].map((x) => x.id));
           if (party) party.synced(aliases[was] || was); // (the viewer in a party may be gone)
           if (!kept) continue;
         } else if (key === "libraryOwners" && e.v && typeof e.v === "object") {
@@ -21080,7 +21109,7 @@ const syncPack = {
         } else if (base && Array.isArray(base.v) && Array.isArray(before) && Array.isArray(e.v)) {
           // Vera: kidsAllow, hidden:<viewer> (a base at 0, dropBases: what the other device has counts as known)
           if (!this.keep(key, e, before, syncMerge.titles(base.t ? base.v : [...base.v, ...e.v], before, e.v, newer), undefined, key !== e.k)) continue;
-        } else if ((key === "kidsAllow" || /^hidden:/.test(key)) && Array.isArray(before) && Array.isArray(e.v) && (key !== e.k || this.dirty.has(key) || !!(sent && sent.has(key)))) {
+        } else if ((key === "kidsAllow" || /^(hidden|statsHidden):/.test(key)) && Array.isArray(before) && Array.isArray(e.v) && (key !== e.k || this.dirty.has(key) || !!(sent && sent.has(key)))) {
           // Vera (REV 151): aliased incoming key (key !== e.k) or behind echo of an unbased edit (b=0);
           // merge against [] and re-queue. Plain receives without base fall through below so newer server
           // removals or null deletions stick.
@@ -27166,8 +27195,489 @@ const veraDiaryMerge = (() => {
   return Object.freeze({ mergeLines, asOne, overlaps, countOnce });
 })();
 
+/* VERA:SUBMODULE vera/stats/rows.js */
+// The rules of the diary on this device, without IndexedDB: store.js loads the rows and the meta that something can touch,
+// calls one of these in its transaction, and writes what changed. So everything here is at once and can be tested by
+// itself (D:/vera-stats/fuzz runs it against the Worker). What each does and why is in store.js.
+//
+// createDiaryRows({ rows, meta, device, now, log }): rows are those loaded, meta a Map of the keys store.js always loads
+// (salt, cursor, skew, outbox, alias:, viewer:, marker:).
+//   changedRows    Map of "viewer id" -> the row, or null when it goes
+//   changedMeta    Map of key -> value, null when it goes
+function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, now, log = () => {} }) {
+  const C = veraDiaryContract, M = veraDiaryMerge;
+  const { NUMBERS, REJECT, isTombstone } = C;
+  const keyOf = (viewer, id) => `${viewer} ${id}`;
+  const missing = (v) => v == null;
+  const without = (row, keys) => Object.fromEntries(Object.entries(row).filter(([key]) => !keys.includes(key)));
+  const hasSession = (row) => !isTombstone(row) && row.source !== "opinion";
+  const joinClass = (...classes) => ["adult", "legacy", "clean"].find((one) => classes.includes(one));
+  const madeOf = (row) => row.madeUnder || row.viewer;
+  // A server can have the row's line: it was sent, or can be on its way
+  const shared = (row) => row.adult === "clean" || !missing(row.seq) || (!missing(row.deletedAt) && !row.local);
+  const partsOf = (row) => [
+    hasSession(row) && "session", !missing(row.opinion) && "opinion", !missing(row.deletedAt) && "delete",
+  ].filter(Boolean);
+  const SESSION = ["titleId", "videoId", "season", "episode", "type", "name", "day", "start", "end", "seconds", "duration",
+    "year", "runtime", "cast", "directors", "genres", "finished", "source"];
+
+  const rows = new Map();
+  const changedRows = new Map(), changedMeta = new Map();
+  const add = (list) => { for (const row of list) if (!rows.has(keyOf(row.viewer, row.id)) && !changedRows.has(keyOf(row.viewer, row.id))) rows.set(keyOf(row.viewer, row.id), row); };
+  add(loaded);
+
+  const get = (key) => (changedMeta.has(key) ? changedMeta.get(key) : stored.get(key)) ?? null;
+  const aliases = new Map(); // from -> { to, heard }: asked for with every row
+  const noteAlias = (key, value) => {
+    if (!key.startsWith("alias:")) return;
+    if (value) aliases.set(key.slice(6), value);
+    else aliases.delete(key.slice(6));
+  };
+  for (const [key, value] of stored) noteAlias(key, value);
+  const set = (key, value) => { changedMeta.set(key, value ?? null); noteAlias(key, value); };
+  const metaKeys = (prefix) => [...new Set([...stored.keys(), ...changedMeta.keys()])]
+    .filter((key) => key.startsWith(prefix) && get(key) !== null).map((key) => key.slice(prefix.length));
+  const skew = () => get("skew") || 0;
+  const cursor = () => get("cursor") || 0;
+  const ops = () => get("outbox") || [];
+  const sameOp = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const queue = (list) => set("outbox", list);
+  const record = (viewer) => get(`viewer:${viewer}`) || {};
+  const alias = (viewer) => aliases.get(viewer);
+
+  // false: the row isn't one the contract knows, and what is there stays
+  const put = (viewer, id, row) => {
+    const key = keyOf(viewer, id);
+    if (!row) {
+      if (rows.delete(key)) changedRows.set(key, null);
+      return true;
+    }
+    const valid = C.validateLine(row);
+    if (!valid.ok) { log("diary: a row was left as it is:", valid.reason); return false; }
+    rows.set(key, row);
+    changedRows.set(key, row);
+    return true;
+  };
+
+  // Every viewer on the way to the kept one, itself first
+  const way = (viewer) => {
+    const list = [viewer];
+    for (let next = alias(viewer); next && !list.includes(next.to); next = alias(next.to)) list.push(next.to);
+    return list;
+  };
+  const kept = (viewer) => way(viewer).pop();
+  const heardWay = (viewer) => {
+    const list = [viewer];
+    for (let next = alias(viewer); next?.heard && !list.includes(next.to); next = alias(next.to)) list.push(next.to);
+    return list;
+  };
+  // The ids that are read together as this viewer. A viewer who was merged into another one meanwhile (what plays keeps the
+  // id it started with) is that one
+  const family = (viewer) => {
+    const own = kept(viewer);
+    return [own, ...[...aliases.keys()].filter((from) => from !== own && kept(from) === own)];
+  };
+  const group = (viewer, id) => family(viewer).map((one) => rows.get(keyOf(one, id))).filter(Boolean);
+
+  // When everything of an id was deleted, in server time; 0: never
+  const cutOf = (viewer) => ops().reduce((cut, op) => (op.op === "deleteAll" && op.viewers.includes(viewer)
+    ? Math.max(cut, op.serverAt ?? op.at + skew()) : cut), record(viewer).deletedAt || 0);
+  const checked = (row) => M.mergeLines(null, row, { cutOf, skew: skew() });
+
+  const addStubs = (row, more) => {
+    const list = [...(row.streamStubs || [])];
+    for (const stub of more || []) {
+      const same = list.findIndex((one) => one.text === stub.text);
+      if (same >= 0) { if (stub.cut) list[same] = { ...list[same], cut: true }; }
+      else if (list.length < NUMBERS.STUBS) list.push(stub);
+      else list[NUMBERS.STUBS - 1] = { ...list[NUMBERS.STUBS - 1], cut: true };
+    }
+    return list.length ? { ...row, streamStubs: list } : row;
+  };
+
+  const write = (row, part, fields = {}, also = []) => C.written(row, part, { now: now(), device, fields, also });
+  const labelled = (line) => Object.fromEntries(["titleId", "type", "name"].map((key) => [key, line[key]]));
+  // An opinion or a class goes to a row that must stay here first, then to the viewer's own
+  const target = (viewer, found) => found.find((row) => !isTombstone(row) && row.adult !== "clean")
+    || found.find((row) => row.viewer === viewer);
+
+  const patchSession = (named, id, rawId, given, { again = false } = {}) => {
+    const viewer = kept(named);
+    const found = group(viewer, id);
+    const cut = cutOf(viewer);
+    if (found.some((row) => !missing(row.deletedAt))) return "over";
+    const played = found.filter(hasSession);
+    if (!played.length && (again || (cut && given.start + skew() <= cut))) return "over";
+    const row = played.find((one) => one.adult !== "clean") || played[0] || target(viewer, found);
+    const fields = Object.fromEntries(SESSION.filter((key) => !missing(given[key])).map((key) => [key, given[key]]));
+    const joined = joinClass(...found.map((one) => one.adult), given.adult) || "legacy";
+    let out = row ? { ...row } : { id, viewer, adult: joined };
+    if (!row && joined === "legacy") out.classPending = true;
+    if (row && row.adult === "clean" && joined !== "clean") {
+      out.adult = "legacy";
+      out.classPending = true;
+      out.seq ??= 0;
+    }
+    if (joined === "adult") delete out.classPending;
+    out = addStubs(out, given.streamStubs);
+    if (!row || !hasSession(row)) {
+      // The rating on it stays its writer's
+      if (row && !missing(row.opinion) && !row.opinionBy && row.device !== device) out.opinionBy = row.device;
+      if (out.opinionBy === device) delete out.opinionBy;
+      Object.assign(fields, { device, source: given.source || "vera", finished: !!given.finished });
+    }
+    out = write(out, "session", fields, found.filter((one) => one !== row));
+    out.rawId ??= rawId;
+    return put(out.viewer, id, out) ? "saved" : "refused";
+  };
+
+  // rawId null: the row is named by its opaque id
+  const patchOpinion = (by, id, named, given) => {
+    const viewer = kept(by);
+    const found = group(viewer, id);
+    const rawId = named || found.find((row) => row.rawId)?.rawId || null;
+    if (!found.length && !rawId) return false;
+    if (given.opinion === "" && found.every((row) => missing(row.opinion))) return true;
+    const live = found.filter((row) => !isTombstone(row));
+    const row = target(viewer, found);
+    const stamp = missing(given.opinionAt) ? {} : { opinionAt: given.opinionAt };
+    const others = found.filter((one) => one !== row);
+    let base = row, fields = { opinion: given.opinion, ...stamp };
+    if (!row && !rawId) return false;
+    if (!row || (isTombstone(row) && given.opinion !== "")) {
+      const adult = joinClass(...live.map((one) => one.adult), given.adult) || "legacy";
+      const whole = {
+        ...labelled(live[0] || given), day: "", start: 0, end: 0, seconds: 0, finished: false, editedAt: now(), device,
+        source: "opinion", adult, ...(adult === "legacy" ? { classPending: true } : {}),
+      };
+      base = row || { id, viewer, ...whole };
+      fields = { ...whole, ...fields };
+    }
+    const out = write(base, "opinion", fields, others);
+    out.rawId ??= rawId;
+    return put(out.viewer, id, out);
+  };
+
+  // lines: [{ id, rawId }], the deleted one first
+  const remove = (named, lines) => {
+    const viewer = kept(named);
+    const known = group(viewer, lines[0].id).some(shared);
+    let ok = true;
+    lines.forEach(({ id, rawId }, at) => {
+      const found = group(viewer, id);
+      for (const row of found.length ? found : [{ id, viewer, rawId }]) {
+        const { local, ...out } = write(row, "delete", {}, found.filter((one) => one !== row));
+        out.rawId ??= rawId;
+        if (!shared(row) && !(at && known)) out.local = true;
+        if (!put(row.viewer, id, out)) ok = false;
+      }
+    });
+    return ok;
+  };
+
+  // again: { id, rawId } of rawAgain, null for a row that has no rawId
+  const reclassify = (viewer, id, looked, again) => {
+    const live = group(viewer, id).filter((row) => !isTombstone(row));
+    if (!live.length) return false;
+    // One title: 18+ in one row is 18+ in all of them
+    const adult = live.some((row) => row.adult === "adult") ? "adult" : looked;
+    // (what plays under a viewer who was merged away meanwhile is on the kept one's row)
+    const own = live.some((row) => row.viewer === viewer);
+    let ok = true;
+    const save = (row) => { if (!put(row.viewer, row.id, row)) ok = false; };
+    const known = (row) => row.adult === "clean" || !missing(row.seq);
+    // One that only this device has goes along to the other id: beside a delete it would be read as deleted
+    const moves = again && live.some(known);
+    for (const row of live) {
+      const plain = without(row, ["classPending", "streamStubs"]);
+      // Looked up, and it stays unknown; or another viewer's, who has a lookup of its own coming
+      const settled = row.adult !== "legacy" || !row.classPending
+        || (own && row.viewer !== viewer && (adult === "legacy" || !!row.streamStubs));
+      if (adult !== "adult" && settled) continue;
+      if (adult === "clean") {
+        const { local, ...rest } = plain;
+        save({ ...rest, adult, ...(local ? { unsent: [...new Set([...(row.unsent || []), "delete"])] } : {}) });
+      } else if (adult === "legacy") {
+        save(without(row, ["classPending"]));
+      } else if (known(row) || (moves && row.rawId && !rows.has(keyOf(row.viewer, again.id)))) {
+        // It stays here under another id, without the delete of a rating that had come back
+        const copy = without(plain, ["seq", "local", "rejected", "deletedAt", "serverDeletedAt", "deletedAfter"]);
+        if (again && row.rawId && !rows.has(keyOf(row.viewer, again.id))) {
+          save({ ...copy, ...again, adult, unsent: partsOf(copy) });
+        }
+        if (known(row)) save(write(row, "delete", {}, live.filter((one) => one !== row)));
+        else put(row.viewer, row.id, null);
+      } else save({ ...plain, adult });
+    }
+    return ok;
+  };
+
+  // The lines made under that id. waited: something went that was unsent on a row the Worker has a line of, so what that
+  // hid has to be pulled again
+  const removeBefore = (made, cut) => {
+    let count = 0, waited = false;
+    for (const row of [...rows.values()]) {
+      if (madeOf(row) !== made || isTombstone(row)) continue;
+      const left = M.mergeLines(null, row, { cutOf: () => cut, skew: skew() });
+      if (left && partsOf(left).length === partsOf(row).length) continue;
+      if (!missing(row.seq) && row.unsent?.some((part) => part !== "delete" && !left?.unsent?.includes(part))) waited = true;
+      put(row.viewer, row.id, left);
+      count++;
+    }
+    return { count, waited };
+  };
+
+  const deleteAll = (viewer) => {
+    const own = family(viewer);
+    const made = [...rows.values()].filter((row) => row.madeUnder && own.includes(row.viewer)).map((row) => row.madeUnder);
+    const viewers = [...new Set([...own, ...made])], at = now();
+    queue([...ops(), { op: "deleteAll", viewers, at }]);
+    if (viewers.map((one) => removeBefore(one, at + skew())).some((one) => one.waited)) set("cursor", 0);
+    return true;
+  };
+
+  const merged = (from, to) => {
+    if (from === to || alias(from) || way(to).includes(from)) return;
+    set(`alias:${from}`, { to, heard: false });
+    queue([...ops(), { op: "rekeyViewer", from, to }]);
+  };
+
+  const cutNow = ({ viewer, deletedAt }) => {
+    if (!deletedAt) return false;
+    const had = record(viewer);
+    set(`viewer:${viewer}`, { ...had, deletedAt: Math.max(had.deletedAt || 0, deletedAt) });
+    return removeBefore(viewer, deletedAt).waited;
+  };
+
+  // What stays of a viewer's row once the Worker let go of all it had of them up to emptiedSeq: a delete, or nothing (null)
+  const leftOf = (row, emptiedSeq) => {
+    if (!emptiedSeq || missing(row.seq) || row.seq > emptiedSeq || row.unsent || isTombstone(row)) return row;
+    return missing(row.deletedAt) ? null : M.mergeLines(null, row, { cutOf: () => Infinity, skew: skew() });
+  };
+  const emptied = ({ viewer, emptiedSeq }) => {
+    for (const row of [...rows.values()]) {
+      if (row.viewer !== viewer) continue;
+      const left = leftOf(row, emptiedSeq);
+      if (left !== row) put(viewer, row.id, left);
+    }
+  };
+
+  // Rows refused for a deleted viewer go again once the viewer they lead to isn't
+  const allow = (viewer) => {
+    for (const row of [...rows.values()]) {
+      if (row.rejected !== REJECT.VIEWER_DELETED) continue;
+      const list = heardWay(madeOf(row));
+      if (list.includes(viewer) && record(list[list.length - 1]).state !== "deleted") put(row.viewer, row.id, without(row, ["rejected"]));
+    }
+  };
+
+  const hear = ({ from, to }) => {
+    set(`alias:${from}`, { to, heard: true });
+    // Merged here the other way round: the Worker's counts
+    for (let one = to, seen = new Set(); alias(one) && !seen.has(one); one = alias(one).to) {
+      seen.add(one);
+      if (alias(one).to === from) { set(`alias:${to}`, null); break; }
+    }
+    allow(from);
+  };
+
+  const pulled = (line, rawIdOf) => {
+    const { viewer, id } = line;
+    const mine = rows.get(keyOf(viewer, id)) || null;
+    // (undefined: store.js hasn't looked it up yet, and starts over)
+    const rawId = isTombstone(line) || mine?.rawId ? null
+      : metaRaw(id) ?? rawIdOf(line);
+    const out = M.mergeLines(mine, { ...line, rawId: rawId ?? null }, { pulled: true, cutOf, skew: skew(), device });
+    put(viewer, id, out);
+    for (const row of group(kept(viewer), id)) {
+      if (row.viewer === viewer || !row.unsent) continue;
+      const known = C.settled(row, line, { device, skew: skew() });
+      if (!known.unsent) known.seq = Math.max(row.seq || 0, line.seq);
+      put(row.viewer, id, known);
+    }
+  };
+  // Another row of the same id knows what it was made from
+  const metaRaw = (id) => {
+    for (const viewer of linked()) {
+      const rawId = rows.get(keyOf(viewer, id))?.rawId;
+      if (rawId) return rawId;
+    }
+    return null;
+  };
+  // Every id that an alias here names
+  const aliasList = () => [...aliases];
+  const linked = () => [...new Set([...aliases].flatMap(([from, { to }]) => [from, to]))];
+
+  const homeOf = (row) => { const to = alias(madeOf(row)); return to?.heard ? to.to : madeOf(row); };
+  const astray = (row) => homeOf(row) !== row.viewer && !row.unsent && !row.local && !(row.seq > cursor());
+  const drop = () => {
+    for (const row of [...rows.values()]) {
+      if (!astray(row)) continue;
+      const home = homeOf(row);
+      put(row.viewer, row.id, null);
+      const other = rows.get(keyOf(home, row.id));
+      // This server never heard of the merge (it went the other way there, or it has no room for it): it has the line
+      // where it was made, and said nothing of it because it is as it was sent. Unless it let go of all of that viewer's
+      if (!other && !alias(madeOf(row))?.heard) {
+        const left = leftOf({ ...without(row, ["madeUnder"]), viewer: home }, record(home).emptiedSeq);
+        if (left) put(home, row.id, left);
+      }
+      if (!other) continue;
+      let out = { ...other, rawId: other.rawId ?? row.rawId ?? null };
+      if (!isTombstone(other) && !isTombstone(row)) {
+        out = addStubs(out, row.streamStubs);
+        out.adult = joinClass(other.adult, row.adult);
+        if (row.classPending && out.adult === "legacy") out.classPending = true;
+        if (out.adult !== "legacy") delete out.classPending;
+        if (hasSession(out) && hasSession(row)) {
+          for (const key of ["cast", "directors", "genres", "videoId"]) if (missing(out[key]) && !missing(row[key])) out[key] = row[key];
+        }
+      }
+      put(home, row.id, out);
+    }
+  };
+
+  // rawIdOf(line): what a pulled line was made from, or null
+  const apply = ({ lines = [], viewers = [], aliases: heard = [], markers = [], upto, more = false }, rawIdOf) => {
+    let redo = false;
+    for (const one of viewers) if (cutNow(one)) redo = true;
+    for (const one of viewers) emptied(one);
+    const order = (kind, list) => list.map((one) => ({ kind, one, seq: one.seq }));
+    const all = [...order("alias", heard), ...order("line", lines), ...order("viewer", viewers), ...order("marker", markers)];
+    for (const { kind, one } of all.sort((a, b) => a.seq - b.seq)) {
+      if (kind === "alias") hear(one);
+      else if (kind === "line") pulled(one, rawIdOf);
+      else if (kind === "viewer") {
+        const { deletedAt } = record(one.viewer);
+        set(`viewer:${one.viewer}`, {
+          state: one.state ?? null, stateAt: one.stateAt ?? 0, deletedAt: deletedAt || 0, emptiedSeq: one.emptiedSeq || 0,
+        });
+        if (one.state !== "deleted") allow(one.viewer);
+      } else set(markerKey(one), one.at);
+    }
+    set("cursor", redo ? 0 : upto);
+    const again = redo || more;
+    if (!again) drop();
+    return { changed: changedRows.size, more: again };
+  };
+  const markerKey = ({ viewer, name, device: by }) => `marker:${viewer}:${name}${by ? `:${by}` : ""}`;
+
+  const OWN = { session: "editedAt", opinion: "opinionAt", delete: "deletedAt" };
+  // Something of the row that may be sent and wasn't
+  const waits = (row) => {
+    if (row.rejected || !row.unsent) return false;
+    const line = C.wireLine(row);
+    return !!line && row.unsent.some((part) => !missing(line[OWN[part]]));
+  };
+
+  const settle = (sent, results, { sentAt, now: at, prev, seq }, rawIdOf) => {
+    let redo = false;
+    const stamped = sent.map(({ line }) => C.stamped(line, { sentAt, now: at }));
+    const added = [];
+    queue(ops().flatMap((op) => {
+      if (op.op !== "deleteAll" || missing(op.at)) return [op];
+      const times = stamped.filter((line, i) => results[i]?.status === "accepted" && op.viewers.includes(line.viewer)).flatMap((line) => [
+        line.opinionAt <= op.at ? line.serverOpinionAt : 0, line.start > 0 && line.start <= op.at ? line.serverStart : 0]);
+      const serverAt = Math.max(0, ...times.filter(Boolean));
+      if (!serverAt) return [op];
+      const next = { op: "deleteAll", viewers: op.viewers, serverAt };
+      added.push(next);
+      return ops().some((one) => sameOp(one, next)) ? [op] : [op, next];
+    }));
+    for (const op of added) for (const viewer of op.viewers) if (removeBefore(viewer, op.serverAt).waited) redo = true;
+    results.forEach((result, i) => {
+      if (!result || !sent[i]) return;
+      const { viewer, line } = sent[i];
+      const row = rows.get(keyOf(viewer, line.id));
+      if (!row) return;
+      if (result.status === "accepted") {
+        const known = { ...C.settled(row, stamped[i], { device, skew: skew() }), seq: result.seq };
+        const left = checked(known);
+        // What went can have hidden what the Worker's line has
+        if (["opinionAt", "start"].some((key) => known[key] && !left?.[key])) redo = true;
+        put(viewer, line.id, left);
+      } else if (result.status === "rejected") {
+        const wire = C.wireLine(row);
+        if (Object.values(OWN).every((own) => wire?.[own] === line[own])) put(viewer, line.id, { ...row, rejected: result.reason });
+      }
+    });
+    if (redo) set("cursor", 0);
+    else if (cursor() === prev) {
+      apply({ lines: results.filter((one) => one?.line).map((one) => one.line), upto: seq }, rawIdOf);
+    }
+  };
+
+  const HIDING = ["hideViewer", "restoreViewer"];
+  const addOp = (op) => {
+    // (hidden and back again: only the last of it counts)
+    const list = ops().filter((one) => sameOp(one, op) || !(HIDING.includes(op.op) && HIDING.includes(one.op) && one.viewer === op.viewer));
+    queue(list.some((one) => sameOp(one, op)) ? list : [...list, op]);
+  };
+  const opDone = (op, answer) => {
+    const at = ops().findIndex((one) => sameOp(one, op));
+    if (at >= 0) queue(ops().filter((_, i) => i !== at));
+    if (answer.full) return;
+    if (op.op === "deleteAll") {
+      for (const viewer of op.viewers) cutNow({ viewer, deletedAt: answer.deletedAt });
+      set("cursor", 0);
+    } else if (op.op === "hideViewer" || op.op === "restoreViewer") {
+      set(`viewer:${op.viewer}`, { ...record(op.viewer), state: op.op === "hideViewer" ? "hidden" : "restored", stateAt: answer.now });
+    } else if (op.op === "mark") set(markerKey({ viewer: op.viewer, name: op.marker, device: op.device }), answer.at);
+  };
+
+  // All rows are loaded. idOf(rawId): its id under the new salt
+  const rehash = (salt, idOf) => {
+    const fresh = salt !== (get("salt") || "");
+    const all = [...rows.values()];
+    if (fresh) for (const row of all) put(row.viewer, row.id, null);
+    for (const row of all) {
+      if (fresh && missing(row.rawId)) continue;
+      const next = without(row, ["seq", "rejected", "unsent"]);
+      // Another device can send its clean copy of a row that waits here to the new server too
+      if (!missing(row.seq) && !isTombstone(row) && row.adult !== "clean") next.seq = 0;
+      next.unsent = partsOf(row);
+      if (fresh) next.id = idOf(row.rawId);
+      put(next.viewer, next.id, next);
+    }
+    const front = [], queued = ops();
+    const ahead = (op) => { if (![...front, ...queued].some((one) => sameOp(one, op))) front.push(op); };
+    const viewers = metaKeys("viewer:");
+    for (const viewer of viewers) {
+      const { emptiedSeq, ...rest } = record(viewer);
+      if (rest.deletedAt) ahead({ op: "deleteAll", viewers: [viewer], serverAt: rest.deletedAt });
+      set(`viewer:${viewer}`, rest);
+    }
+    for (const [from, { to }] of [...aliases]) {
+      set(`alias:${from}`, { to, heard: false });
+      if (!queued.some((op) => op.op === "rekeyViewer" && op.from === from)) ahead({ op: "rekeyViewer", from, to });
+    }
+    for (const viewer of viewers) if (["hidden", "deleted"].includes(record(viewer).state)) ahead({ op: "hideViewer", viewer });
+    for (const key of metaKeys("marker:")) {
+      const [viewer, marker, by] = key.split(":");
+      ahead({ op: "mark", viewer, marker, ...(by ? { device: by } : {}), serverAt: get(`marker:${key}`) });
+    }
+    queue([...front, ...queued]);
+    set("cursor", 0);
+    set("salt", salt);
+  };
+
+  // What the pages read
+  const read = (viewer, id) => {
+    const found = group(viewer, id);
+    return found.length ? M.asOne(kept(viewer), found, skew()) : null;
+  };
+  const readAll = (viewer) => [...new Set(family(viewer).flatMap((one) => [...rows.values()].filter((row) => row.viewer === one).map((row) => row.id)))]
+    .map((id) => read(viewer, id)).filter(Boolean);
+
+  return {
+    rows, changedRows, changedMeta, add, get, set, ops, skew, cursor, kept, family, linked, aliasList, group, cutOf, waits, homeOf, astray,
+    patchSession, patchOpinion, remove, reclassify, removeBefore, deleteAll, merged, apply, settle, addOp, opDone, rehash, read, readAll,
+  };
+}
+
 /* VERA:SUBMODULE vera/stats/store.js */
-// The diary on this device. STUB: Stream B writes it to the design below; until then nothing is opened or kept.
+// The diary on this device: IndexedDB, who may write when, and what is loaded for a write. What a write does to the rows is in
+// rows.js, which knows nothing of a database; every rule below that is about rows is there.
 //
 // THE LOCAL STORE
 // One IndexedDB database per account, "veraDiary:<name>", where <name> is a hash of the account's id:
@@ -27175,8 +27685,9 @@ const veraDiaryMerge = (() => {
 //   while Stremio's profile is still loading on a cold start. Never the session key: a new key must open the same
 //   diary. With neither, the "guest" database, which is deleted on sign-in.
 // Object stores (version 1, and no upgrade per viewer):
-//   lines   keyPath ["viewer", "id"], index "viewer". Rows are contract lines plus the device-only fields
-//   meta    key -> value:
+//   lines   keyPath ["viewer", "id"]. Rows are contract lines plus the device-only fields. Indexes, so that a write loads only
+//           what it can touch: "viewer", "madeUnder", "rejected", and "unsent" with an entry for each part in it
+//   meta    { key, value }:
 //             salt               the account's salt from the last answer. "" before the first one and while Cloud sync
 //                                has never been on: rows are keyed with it, and rehash() gives them their real ids later
 //             cursor             the seq up to which this device has everything: the upto of the last pull, or of a save
@@ -27282,6 +27793,10 @@ const veraDiaryMerge = (() => {
 //                                           merged away here
 //   waiting() -> Promise<row[]>             the rows as they are stored, each under its own viewer, that have something to
 //                                           send: unsent names a part of their wireLine, and no rejected. For the queue
+//   pending() -> Promise<row[]>             the rows that wait for their title's details (classPending). For the recorder
+//   family(viewer) -> Promise<string[]>     the viewer and every id that was merged into it, here or elsewhere
+//   addOp(op) -> Promise<boolean>           one more operation in the outbox, unless it is there as it is. A viewer hidden or
+//                                           restored takes the place of the other one that still waits for it
 //   patchSession(viewer, rawId, fields, { again }) -> Promise<"saved" | "over" | "refused">
 //                                           fields: all of the session's, with the title's labels and adult, since there may
 //                                           be no row yet. again: this line was saved before.
@@ -27310,7 +27825,7 @@ const veraDiaryMerge = (() => {
 //                                           rawId, here and in remove and reclassify: a row whose rawId is null is named by
 //                                           its opaque id instead (64 hex digits; a raw id always has a ":"). A new salt
 //                                           drops such a row, so that id is never hashed again and never makes a row
-//   apply({ lines, viewers, aliases, markers, upto, more, current }) -> Promise<{ changed, more }>    a whole round of a pull
+//   apply({ lines, viewers, aliases, markers, upto, more, salt, current }) -> Promise<{ changed, more, refused? }>    a whole round of a pull
 //                                           (contract.js): lines is what newestCopies gives, upto the cursor to save, more
 //                                           whether the last answer's seq was past it. All in one transaction: a cursor saved without its rows would skip them. First the deletedAt
 //                                           of every viewer record in it, then their emptiedSeq, then all four as one list by
@@ -27357,7 +27872,8 @@ const veraDiaryMerge = (() => {
 //                                           rejected: the reason is kept, unless a part was written since: every part's own
 //                                           stamp in the row's wireLine of now has to be the sent line's
 //                                           In the same transaction, with a Delete all still queued: the second one that
-//                                           sync.js (run) describes, right after it, and removeBefore with its time.
+//                                           sync.js (run) describes, right after it, and removeBefore with its time: only
+//                                           for lines that the Worker took.
 //                                           Then, still in it, when the stored cursor is prev and nothing here sent it back
 //                                           to 0: this save is all that changed, and the answer has it. So the lines in the
 //                                           results are applied as a last round with only lines and seq for upto would be, and
@@ -27385,6 +27901,11 @@ const veraDiaryMerge = (() => {
 //                                           leaves the tombstone: it is an opinion that came back on a deleted line, and
 //                                           the title's own row has the rating. false: a guard, a tombstone, or no such
 //                                           row: a row that no server can have only gets its class.
+//                                           Rows of the line that no server can have go along to that other id. clean and
+//                                           legacy only settle a class that still waits (classPending). clean leaves out
+//                                           another viewer's row with stream names of its own, and legacy every other
+//                                           viewer's: those get their own lookup. When a row of the line is adult, clean
+//                                           and legacy are adult too: it is one title.
 //                                           A row that turns clean loses local, in the same write as its class. Accepted:
 //                                           a clean copy that a pull adds to a row that is "adult" already stays on the
 //                                           server, until that row is deleted
@@ -27403,7 +27924,7 @@ const veraDiaryMerge = (() => {
 //   merged(from, to) -> Promise<void>       two viewers merged on this device: the alias, not heard, and the queued
 //                                           rekeyViewer, in one transaction. No row changes. Nothing at all when from is
 //                                           merged already, or when to leads to it: the Worker does nothing then either
-//   rehash(salt) -> Promise<void>           a new server, or a pruned account: all of this in one transaction, so an app
+//   rehash(salt, current) -> Promise<void>  a new server, or a pruned account: all of this in one transaction, so an app
 //                                           killed halfway does it again. Every row under its new opaque id, old keys
 //                                           removed. With the stored salt (sync.js, endpointChanged) the ids are the same:
 //                                           then no key is removed, and a row without a rawId stays and is sent too. Only a
@@ -27424,30 +27945,401 @@ const veraDiaryMerge = (() => {
 //                                           no alias whose rekeyViewer still is. Without the Delete alls the new server
 //                                           would take deleted lines from a device that never heard of them
 //   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
+//   sessions() -> Promise<[playbackId, entry][]>    every open:<playbackId>
+//   saveSession(playbackId, entry, instead?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
+//                                           playbackId whose entry goes in the same transaction
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
-function createDiaryStore(_host, _parts) {
-  return {
-    async open() { return false; },
-    async get(_viewer, _id) { return null; },
-    async lines(_viewer) { return []; },
-    async waiting() { return []; },
-    async patchSession(_viewer, _rawId, _fields, _how) { return "refused"; },
-    async patchOpinion(_viewer, _rawId, _fields) { return false; },
-    async apply(_page) { return { changed: 0, more: false }; },
-    async settle(_sent, _results, _times) {},
-    async opDone(_op, _answer, _current) {},
-    async remove(_viewer, _rawIds) { return false; },
-    async reclassify(_viewer, _rawId, _adult) { return false; },
-    async deleteAll(_viewer) { return false; },
-    async removeBefore(_id, _deletedAt) { return 0; },
-    async merged(_from, _to) {},
-    async rehash(_salt) {},
-    async meta(_key) { return null; },
-    async setMeta(_key, _value, _current) { return false; },
-    reset() {},
-    async sweep() {},
+function createDiaryStore(host, parts) {
+  const C = veraDiaryContract;
+  const PREFIX = "veraDiary:", LIST = "dxbi.diaryDbs", MARKER = "dxbi.syncAccount";
+  const REFUSED = Symbol("refused"), AGAIN = Symbol("again");
+  const PREFIXES = ["alias:", "viewer:", "marker:"], KEYS = ["salt", "cursor", "skew", "outbox"], OPEN = "open:";
+  const MOST_GETS = 400; // more rows than this by themselves take longer than all of them at once
+  const log = (...args) => host.log(...args);
+
+  let generation = 0;
+  let connection = null; // { name, db: a promise, open: the database once it is there }
+  const deleting = new Map(); // name -> until it is gone
+  const names = new Map();
+
+  // ---- Whose diary ----
+  const saved = (key, value) => {
+    try {
+      const storage = host.localStorage();
+      if (value === undefined) return storage?.getItem(key) ?? null;
+      if (value === null) storage?.removeItem(key);
+      else storage?.setItem(key, value);
+    } catch { /* (no localStorage: the sweep goes by indexedDB.databases()) */ }
+    return null;
   };
+  const accountId = () => host.accountSession().auth()?.id || saved(MARKER) || "";
+  const nameOf = async (id) => {
+    if (!id) return `${PREFIX}guest`;
+    if (!names.has(id)) names.set(id, `${PREFIX}${(await C.opaqueId("vera-diary:", id)).slice(0, 32)}`);
+    return names.get(id);
+  };
+  const guard = () => ({ id: accountId(), generation });
+  const holds = (one) => one.generation === generation && one.id === accountId();
+  const listed = () => {
+    try { return JSON.parse(saved(LIST) || "[]").filter((name) => typeof name === "string" && name.startsWith(PREFIX)); } catch { return []; }
+  };
+  const list = (name, there) => {
+    const others = listed().filter((one) => one !== name);
+    saved(LIST, JSON.stringify(there ? [...others, name] : others));
+  };
+
+  // ---- The database ----
+  const ask = (request) => new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const forget = (one) => {
+    if (connection === one) connection = null;
+    one.closed = true;
+    one.open?.close();
+  };
+  const wipe = (name) => {
+    if (deleting.has(name)) return deleting.get(name);
+    const factory = host.indexedDB();
+    if (!factory) return Promise.resolve();
+    const gone = ask(factory.deleteDatabase(name)).then(() => list(name, false), (error) => log("diary: a database is still there:", error?.name))
+      .finally(() => deleting.delete(name));
+    deleting.set(name, gone);
+    return gone;
+  };
+  const opened = (factory, name) => {
+    const request = factory.open(name, 1);
+    request.onupgradeneeded = () => {
+      const lines = request.result.createObjectStore("lines", { keyPath: ["viewer", "id"] });
+      for (const key of ["viewer", "madeUnder", "rejected", "adult"]) lines.createIndex(key, key);
+      lines.createIndex("unsent", "unsent", { multiEntry: true });
+      request.result.createObjectStore("meta", { keyPath: "key" });
+    };
+    return ask(request);
+  };
+  const connect = async (by) => {
+    const name = await nameOf(by.id);
+    while (deleting.has(name)) await deleting.get(name);
+    const factory = host.indexedDB();
+    if (!factory || !holds(by)) return null;
+    if (connection?.name === name) return connection.db;
+    if (connection) forget(connection);
+    list(name, true);
+    const one = { name, open: null, closed: false };
+    one.db = opened(factory, name).then((db) => {
+      if (one.closed) { db.close(); return null; }
+      one.open = db;
+      db.onversionchange = () => forget(one);
+      db.onclose = () => forget(one);
+      return db;
+    }, (error) => { forget(one); throw error; });
+    connection = one;
+    return one.db;
+  };
+
+  // One transaction. Nothing but its own requests may be waited for in `body`, or it ends
+  const transaction = async (by, mode, body) => {
+    for (let attempt = 0; ; attempt++) {
+      const db = await connect(by);
+      if (!db) return REFUSED;
+      let tx;
+      try { tx = db.transaction(["lines", "meta"], mode); } catch (error) {
+        // (the browser closed it)
+        if (connection?.open === db) forget(connection);
+        if (attempt) throw error;
+        continue;
+      }
+      const done = new Promise((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error || new Error("The diary's transaction ended."));
+      });
+      done.catch(() => {});
+      let out;
+      try { out = await body(tx); } catch (error) {
+        try { tx.abort(); } catch { /* (it had ended) */ }
+        throw error;
+      }
+      if (out === REFUSED || out === AGAIN) { try { tx.abort(); } catch { /* (nothing was asked of it) */ } return out; }
+      await done;
+      return out;
+    }
+  };
+
+  const readMeta = async (tx) => {
+    const store = tx.objectStore("meta");
+    const range = (prefix) => IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+    const found = await Promise.all([...KEYS.map((key) => ask(store.get(key))), ...PREFIXES.map((prefix) => ask(store.getAll(range(prefix))))]);
+    return new Map(found.flat().filter(Boolean).map(({ key, value }) => [key, value]));
+  };
+
+  // What a change needs of the rows, before it is made
+  const loader = (tx, rows) => {
+    const store = tx.objectStore("lines");
+    let whole = false;
+    const add = async (requests) => { for (const found of await Promise.all(requests)) rows.add([found].flat().filter(Boolean)); };
+    const by = (index, value) => ask(store.index(index).getAll(value));
+    const load = {
+      async all() {
+        if (!whole) await add([ask(store.getAll())]);
+        whole = true;
+      },
+      // [viewer, id] pairs, each with the rows that can be read with it. more: ids of aliases that are only being heard of
+      async ids(pairs, more = []) {
+        const linked = [...rows.linked(), ...more];
+        const keys = new Map(pairs.flatMap(([viewer, id]) => [...new Set([viewer, ...linked])].map((one) => [`${one} ${id}`, [one, id]])));
+        if (whole) return;
+        if (keys.size > MOST_GETS) await load.all();
+        else await add([...keys.values()].map((key) => ask(store.get(key))));
+      },
+      async viewers(ids) { if (!whole) await add([...new Set(ids)].map((id) => by("viewer", id))); },
+      async made(ids) { if (!whole) await add([...new Set(ids)].flatMap((id) => [by("viewer", id), by("madeUnder", id)])); },
+      async refused() { if (!whole) await add([by("rejected", C.REJECT.VIEWER_DELETED)]); },
+      // The rows that a pull which ends here can drop, and those there. aliases: as they will be
+      async astray(aliases) {
+        await load.viewers(aliases.keys());
+        if (!whole) await add([by("madeUnder")]);
+        const pairs = [...rows.rows.values()].filter((row) => (aliases.get(row.madeUnder || row.viewer) ?? row.madeUnder ?? row.viewer) !== row.viewer)
+          .map((row) => [row.viewer, row.id]);
+        if (pairs.length) await load.ids(pairs, [...aliases.values()]);
+      },
+    };
+    return load;
+  };
+  const aliasesWith = (rows, heard = []) => new Map([
+    ...rows.aliasList().filter(([, { heard: known }]) => known).map(([from, { to }]) => [from, to]), ...heard.map(({ from, to }) => [from, to]),
+  ]);
+
+  // A change of the diary: body gets the rules (rows.js) and what loads the rows, and all it changed is written at once.
+  // current: for what an answer changes. salt: the one its ids were made with
+  const change = async (body, { by = guard(), current, salt } = {}) => {
+    try {
+      return await transaction(by, "readwrite", async (tx) => {
+        const meta = await readMeta(tx);
+        if (!holds(by) || (current && !current())) return REFUSED;
+        if (salt !== undefined && (meta.get("salt") || "") !== salt) return AGAIN;
+        const rows = createDiaryRows({ meta, device: host.stats().device(), now: host.now, log });
+        const out = await body(rows, loader(tx, rows));
+        if (out === AGAIN || out === REFUSED) return out;
+        // (the server or the account can have changed while the rows were read)
+        if (current && !current()) return REFUSED;
+        const [lines, keys] = [tx.objectStore("lines"), tx.objectStore("meta")];
+        for (const [key, row] of rows.changedRows) {
+          if (row) lines.put(row);
+          else lines.delete(key.split(" "));
+        }
+        for (const [key, value] of rows.changedMeta) {
+          if (value === null) keys.delete(key);
+          else keys.put({ key, value });
+        }
+        return out;
+      });
+    } catch (error) {
+      log("diary: not saved:", error?.name, error?.message);
+      return REFUSED;
+    }
+  };
+  const look = async (body, none) => {
+    const by = guard();
+    try {
+      const out = await transaction(by, "readonly", async (tx) => {
+        const rows = createDiaryRows({ meta: await readMeta(tx), device: "", now: host.now, log });
+        return body(rows, loader(tx, rows), tx);
+      });
+      return out === REFUSED || !holds(by) ? none : out;
+    } catch (error) {
+      log("diary: not read:", error?.name, error?.message);
+      return none;
+    }
+  };
+
+  const meta = (key) => look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").get(key)))?.value ?? null, null);
+  // A raw id always has a ":", an opaque one never
+  const lineOf = async (salt, raw) => (raw.includes(":") ? { id: await C.opaqueId(salt, raw), rawId: raw } : { id: raw, rawId: null });
+  /** A write that names its lines by raw ids: with another salt by now it starts over with the new ids. */
+  const named = async (raws, body) => {
+    const by = guard();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const salt = (await meta("salt")) || "";
+      const lines = await Promise.all(raws.map((raw) => lineOf(salt, raw)));
+      const out = await change((rows, load) => body(rows, load, lines), { by, salt });
+      if (out !== AGAIN) return out;
+    }
+    return REFUSED;
+  };
+  /** A change that takes pulled lines: what they were made from is only looked up for lines that are new here. */
+  const pulling = async (salt, lines, body, current) => {
+    const by = guard(), known = new Map();
+    for (;;) {
+      const wanted = new Set();
+      const rawIdOf = ({ id }) => {
+        if (!known.has(id)) wanted.add(id);
+        return known.get(id) ?? null;
+      };
+      const out = await change(async (rows, load) => {
+        const done = await body(rows, load, rawIdOf);
+        return wanted.size ? AGAIN : done;
+      }, { by, current, salt });
+      if (out !== AGAIN || !wanted.size) return out;
+      for (const id of wanted) known.set(id, null);
+      // (two viewers can have the id, and only one of them the session it was made from)
+      for (const line of lines) {
+        if (!wanted.has(line.id) || known.get(line.id)) continue;
+        for (const raw of C.rawIdCandidates(line)) if (await C.opaqueId(salt, raw) === line.id) { known.set(line.id, raw); break; }
+      }
+    }
+  };
+  // Something here has to go to the Worker
+  const told = (out, viewer) => { if (out !== REFUSED) parts.queue?.add(viewer); return out; };
+
+  return {
+    async open() {
+      try { return !!(await connect(guard())); } catch (error) { log("diary: can't be opened:", error?.name); return false; }
+    },
+    async get(viewer, id) {
+      const { id: one } = await lineOf(id.includes(":") ? (await meta("salt")) || "" : "", id);
+      return look(async (rows, load) => { await load.ids([[viewer, one]]); return rows.read(viewer, one); }, null);
+    },
+    lines(viewer) {
+      return look(async (rows, load) => { await load.viewers(rows.family(viewer)); return rows.readAll(viewer); }, []);
+    },
+    // (every row that waits for something names it in unsent)
+    waiting() { return look(async (rows, _load, tx) => (await unsentRows(tx)).filter((row) => rows.waits(row)), []); },
+    // (not by unsent: a pull can take the last of it off a row whose class still waits)
+    pending() { return look(async (_rows, _load, tx) => (await ask(tx.objectStore("lines").index("adult").getAll("legacy"))).filter((row) => row.classPending), []); },
+    async patchSession(viewer, rawId, fields, { again = false } = {}) {
+      const out = await named([rawId], async (rows, load, [{ id }]) => {
+        await load.ids([[viewer, id]]);
+        return rows.patchSession(viewer, id, rawId, fields, { again });
+      });
+      return out === REFUSED ? "refused" : told(out, viewer);
+    },
+    async patchOpinion(viewer, rawId, fields) {
+      const out = await named([rawId], async (rows, load, [line]) => {
+        await load.ids([[viewer, line.id]]);
+        return rows.patchOpinion(viewer, line.id, line.rawId, fields);
+      });
+      return told(out, viewer) === true;
+    },
+    async apply({ current, salt, ...page }) {
+      const out = await pulling(salt, page.lines || [], async (rows, load, rawIdOf) => {
+        const { lines = [], viewers = [], aliases = [] } = page;
+        const heard = aliases.flatMap(({ from, to }) => [from, to]);
+        await load.ids(lines.map((line) => [line.viewer, line.id]), heard);
+        await load.made(viewers.filter((one) => one.deletedAt).map((one) => one.viewer));
+        await load.viewers(viewers.filter((one) => one.emptiedSeq).map((one) => one.viewer));
+        if (viewers.length || aliases.length) await load.refused();
+        if (!page.more) await load.astray(aliasesWith(rows, aliases));
+        return rows.apply(page, rawIdOf);
+      }, current);
+      return out === REFUSED || out === AGAIN ? { changed: 0, more: false, refused: true } : out;
+    },
+    async settle(sent, results, { current, salt, ...times }) {
+      const lines = results.filter((one) => one?.line).map((one) => one.line);
+      await pulling(salt, lines, async (rows, load, rawIdOf) => {
+        await load.ids([...sent.map(({ viewer, line }) => [viewer, line.id]), ...lines.map((line) => [line.viewer, line.id])]);
+        await load.made(rows.ops().filter((op) => op.op === "deleteAll" && op.at != null).flatMap((op) => op.viewers));
+        if (rows.cursor() === times.prev) await load.astray(aliasesWith(rows));
+        return rows.settle(sent, results, times, rawIdOf);
+      }, current);
+    },
+    async opDone(op, answer, current) {
+      await change(async (rows, load) => {
+        if (op.op === "deleteAll") await load.made(op.viewers);
+        rows.opDone(op, answer);
+      }, { current, salt: answer.salt });
+    },
+    family(viewer) { return look((rows) => rows.family(viewer), [viewer]); },
+    async addOp(op) { return (await change((rows) => { rows.addOp(op); return true; })) === true; },
+    async remove(viewer, rawIds) {
+      const out = await named(rawIds, async (rows, load, lines) => {
+        await load.ids(lines.map(({ id }) => [viewer, id]));
+        return rows.remove(viewer, lines);
+      });
+      return told(out, viewer) === true;
+    },
+    async reclassify(viewer, rawId, adult) {
+      const again = rawId.includes(":") ? [C.rawAgain(rawId)] : [];
+      const out = await named([rawId, ...again], async (rows, load, [line, copy]) => {
+        await load.ids([line, copy].filter(Boolean).map(({ id }) => [viewer, id]));
+        return rows.reclassify(viewer, line.id, adult, copy);
+      });
+      return told(out, viewer) === true;
+    },
+    async deleteAll(viewer) {
+      return told(await change(async (rows, load) => {
+        await load.made(rows.family(viewer)); // (one made under these can be another viewer's by now)
+        await load.made([...rows.rows.values()].map((row) => row.madeUnder).filter(Boolean));
+        return rows.deleteAll(viewer);
+      }), viewer) === true;
+    },
+    async removeBefore(id, deletedAt) {
+      const out = await change(async (rows, load) => {
+        await load.made([id]);
+        const { count, waited } = rows.removeBefore(id, deletedAt);
+        if (waited) rows.set("cursor", 0);
+        return count;
+      });
+      return out === REFUSED ? 0 : out;
+    },
+    async merged(from, to) { await change((rows) => { rows.merged(from, to); }); },
+    async rehash(salt, current) {
+      const by = guard(), ids = new Map();
+      for (;;) {
+        const wanted = new Set();
+        const out = await change(async (rows, load) => {
+          await load.all();
+          if (salt !== (rows.get("salt") || "")) {
+            for (const { rawId } of rows.rows.values()) if (rawId && !ids.has(rawId)) wanted.add(rawId);
+          }
+          if (wanted.size) return AGAIN;
+          rows.rehash(salt, (rawId) => ids.get(rawId));
+          return true;
+        }, { by, current });
+        if (out !== AGAIN) return;
+        const raws = [...wanted];
+        for (let i = 0; i < raws.length; i += 500) {
+          await Promise.all(raws.slice(i, i + 500).map(async (raw) => { ids.set(raw, await C.opaqueId(salt, raw)); }));
+        }
+      }
+    },
+    meta,
+    async setMeta(key, value, current) {
+      return (await change((rows) => { rows.set(key, value); return true; }, { current })) === true;
+    },
+    sessions() {
+      return look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").getAll(IDBKeyRange.bound(OPEN, `${OPEN}\uffff`))))
+        .map(({ key, value }) => [key.slice(OPEN.length), value]), []);
+    },
+    async saveSession(playbackId, entry, instead) {
+      return (await change((rows) => {
+        if (instead) rows.set(OPEN + instead, null);
+        rows.set(OPEN + playbackId, entry);
+        return true;
+      })) === true;
+    },
+    reset() {
+      generation++;
+      if (!connection) return;
+      const { name } = connection;
+      forget(connection);
+      wipe(name);
+    },
+    async sweep() {
+      const factory = host.indexedDB();
+      if (!factory) return;
+      const keep = new Set(await Promise.all([accountId(), saved(MARKER) || accountId()].map(nameOf)));
+      let there = [];
+      try { there = (await factory.databases?.() || []).map(({ name }) => name); } catch { /* (the list has them) */ }
+      const all = [...new Set([...there, ...listed()])].filter((name) => name?.startsWith(PREFIX) && !keep.has(name) && name !== connection?.name);
+      await Promise.all(all.map(wipe));
+    },
+  };
+
+  async function unsentRows(tx) {
+    const found = await ask(tx.objectStore("lines").index("unsent").getAll());
+    return [...new Map(found.map((row) => [`${row.viewer} ${row.id}`, row])).values()];
+  }
 }
 /* VERA:END vera/stats/store */
 
@@ -27467,31 +28359,256 @@ function createDiaryStore(_host, _parts) {
 /* VERA:BEGIN vera/stats/recorder */
 /* VERA:SUBMODULE vera/stats/meta-fetch.js */
 // The one queue every stats lookup goes through: the recorder's cast and year, re-classification, the import, series
-// merge, title facts and posters. STUB: Stream B writes it; until then every lookup answers null at once.
+// merge, title facts and posters (vera/proofs/StatsFetchSpec.lean).
 //
 // createStatsMetaFetch(host, parts)
 //   meta(type, id, { why, signal }) -> Promise<object | null>
 //     The title's full meta, or null (not found, failed, or refused by a limit). Never a library item or a player stub.
+//     Asked of the account's own addons one after the other, then of Cinemeta. An 18+ title comes back with adult: true, also
+//     with 18+ off: the diary has to know, and nothing here is shown.
 //   json(url, { why, signal, headers }) -> Promise<object | null>
 //     Any other JSON the stats need (the series merge's lists, TMDB credits), under the same limits.
-//   budget(why) -> number      lookups `why` may still make now
+//   facts(meta) -> { year?, runtime?, cast?, directors?, genres? }     what a line keeps of it, in the line's own form
+//   budget(why, signal) -> number      lookups `why` may still make now. "poster" counts for each signal: a page has its own
+//   pageLoads(method, work) -> void    the app asks for something: when it is for Home, Search or a film's streams, nothing
+//                                      starts until it is there
 //   clear() -> void            account switch: drops what is waiting
 // why: "record" | "reclassify" | "import" | "series" | "facts" | "poster"
-// Limits (veraDiaryContract.NUMBERS): META_AT_ONCE, META_PER_MINUTE, waits while Home or Search is loading,
-// RECLASSIFY_PER_LAUNCH, POSTER_LOOKUPS per page open. Two callers asking for one title share it. The start times of the
-// last minute are saved (store meta "recent-fetches"), or a reload would allow another full minute's worth. A saved start
-// later than now (the clock was set back) is dropped, or it would hold every lookup until the clock got there.
-function createStatsMetaFetch(_host, _parts) {
+// Limits (veraDiaryContract.NUMBERS): META_AT_ONCE and META_PER_MINUTE count requests, and one title can take a few. Nothing
+// starts while Home or Search is loading, nor in the first seconds of the app. RECLASSIFY_PER_LAUNCH, POSTER_LOOKUPS per page
+// open. Two callers asking for one title share it. The start times of the last minute are saved (store meta
+// "recent-fetches"), or a reload would allow another full minute's worth. A saved start later than now (the clock was set
+// back) is dropped, or it would hold every lookup until the clock got there.
+// What can take its time (import, reclassify) lets the others go first.
+function createStatsMetaFetch(host, parts) {
+  const { META_AT_ONCE, META_PER_MINUTE, RECLASSIFY_PER_LAUNCH, POSTER_LOOKUPS, CAST, DIRECTORS, GENRES } = veraDiaryContract.NUMBERS;
+  const MINUTE = 60000, TIMEOUT = 8000, LOOK_AGAIN = 2000;
+  const START_MS = 15000, AFTER_CALL_MS = 3000; // the rows and results that the app gets by itself come around its calls
+  const STUCK_MS = 60000; // a page that says it loads for longer than this is one addon that never answers
+  const SAVED = "recent-fetches", CINEMETA = "https://v3-cinemeta.strem.io";
+  const PAGE_CALLS = /^phone\.(?:billboard|veraUpgradeBillboard|forYou|veraNewForYou|veraMoodRows|veraMoodSeeds|airing|veraSearch\w*|veraLibrarySearch|streams|play)$/;
+  const canWait = (why) => why === "import" || why === "reclassify";
+
+  const since = (at) => { const ms = host.now() - at; return ms < 0 ? Infinity : ms; };
+  let waiting = [], starts = [], flying = 0, known = false, pumping = false, timer = null;
+  let started = null, calls = 0, lastCall = -Infinity, pageSince = null, reclassified = 0;
+  const posters = new WeakMap(), noPage = {};
+  const asked = new Map(); // key → a lookup that is waiting or on its way
+
+  // ---- Is a page loading? ----
+
+  const pageLoading = async () => {
+    let state = null;
+    try { state = await host.pageState?.(); } catch (_) { /* not there yet */ }
+    const loads = Array.isArray(state?.catalogs) && state.catalogs.some((one) => [one].flat().some((page) => page?.content?.type === "Loading"));
+    if (!loads) { pageSince = null; return false; }
+    pageSince ??= host.now();
+    return since(pageSince) < STUCK_MS;
+  };
+  const busy = async () => calls > 0 || since(started) < START_MS || since(lastCall) < AFTER_CALL_MS || pageLoading();
+
+  // ---- The queue ----
+
+  const again = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(pump, ms);
+    timer?.unref?.();
+  };
+  async function pump() {
+    if (pumping) return;
+    pumping = true;
+    started ??= host.now(); // (nothing is asked for before the app is up)
+    clearTimeout(timer);
+    try {
+      if (!known) {
+        const saved = await parts.store.meta(SAVED);
+        known = true;
+        if (Array.isArray(saved)) starts.push(...saved.filter((at) => Number.isSafeInteger(at) && at <= host.now()));
+      }
+      while (waiting.length && flying < META_AT_ONCE) {
+        if (await busy()) { again(LOOK_AGAIN); break; }
+        const at = host.now();
+        starts = starts.filter((one) => at < one + MINUTE);
+        if (starts.length >= META_PER_MINUTE) { again(Math.max(50, Math.min(MINUTE, Math.min(...starts) + MINUTE - at))); break; }
+        const job = waiting.shift();
+        if (!job) break; // (its caller left while the page was looked at)
+        starts.push(at);
+        flying++;
+        parts.store.setMeta(SAVED, starts.slice());
+        job.go();
+      }
+    } catch (error) {
+      host.log("diary: the lookups stopped:", error?.name, error?.message);
+      again(MINUTE);
+    } finally { pumping = false; }
+  }
+  // StatsFetchSpec, place
+  const place = (job) => {
+    const at = job.lookup.canWait ? -1 : waiting.findIndex((one) => one.lookup.canWait);
+    waiting.splice(at < 0 ? waiting.length : at, 0, job);
+  };
+  /** A place in the queue: true once it is there, false when nobody wants it any more. */
+  const turnOf = (lookup) => new Promise((resolve) => {
+    if (lookup.signal.aborted) { resolve(false); return; }
+    const job = { lookup, go: () => { lookup.signal.removeEventListener("abort", left); resolve(true); } };
+    const left = () => { waiting = waiting.filter((one) => one !== job); resolve(false); };
+    lookup.signal.addEventListener("abort", left, { once: true });
+    place(job);
+    pump();
+  });
+  const request = async (lookup, url, headers) => {
+    if (!(await turnOf(lookup))) return null;
+    const own = new AbortController(), stop = () => own.abort();
+    const late = setTimeout(stop, TIMEOUT);
+    lookup.signal.addEventListener("abort", stop, { once: true });
+    try {
+      if (lookup.signal.aborted) return null;
+      const response = await host.fetch(url, { signal: own.signal, ...(headers && { headers }) });
+      return response.ok ? await response.json() : null;
+    } catch (_) {
+      return null; // no answer is an answer here: the caller goes on without it
+    } finally {
+      clearTimeout(late);
+      lookup.signal.removeEventListener("abort", stop);
+      flying--;
+      pump();
+    }
+  };
+
+  /** One lookup for everyone who asks for it. It stops when the last of them has left. */
+  const share = (key, { why, signal }, work) => {
+    if (signal?.aborted) return Promise.resolve(null);
+    let one = asked.get(key);
+    if (!one) {
+      const controller = new AbortController();
+      one = { canWait: canWait(why), signal: controller.signal, stop: () => controller.abort(), callers: 0 };
+      asked.set(key, one);
+      one.answer = work(one).catch((error) => { host.log("diary: a lookup failed:", error?.name, error?.message); return null; })
+        .finally(() => { if (asked.get(key) === one) asked.delete(key); });
+    } else if (one.canWait && !canWait(why)) {
+      one.canWait = false;
+      const jobs = waiting.filter((job) => job.lookup === one);
+      waiting = waiting.filter((job) => job.lookup !== one);
+      jobs.forEach(place);
+    }
+    one.callers++;
+    return new Promise((resolve) => {
+      const done = (answer) => { signal?.removeEventListener("abort", left); resolve(answer); };
+      const left = () => {
+        if (--one.callers < 1) {
+          one.stop();
+          if (asked.get(key) === one) asked.delete(key);
+        }
+        done(null);
+      };
+      signal?.addEventListener("abort", left, { once: true });
+      one.answer.then((answer) => done(one.signal.aborted ? null : answer));
+    });
+  };
+
+  const budget = (why, signal) => {
+    const minute = Math.max(0, META_PER_MINUTE - starts.filter((at) => host.now() < at + MINUTE).length);
+    if (why === "reclassify") return Math.min(minute, Math.max(0, RECLASSIFY_PER_LAUNCH - reclassified));
+    if (why === "poster") return Math.min(minute, Math.max(0, POSTER_LOOKUPS - (posters.get(signal || noPage) || 0)));
+    return minute;
+  };
+  /** Whether the reason for this lookup allows one more, and then counts it. (The minute only makes it wait.) */
+  const allowed = (why, signal) => {
+    if (why === "reclassify") return reclassified < RECLASSIFY_PER_LAUNCH && !!++reclassified;
+    if (why !== "poster") return true;
+    const page = signal || noPage, count = posters.get(page) || 0;
+    if (count < POSTER_LOOKUPS) posters.set(page, count + 1);
+    return count < POSTER_LOOKUPS;
+  };
+
+  // ---- A title ----
+
+  const lookUp = async (lookup, type, id) => {
+    const search = host.search();
+    let asksCinemeta = false;
+    const look = async (url, marked) => {
+      asksCinemeta ||= url.startsWith(CINEMETA);
+      const meta = (await request(lookup, url))?.meta;
+      if (!meta || meta.id !== id || meta.type !== type) return null;
+      const title = marked ? { ...meta, adult: true } : meta;
+      return host.adultTitleClass(title) === "unknown" ? null : title;
+    };
+    for (const addon of await search.metaAddons()) {
+      if (lookup.signal.aborted) return null;
+      if (!host.addonServes(addon?.manifest, "meta", type, id)) continue;
+      const marked = !!search.isAdultItem(addon.manifest);
+      if (marked && !search.allowAdult()) continue;
+      const url = host.metaUrl(addon, type, id);
+      const meta = url && await look(url, marked);
+      if (meta) return meta;
+    }
+    if (asksCinemeta || lookup.signal.aborted || !/^tt\d+$/.test(id) || (type !== "movie" && type !== "series")) return null;
+    return look(`${CINEMETA}/meta/${type}/${id}.json`, false);
+  };
+
+  // ---- What a line keeps ----
+
+  const list = (value) => (typeof value === "string" ? value.split(",") : [value ?? []].flat())
+    .map((one) => (typeof one === "string" ? one : one?.name)).filter((one) => typeof one === "string")
+    .map((one) => one.trim()).filter((one) => one && one.length <= 100);
+  const named = (meta, field, category, most) => {
+    const own = list(field);
+    const links = Array.isArray(meta.links) ? meta.links.filter((link) => category.test(link?.category || "")) : [];
+    return [...new Set(own.length ? own : list(links))].slice(0, most);
+  };
+  const minutes = (value) => {
+    if (typeof value === "number") return Math.round(value);
+    const [, hours, rest] = /^\s*(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*(?:m\w*)?)?/i.exec(String(value ?? "")) || [];
+    return Number(hours || 0) * 60 + Number(rest || 0);
+  };
+
   return {
-    async meta(_type, _id, _options) { return null; },
-    async json(_url, _options) { return null; },
-    budget(_why) { return 0; },
-    clear() {},
+    meta(type, id, { why, signal } = {}) {
+      const key = `meta ${type} ${id}`;
+      if (!type || !id || (!asked.has(key) && !allowed(why, signal))) return Promise.resolve(null);
+      return share(key, { why, signal }, (lookup) => lookUp(lookup, type, id));
+    },
+    json(url, { why, signal, headers } = {}) {
+      const key = `json ${url} ${JSON.stringify(headers || {})}`;
+      if (!asked.has(key) && !allowed(why, signal)) return Promise.resolve(null);
+      return share(key, { why, signal }, (lookup) => request(lookup, url, headers));
+    },
+    facts(meta) {
+      const out = {}, year = Number(/\d{4}/.exec(String(meta.year || meta.releaseInfo || meta.released || ""))?.[0] || 0);
+      const runtime = minutes(meta.runtime);
+      if (year) out.year = year;
+      if (runtime > 0 && runtime < 10000) out.runtime = runtime;
+      const cast = named(meta, meta.cast, /^(?:cast|actors?)$/i, CAST);
+      const directors = named(meta, meta.director ?? meta.directors, /^directors?$/i, DIRECTORS);
+      const genres = named(meta, meta.genres ?? meta.genre, /^genres?$/i, GENRES);
+      return { ...out, ...(cast.length && { cast }), ...(directors.length && { directors }), ...(genres.length && { genres }) };
+    },
+    budget,
+    pageLoads(method, work) {
+      if (!PAGE_CALLS.test(method)) return;
+      calls++;
+      let over = false;
+      const done = () => {
+        if (over) return;
+        over = true;
+        clearTimeout(late);
+        calls--;
+        lastCall = host.now();
+      };
+      const late = setTimeout(done, STUCK_MS);
+      late?.unref?.();
+      Promise.resolve(work).then(done, done);
+    },
+    clear() {
+      for (const one of [...asked.values()]) one.stop();
+      asked.clear();
+      waiting = [];
+    },
   };
 }
 
 /* VERA:SUBMODULE vera/stats/recorder.js */
-// Turns playback into diary lines. STUB: Stream B writes it, Stream B2 feeds it; until then it keeps nothing.
+// Turns playback into diary lines.
 //
 // createDiaryRecorder(host, parts). The first three are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics).
 //   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub,
@@ -27504,11 +28621,12 @@ function createStatsMetaFetch(_host, _parts) {
 //     over an earlier one: each stream a line was played from is checked, and one marked stream marks the line. More than
 //     STUBS of them: the last one kept is marked cut.
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
+//     playedMs: what this playback has really played so far. When it is less than before, its counter started again.
 //     Ignored after that playbackId was closed.
-//   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, streamMarked, retry })
+//   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, veraAdult, streamMarked, retry })
 //     finished is veraFinished's answer. retry: a retry or quality switch, so the line stays open JOIN_MS for the next
 //     playbackId of the same video and viewer. That one's entry takes the place of the old open:<playbackId> in one write.
-//     resumed: restored after a WebView restart.
+//     resumed: restored after a WebView restart; playedMs is then the player's own count, of the whole playback.
 //   flush() -> void
 //     Saves the open session on this device. Never uploads, never throws, and returns before it is saved.
 //     store.patchSession answers:
@@ -27516,14 +28634,14 @@ function createStatsMetaFetch(_host, _parts) {
 //       "refused"  nothing is lost and nothing new starts. The line and its open:<playbackId> stay as they are, and the next
 //                  flush saves all of it, since a save always has the whole session. A closed line keeps its entry too, for
 //                  the next flush or closeStale. Only when the account isn't the one the session started under any more is
-//                  the session dropped.
+//                  the session dropped (reset).
 //       "over"     the line was deleted, found 18+ or taken by a Delete all, here or on another device. Playback goes on, so
 //                  a new line starts at that moment, for the same playbackId and viewer: its own start and so its own id,
 //                  only what is played from then on, and the streamStubs and labels of the old one. Its class is that of the
 //                  row under rawAgain(the old raw id), if there is one (the title was found 18+), else the old one's. It is
 //                  saved in open:<playbackId> before anything else, and it too exists from MIN_WATCH_SECONDS on. When
 //                  diaryClose or closeStale saved the line, nothing starts, and the entry goes.
-//     An answer for a line that was closed or replaced while the save was on its way starts nothing.
+//     What is told goes one after the other, so an answer is always for the line as it is.
 //     Accepted: a line that wasn't saved yet when Delete all was pressed is only found to be over at its first save, so what
 //     was played until then isn't counted (MIN_WATCH_SECONDS at most, or the time between two flushes).
 //     Accepted: when the stream wasn't checked, a lookup that makes the row clean while it still plays is undone by the next
@@ -27533,18 +28651,326 @@ function createStatsMetaFetch(_host, _parts) {
 //     entry keeps that the line was marked, so an app killed in between does it at the next flush or closeStale.
 //     Accepted: that viewing is then two lines on this device, with the time split between them, and counts as two.
 //   closeStale() -> Promise<void>
-//     At startup: closes open sessions older than JOIN_MS, by their last saved tick.
+//     At startup: closes open sessions older than JOIN_MS, by their last saved tick. Their entry stays for a day: Android can
+//     close Vera while a paused video waits in the background, and what is played after that goes on in the same line. Then it
+//     looks up the titles of lines that wait for their class (at most RECLASSIFY_PER_LAUNCH).
+//   reset() -> void      account switch: what plays now belongs to the account that left
+//   idle() -> Promise<void>      once everything told so far is done
 // A line exists from MIN_WATCH_SECONDS on, joined time included. Its numbers are rounded to whole ones. Nothing is
-// recorded while Watch stats is off.
+// recorded while Watch stats is off. Its cast, year and class come from one lookup, once it exists.
 // Answers are always undefined: nothing in playback may wait for the diary.
-function createDiaryRecorder(_host, _parts) {
-  return {
-    diaryStart(_session) {},
-    diaryProgress(_tick) {},
-    diaryClose(_end) {},
-    flush() {},
-    async closeStale() {},
+function createDiaryRecorder(host, parts) {
+  const C = veraDiaryContract, { MIN_WATCH_SECONDS, JOIN_MS, GAVE_UP_MS, STUBS, STUB_CHARS, NAME_CHARS } = C.NUMBERS;
+  const DAY = 86400000, MISSED_MS = 30000;
+  const open = new Map(); // playbackId → what open:<playbackId> keeps (fresh, below)
+  let changed = new Set(), over = new Set(), missed = new Map(), asked = new WeakMap();
+  let era = 0, told = Promise.resolve();
+
+  const on = () => !!host.settings()?.watchStats;
+  // One after the other, each with the time it was told at
+  const then = (body) => {
+    const mine = era, at = host.now(), alive = () => era === mine;
+    told = told.then(() => (alive() ? body(at, alive) : null)).catch((error) => host.log("diary: the recorder:", error?.name, error?.message));
+    return told;
   };
+
+  // ---- What is known of a line ----
+
+  const rawOf = (one) => C.rawSession(one.device, one.start, one.titleId, one.season, one.episode);
+  // unsure: a stream whose name was cut had no marker in what was kept
+  const classOf = (one) => (one.title === "adult" || one.marked ? "adult" : one.title !== "clean" || one.stubs.length || one.unsure ? "legacy" : "clean");
+  const addStub = (one, text, cut) => {
+    if (typeof text !== "string" || (!text && !cut)) return;
+    const stub = { text: text.slice(0, STUB_CHARS), ...((cut || text.length > STUB_CHARS) && { cut: true }) };
+    if (one.stubs.some((had) => had.text === stub.text && !!had.cut === !!stub.cut)) return;
+    if (one.stubs.length < STUBS) one.stubs = [...one.stubs, stub];
+    else one.stubs = [...one.stubs.slice(0, -1), { ...one.stubs[one.stubs.length - 1], cut: true }];
+  };
+  /** What a start or a close says of the title and the stream. */
+  const heard = (one, id, { veraAdult, streamMarked, streamStub, streamStubCut }) => {
+    if (veraAdult === true) one.title = "adult";
+    if (typeof streamMarked === "boolean") {
+      if (streamMarked) one.marked = true;
+      if (veraAdult === false && one.title === "unknown") one.title = "clean";
+      // This playback's stream was judged after all
+      if (one.waits?.id === id) one.stubs = one.stubs.filter((stub) => stub.text !== one.waits.text);
+      delete one.waits;
+    } else if (typeof streamStub === "string") {
+      if (one.stubs.length < STUBS && !one.stubs.some((stub) => stub.text === streamStub)) one.waits = { id, text: streamStub.slice(0, STUB_CHARS) };
+      addStub(one, streamStub, streamStubCut);
+    }
+  };
+  /** By the title's details: its class with these streams, or null when they don't say. */
+  const judge = (meta, stubs, videoId) => {
+    const title = host.adultTitleClass(meta);
+    if (title === "unknown") return null;
+    const marked = title !== "adult" && stubs.some((stub) => host.streamAdultMarked({ title: stub.text }, meta, videoId || ""));
+    return { title, marked, unsure: !marked && title !== "adult" && stubs.some((stub) => stub.cut) };
+  };
+  const learn = (one, meta) => {
+    one.facts = parts.metaFetch.facts(meta);
+    const said = judge(meta, one.stubs, one.videoId);
+    if (!said) return;
+    if (one.title !== "adult") one.title = said.title;
+    one.marked ||= said.marked;
+    one.unsure ||= said.unsure;
+    one.stubs = [];
+    delete one.waits;
+  };
+
+  // ---- Saving ----
+
+  const secondsOf = (one) => Math.round(one.sum / 1000);
+  const fieldsOf = (one) => ({
+    titleId: one.titleId, ...(one.videoId && { videoId: one.videoId }), ...(one.season !== null && { season: one.season, episode: one.episode }),
+    type: one.type, name: one.name, day: one.day, start: one.start, end: Math.max(one.start, one.end), seconds: secondsOf(one),
+    ...(one.durationMs > 0 && { duration: Math.round(one.durationMs / 1000) }), ...one.facts,
+    finished: one.finished, source: "vera", adult: classOf(one), ...(one.stubs.length && { streamStubs: one.stubs }),
+  });
+  /** The line, when there is enough of it: "saved", "over", "refused", or "short". */
+  const saveLine = async (one, alive) => {
+    if (secondsOf(one) < MIN_WATCH_SECONDS) return "short";
+    const raw = rawOf(one), adult = classOf(one);
+    const answer = await parts.store.patchSession(one.viewer, raw, fieldsOf(one), { again: one.saved });
+    if (answer !== "saved" || !alive()) return answer;
+    const first = !one.saved;
+    one.saved = true;
+    // A save never makes a row's class cleaner, and "adult" is reclassify's to write
+    if (adult === "adult" || one.unsure || (!first && one.said !== adult)) {
+      // (not saved: this line isn't done, or an 18+ one would stay on the server)
+      if (!(await parts.store.reclassify(one.viewer, raw, adult))) return "refused";
+      if (alive()) one.said = adult;
+    } else one.said = adult;
+    return answer;
+  };
+  /** The line is over and playback isn't: a new one from here on. */
+  const startOver = async (id, one, alive) => {
+    const again = await parts.store.get(one.viewer, C.rawAgain(rawOf(one)));
+    if (!alive()) return;
+    if (again?.adult === "adult") one.title = "adult";
+    const start = Math.max(host.now(), one.start + 1);
+    Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false });
+    await parts.store.saveSession(id, one);
+  };
+  const forget = (id) => { open.delete(id); changed.delete(id); return parts.store.saveSession(id, null); };
+  /** One that closed. It goes once its line is kept, or there is none. */
+  const finish = async (id, one, alive) => {
+    one.closed = true;
+    const answer = await saveLine(one, alive);
+    if (!alive()) return;
+    if (answer !== "refused") await forget(id);
+    else {
+      changed.add(id);
+      await parts.store.saveSession(id, one);
+    }
+  };
+  const saveOpen = async (alive) => {
+    for (const id of [...changed]) {
+      const one = open.get(id);
+      changed.delete(id);
+      if (!one) continue;
+      if (one.closed) { await finish(id, one, alive); continue; }
+      const answer = await saveLine(one, alive);
+      if (!alive()) return;
+      if (answer === "refused") changed.add(id);
+      if (answer === "over") {
+        if (one.retry) await forget(id);
+        else await startOver(id, one, alive);
+      } else await parts.store.saveSession(id, one);
+      if (!alive()) return;
+    }
+  };
+
+  // ---- The title's details ----
+
+  const ask = (id, one) => {
+    if (one.facts || secondsOf(one) < MIN_WATCH_SECONDS) return;
+    const had = asked.get(one) || { times: 0, going: false };
+    if (had.going || had.times >= 2) return;
+    asked.set(one, { times: had.times + 1, going: true });
+    parts.metaFetch.meta(one.type, one.titleId, { why: "record" }).then((meta) => then(async (_at, alive) => {
+      asked.set(one, { times: had.times + 1, going: false });
+      if (!meta || one.joined) return;
+      learn(one, meta);
+      if (open.get(id) === one) { changed.add(id); await saveOpen(alive); }
+      else if (one.saved && await saveLine(one, alive) === "refused" && alive()) { // (closed meanwhile)
+        delete one.rest;
+        one.closed = true;
+        await parts.store.saveSession(id, one); // (18+ after all, perhaps: the next start tries again)
+      }
+    })).catch((error) => host.log("diary: a title's details:", error?.name));
+  };
+
+  // ---- What is told ----
+
+  const number = (value) => (Number.isFinite(value) && value >= 0 ? value : null);
+  const same = (one, other) => one.viewer === other.viewer && C.videoOf(one) === C.videoOf(other);
+
+  /** The session of a playback, also of one that began before the page restarted. */
+  const find = async (id, at) => {
+    if (over.has(id)) return null;
+    if (open.has(id)) return open.get(id);
+    if (missed.has(id) && Math.abs(at - missed.get(id)) < MISSED_MS) return null;
+    const kept = await parts.store.meta(`open:${id}`);
+    if (!kept || kept.closed || kept.retry) { missed.set(id, at); return null; }
+    kept.played = 0; // (the page's count began again with it)
+    delete kept.rest;
+    open.set(id, kept);
+    return kept;
+  };
+  const tick = (id, one, at, { timeMs, durationMs, playedMs, resumed }, counts) => {
+    const played = number(playedMs);
+    if (played !== null) {
+      const more = resumed ? Math.max(0, played - one.own) : played >= one.played ? played - one.played : played;
+      one.played = played;
+      one.own += more;
+      if (counts && more > 0) {
+        one.sum += more;
+        one.end = Math.max(one.end, at);
+      }
+    }
+    if (number(timeMs) !== null) one.timeMs = Math.round(timeMs);
+    if (number(durationMs)) one.durationMs = Math.round(durationMs);
+    one.at = at;
+    changed.add(id);
+  };
+  const fresh = (session, at) => {
+    const whole = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : null), text = (value) => (typeof value === "string" ? value : "");
+    const [season, episode] = [whole(session.season), whole(session.episode)], numbered = season !== null && episode !== null;
+    return {
+      viewer: session.viewer, device: host.stats().device(), titleId: session.metaId, type: session.type,
+      name: Array.from(text(session.name)).slice(0, NAME_CHARS).join(""),
+      videoId: text(session.videoId) === session.metaId ? "" : text(session.videoId),
+      season: numbered ? season : null, episode: numbered ? episode : null,
+      start: at, end: at, day: host.dayKey(new Date(at)),
+      sum: 0,               // ms played in this line, joined ones too
+      own: 0, played: 0,    // … by this playbackId, and its count at the last tick
+      timeMs: 0, durationMs: 0, finished: false,
+      title: "unknown", marked: false, unsure: false, stubs: [], facts: null,
+      saved: false, said: null, // whether the line is in the store, and as what class
+      at,
+    };
+  };
+
+  const self = {
+    diaryStart(session) {
+      const id = session?.playbackId;
+      if (!on() || !id || !session.metaId || !session.type || !session.viewer) return;
+      then(async (at, alive) => {
+        const there = await find(id, at);
+        if (over.has(id) || !alive()) return;
+        if (there) { heard(there, id, session); changed.add(id); return; }
+        const next = fresh(session, at);
+        // A retry, another quality, the TV, or the page came back with a new playback: the line goes on
+        const kept = new Map(await parts.store.sessions());
+        for (const [key, one] of open) kept.set(key, one);
+        if (!alive()) return;
+        const [before, old] = [...kept].filter(([key, one]) => key !== id && !one.closed && !one.rest && same(one, next) && Math.abs(at - one.at) <= JOIN_MS)
+          .sort(([, a], [, b]) => b.at - a.at)[0] || [];
+        const one = old ? { ...old, own: 0, played: 0, at } : next;
+        delete one.retry;
+        delete one.waits;
+        heard(one, id, session);
+        if (old) {
+          old.joined = true;
+          over.add(before);
+          open.delete(before);
+          changed.delete(before);
+        }
+        open.set(id, one);
+        await parts.store.saveSession(id, one, before);
+      });
+    },
+    diaryProgress(now) {
+      const id = now?.playbackId, counts = on();
+      if (!id) return;
+      then(async (at) => {
+        const one = await find(id, at);
+        if (!one) return;
+        tick(id, one, at, now, counts);
+        ask(id, one);
+      });
+    },
+    diaryClose(end) {
+      const id = end?.playbackId, counts = on();
+      if (!id) return;
+      then(async (at, alive) => {
+        const one = await find(id, at);
+        over.add(id);
+        if (!one || !alive()) return;
+        tick(id, one, at, end, counts);
+        heard(one, id, { veraAdult: end.veraAdult, streamMarked: end.streamMarked });
+        one.finished ||= !!end.finished;
+        if (end.retry) {
+          one.retry = true;
+          await saveOpen(alive);
+        } else await finish(id, one, alive);
+        ask(id, one);
+      });
+    },
+    flush() {
+      then((_at, alive) => saveOpen(alive));
+    },
+    closeStale() {
+      return then(async (at, alive) => {
+        for (const [id, one] of await parts.store.sessions()) {
+          if (!alive()) return;
+          const age = Math.abs(at - one.at);
+          if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
+          if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
+          if (!one.rest) {
+            // (veraFinished's rule for a close whose credits aren't known; a close was told, a retry's too)
+            if (!one.closed && !one.retry) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
+            const answer = await saveLine(one, alive);
+            if (answer === "refused" || !alive()) continue;
+            ask(id, one);
+            if (answer === "over") { await parts.store.saveSession(id, null); continue; }
+            one.rest = true;
+            await parts.store.saveSession(id, one.closed || one.retry || age > DAY ? null : one);
+          } else if (age > DAY) await parts.store.saveSession(id, null);
+        }
+        if (alive()) checkPending(alive).catch((error) => host.log("diary: the lines without a class:", error?.name));
+      });
+    },
+    idle() { return told; },
+    reset() {
+      era++;
+      open.clear();
+      [changed, over, missed, asked] = [new Set(), new Set(), new Map(), new WeakMap()];
+    },
+  };
+
+  // Not in the line of what is told: these lookups can take minutes
+  async function checkPending(alive) {
+    const titles = new Map();
+    for (const row of await parts.store.pending()) {
+      if (!row.titleId) continue;
+      const key = `${row.type} ${row.titleId}`;
+      titles.set(key, [...(titles.get(key) || []), row]);
+    }
+    // From anywhere in the list, or titles that nobody knows would take every turn
+    const list = [...titles.values()], from = Math.floor(Math.random() * list.length);
+    for (const rows of [...list.slice(from), ...list.slice(0, from)].slice(0, parts.metaFetch.budget("reclassify"))) {
+      if (!alive()) return;
+      const meta = await parts.metaFetch.meta(rows[0].type, rows[0].titleId, { why: "reclassify" });
+      if (!meta || !alive()) continue;
+      await then(async () => {
+        const playing = new Set([...open.values()].map(rawOf));
+        for (const row of rows) {
+          const said = !playing.has(row.rawId) && judge(meta, row.streamStubs || [], row.videoId);
+          if (!said) continue;
+          const adult = said.title === "adult" || said.marked ? "adult" : said.unsure ? "legacy" : "clean";
+          await parts.store.reclassify(row.viewer, row.rawId || row.id, adult);
+        }
+      });
+    }
+  }
+
+  // The app goes to the background: what plays is saved, whether or not anything else tells it to
+  if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("visibilitychange", () => { if (document.hidden) self.flush(); });
+  }
+  return self;
 }
 /* VERA:END vera/stats/recorder */
 
@@ -27753,13 +29179,15 @@ function createDiaryRecorder(_host, _parts) {
 
 /* VERA:BEGIN vera/stats/sync */
 /* VERA:SUBMODULE vera/stats/queue.js */
-// What still has to reach the Worker: lines and operations. STUB: Stream B writes it; until then it is always empty.
+// What still has to reach the Worker: lines and operations. The store has both (a row's unsent, the outbox), so a restart
+// loses none; only kept in memory is when something came, for vera/sync/cloud-sync.js, and what the server had no room for.
 //
-// createDiaryQueue(host, parts). Backed by the store, so it survives a restart.
-//   add(viewer, ids) -> void                      rows to send, by their own viewer and opaque id. Only what wireLine has an
-//                                                 answer for is handed out, and only while one of the parts in it is
-//                                                 unsent: clean lines, and deletes that aren't local
-//   addOp({ op, … }) -> void                      the operation as the Worker takes it (contract.js), without v and sentAt:
+// createDiaryQueue(host, parts)
+//   add() -> void                                 something was written: looks whether there is something to send now, and lets
+//                                                 cloud-sync.js know. Only what wireLine has an answer for counts, and only
+//                                                 while one of the parts in it is unsent: clean lines, and deletes that aren't
+//                                                 local
+//   addOp({ op, … }) -> Promise<boolean>          the operation as the Worker takes it (contract.js), without v and sentAt:
 //                                                 { op: "deleteAll", viewers, at } (or serverAt),
 //                                                 { op: "rekeyViewer", from, to },
 //                                                 { op: "hideViewer" | "restoreViewer", viewer },
@@ -27768,37 +29196,114 @@ function createDiaryRecorder(_host, _parts) {
 //                                                 The press itself and a merge made here don't come through addOp: the store
 //                                                 queues them in one transaction with what they change on the device
 //                                                 (store.js, deleteAll and merged)
-//   next(most) -> Promise<{ ops, sent } | null>   operations first, then at most `most` (UPLOAD_LINES, or ALONG_LINES with a
-//                                                 /sync) of store.waiting()'s rows. More than ALONG_LINES of them go sorted by
+//   next(most) -> Promise<{ ops, sent, left } | null>   the operations that wait, and at most `most` (UPLOAD_LINES, or
+//                                                 ALONG_LINES with a /sync) of store.waiting()'s rows; left: how many more
+//                                                 there are. More than ALONG_LINES of them go sorted by
 //                                                 veraDiaryContract.partOf, so that a request touches few of the Worker's rows.
-//                                                 As [{ viewer, line }]: the row's own viewer, and its line under the id it
+//                                                 sent is [{ viewer, line }]: the row's own viewer, and its line under the id it
 //                                                 was made for: the Worker applies the alias, after checking that id's
 //                                                 own Delete all. Lines are made by wireLine, and sentAt is stamped by
-//                                                 sync.js: both again on every attempt
+//                                                 sync.js: both again on every attempt. null: nothing waits
 //   settle(sent, results, { sentAt, now, salt, prev, seq, current }) -> Promise<void>
 //                                                 the Worker's answers, results[i] to sent[i] (two can have one id and viewer).
 //                                                 It calls store.settle with the same, so sync.js only calls this one.
 //                                                 accepted leaves, unless the row was written to meanwhile; rejected is not
 //                                                 sent again (until: contract.js, rejected), unless it was written to
-//                                                 meanwhile too; full and later stay, and later goes with the next request
+//                                                 meanwhile too; later goes with the next request. full stays, and is asked
+//                                                 again after a day or a Delete all, or once the row was written to: a
+//                                                 delete goes in where a line doesn't
 //                                                 An operation's answer goes to store.opDone
+//   waits() -> { first, last, retryAt } | null    since when something waits, for the pace of the /sync it goes with
+//   check() -> Promise<boolean>                   whether something waits, looked up again. After a start, a run and heard
+//   quiet() -> void                               nobody can take it now (a server without a diary): it waits for the next
+//                                                 write or /sync, and brings none on by itself
+//   failed(seconds?), worked() -> void            a request to /diary failed (seconds: its Retry-After), or was answered
 //   quotaFull() -> boolean
 //   retryAt() -> number                           backoff after a failed send; 0 when there is none
+//   room() -> void                                a server with room again: what was full is asked once more
 //   clear() -> void                               account switch: dropped, never sent to another account
-function createDiaryQueue(_host, _parts) {
-  return {
-    add(_viewer, _ids) {},
-    addOp(_operation) {},
-    async next() { return null; },
-    async settle(_sent, _results, _times) {},
-    quotaFull() { return false; },
-    retryAt() { return 0; },
-    clear() {},
+function createDiaryQueue(host, parts) {
+  const C = veraDiaryContract, { ALONG_LINES } = C.NUMBERS, DAY = 86400000;
+  let generation = 0, came = null, retry = 0, failures = 0;
+  const full = new Map(); // "viewer id" -> { line: what it was, at }
+
+  const keyOf = ({ viewer, line }) => `${viewer} ${line.id}`;
+  const stamps = (line) => `${line.editedAt ?? ""} ${line.opinionAt ?? ""} ${line.deletedAt ?? ""}`;
+  const noRoom = (one) => {
+    const was = full.get(keyOf(one));
+    return !!was && was.line === stamps(one.line) && Math.abs(host.now() - was.at) < DAY;
   };
+  const list = async () => {
+    const [ops, rows] = await Promise.all([parts.store.meta("outbox"), parts.store.waiting()]);
+    // (a pull can have brought it, or it went)
+    const there = new Set(rows.map((row) => `${row.viewer} ${row.id}`));
+    for (const key of full.keys()) if (!there.has(key)) full.delete(key);
+    return { ops: ops || [], sent: rows.map((row) => ({ viewer: row.viewer, line: C.wireLine(row) })).filter((one) => !noRoom(one)) };
+  };
+
+  const self = {
+    add() { self.check({ fresh: true }).catch((error) => host.log("diary: the queue wasn't read:", error?.name)); },
+    async addOp(op) {
+      const there = await parts.store.addOp(op);
+      if (there) self.add();
+      return there;
+    },
+    async next(most) {
+      const { ops, sent } = await list();
+      if (!ops.length && !sent.length) return null;
+      if (sent.length > ALONG_LINES) sent.sort((a, b) => C.partOf(a.line.id) - C.partOf(b.line.id));
+      return { ops, sent: sent.slice(0, most), left: Math.max(0, sent.length - most) };
+    },
+    async settle(sent, results, times) {
+      const mine = generation;
+      await parts.store.settle(sent, results, times);
+      if (generation !== mine || !times.current()) return;
+      results.forEach((result, i) => {
+        if (!sent[i]) return;
+        if (result?.status === "full") full.set(keyOf(sent[i]), { line: stamps(sent[i].line), at: host.now() });
+        else full.delete(keyOf(sent[i]));
+      });
+    },
+    waits() { return came && { ...came, retryAt: self.retryAt() }; },
+    async check({ fresh = false } = {}) {
+      const mine = generation, had = came;
+      const { ops, sent } = await list();
+      if (generation !== mine) return false;
+      const there = ops.length > 0 || sent.length > 0, now = host.now();
+      if (!there) {
+        // (written while this looked: that write looks again itself)
+        if (came === had) came = null;
+        return false;
+      }
+      if (fresh || !came) {
+        came = { first: came ? came.first : now, last: now };
+        host.cloudSync()?.diaryWaits?.();
+      }
+      return true;
+    },
+    quiet() { came = null; },
+    failed(seconds) {
+      failures++;
+      const wait = seconds > 0 ? Math.max(5, Math.min(300, seconds)) : [1, 5, 15][Math.min(2, failures - 1)] * 60;
+      retry = host.now() + wait * 1000;
+    },
+    worked() { failures = 0; retry = 0; },
+    room() { full.clear(); },
+    quotaFull() { return full.size > 0; },
+    // (a clock that was set back would make it wait for hours)
+    retryAt() { return retry - host.now() > 900000 ? 0 : retry; },
+    clear() {
+      generation++;
+      came = null;
+      retry = failures = 0;
+      full.clear();
+    },
+  };
+  return self;
 }
 
 /* VERA:SUBMODULE vera/stats/sync.js */
-// Talks to the Worker's /diary (API in contract.js). STUB: Stream B writes it; until then it makes no request.
+// Talks to the Worker's /diary (API in contract.js).
 //
 // createDiarySync(host, parts). Two ways to the Worker. vera/sync/cloud-sync.js decides when a device talks to it
 // (vera/sync/pace.js), and nothing here has a timer of its own:
@@ -27812,7 +29317,8 @@ function createDiaryQueue(_host, _parts) {
 //   heard(body, answer) -> Promise<void>          what the /sync that had `body` brought: its `diary`, undefined when it had none,
 //                                                 null when the request failed. results: queue.settle. Then run() when
 //                                                 there is something to pull (seq past the cursor, another salt, behind) or
-//                                                 something is still waiting. undefined: nothing, everything waits.
+//                                                 something is still waiting. undefined: nothing, everything waits, and until a
+//                                                 /sync brings one again only the page asks /diary.
 //                                                 Its skew is saved first, as in run.
 //                                                 cloud-sync.js calls it once for every body that along gave, in a finally,
 //                                                 also when the /sync never went, and doesn't wait for it. It is done once
@@ -27848,40 +29354,340 @@ function createDiaryQueue(_host, _parts) {
 //                                                 When a Delete all is answered the cursor goes back to 0 (store.opDone).
 //                                                 While it was queued it counted with a guessed skew, and can have taken a
 //                                                 newer line of another device that was pulled in the meantime
-//                                                 why: "sync" (heard) | "page" (Stats, or an edit there) | "sync-on" | "server"
+//                                                 why: "sync" (heard) | "page" (Stats, or an edit there). "page" doesn't wait
+//                                                 for the backoff. true: all of it is done. Called during a run it is that run
 //   marker(viewer, name, device?) -> Promise<number>
-//                                                 when it was set, 0 when it wasn't: store meta, else the mark in the outbox.
-//                                                 A viewer others were merged into: 0 until all of those ids have it.
+//                                                 when it was set, 0 when it wasn't: store meta, else the mark in the outbox
+//                                                 (its time + skew). A viewer others were merged into: 0 until all of those ids
+//                                                 have it, then the latest of them.
 //                                                 device: for the cutover, which is one per device
 //   mark(viewer, name, device?) -> Promise<{ at, first }>
-//                                                 while Cloud sync is off it waits in the outbox, which is enough for marker()
+//                                                 one operation for the outbox, which is enough for marker(). first: this device
+//                                                 didn't know of one (another can have set it earlier). at 0: it wasn't kept
 //   state() -> { on, quotaFull, lastAt }          for the page
 // Called by vera/sync/cloud-sync.js through veraStats:
-//   viewersSeen(ids)       every viewer id present after each `viewers` merge, the first pull included
-//   viewersPurged(ids)     purgeDeleted's `sure` ids, after its early returns
+//   viewersSeen(ids)       every viewer id present after each `viewers` merge, the first pull included. One that the diary
+//                          has as hidden or deleted is restored, and one that a later pull says was hidden before
+//                          this list was merged
+//   viewersPurged(ids)     purgeDeleted's `sure` ids, after its early returns, on every sync: hidden once
 //   viewersMerged(aliases) { from: to } when profiles merge: store.merged for each
 //   endpointChanged()      migrateForEndpoint: store.rehash with the stored salt, so all of it is sent again even when the
 //                          new server is a copy with the same salt. When its salt is another one, the first answer says so
 //                          and run() re-hashes once more. Operations go before lines, as always
-//   syncToggled(on)        Cloud sync switched
-//   accountReady()         after reconcileAccount(): the sweep and the first run may start
+//   syncToggled(on)        Cloud sync switched. The /sync that goes then takes along what waited
+//   accountReady()         after every reconcileAccount(): once for an account, the sweep, and what waits from an earlier start
 //   reset()                account switch: synchronous
-function createDiarySync(_host, _parts) {
-  return {
-    async along() { return null; },
-    async heard(_body, _answer) {},
-    async run(_options) { return false; },
-    async marker(_viewer, _name, _device) { return 0; },
-    async mark(_viewer, _name, _device) { return { at: 0, first: false }; },
-    state() { return { on: false, quotaFull: false, lastAt: 0 }; },
-    viewersSeen(_ids) {},
-    viewersPurged(_ids) {},
-    viewersMerged(_aliases) {},
-    endpointChanged() {},
-    syncToggled(_on) {},
-    accountReady() {},
-    reset() {},
+function createDiarySync(host, parts) {
+  const C = veraDiaryContract, { ALONG_LINES, UPLOAD_LINES } = C.NUMBERS;
+  const TIMEOUT = 20000, SOON = 5000, UNPACKED = 64 * 1024 * 1024;
+  const MOST_REQUESTS = 400; // more than a full diary takes both ways: a server that never gets there is left alone
+  const FAILED = Symbol("failed"), AGAIN = Symbol("again");
+  const log = (...args) => host.log(...args);
+  const session = () => host.accountSession();
+  const isCurrent = (snapshot) => session().isCurrent(snapshot);
+  const on = () => !!host.cloudSync()?.on?.();
+  const meta = async (key, none) => (await parts.store.meta(key)) ?? none;
+  const whole = (n) => Number.isSafeInteger(n) && n >= 0;
+  const answered = (a) => !!a && a.v === C.VERSION && whole(a.now) && whole(a.seq) && typeof a.salt === "string";
+
+  let bodies = new WeakMap(); // what along gave: { snapshot, sent, sentAt, salt, trip }
+  let trip = null; // the lines that went with a /sync and aren't settled: { snapshot, over, done }
+  let running = null; // { snapshot, over }
+  let server = null; // whether the last /sync's answer had a diary; null: not known
+  let failedTrips = 0, lastAt = 0, swept = "";
+  let seen = { ids: new Set(), at: 0 }; // the viewers of the last merged list, and when it was merged
+  const free = () => { trip?.done(); trip = null; };
+
+  // What cloud-sync.js tells, one after the other and before the next request. Never for another account than it was told for
+  let era = 0, told = Promise.resolve();
+  const then = (body) => {
+    const mine = era, alive = () => era === mine;
+    told = told.then(() => (alive() ? body(alive) : null)).catch((error) => log("diary:", error?.name, error?.message));
   };
+
+  // ---- Requests ----
+
+  // One request. FAILED: nothing came of it, or it isn't this account's any more. AGAIN: another salt, so another server or a
+  // diary that was started anew: every row has its new id now, and all of it goes again
+  const ask = async (snapshot, op, fields) => {
+    const current = () => isCurrent(snapshot), sentAt = host.now();
+    let response = null, answer = null;
+    try {
+      const body = JSON.stringify({ v: C.VERSION, op, sentAt, ...fields });
+      response = await host.workerTransport().post(C.PATH, { session: snapshot, body, timeoutMs: TIMEOUT });
+      if (response.ok) answer = await response.json();
+    } catch (error) { log("diary: no answer:", error?.name); }
+    if (!current()) return FAILED;
+    if (!answered(answer) || !answer.salt) {
+      parts.queue.failed(Number(response?.headers?.get("Retry-After")));
+      return FAILED;
+    }
+    parts.queue.worked();
+    if (!(await parts.store.setMeta("skew", answer.now - sentAt, current))) return FAILED;
+    const salt = await meta("salt", "");
+    if (!current()) return FAILED;
+    if (answer.salt !== salt) {
+      await parts.store.rehash(answer.salt, current);
+      if (!current()) return FAILED;
+      parts.queue.room(); // (nothing is there yet, and what was full had another id)
+      return AGAIN;
+    }
+    return { ...answer, sentAt };
+  };
+
+  // When a viewer was hidden, in server time. Deleted: at the latest then
+  const hiddenAt = ({ state, stateAt }) => (state === "hidden" ? stateAt : state === "deleted" ? stateAt - C.NUMBERS.HARD_DELETE_MS : Infinity);
+
+  const broken = () => { parts.queue.failed(); return FAILED; };
+  // A round of a pull: { more }, once all of it is in and applied
+  const pullRound = async (snapshot) => {
+    const cursor = await meta("cursor", 0), copies = [];
+    for (let first = null, part, n = 0; n < MOST_REQUESTS; n++) {
+      const a = await ask(snapshot, "pull", { cursor, ...(first && { upto: first.upto, part }), ...(syncPack.able() ? {} : { plain: true }) });
+      if (a === FAILED || a === AGAIN) return a;
+      first ??= a;
+      if (!Array.isArray(a.packs) || !whole(first.upto)) return broken();
+      try {
+        for (const pack of a.packs) {
+          for (const copy of Array.isArray(pack) ? pack : JSON.parse(await syncPack.json(pack, UNPACKED))) copies.push(copy);
+        }
+      } catch (error) {
+        log("diary: a damaged answer:", error?.message);
+        return broken();
+      }
+      part = a.part;
+      if (part !== undefined) continue;
+      const { viewers = [], aliases = [], markers = [], upto } = first;
+      const done = await parts.store.apply({
+        lines: C.newestCopies(copies, { cursor, upto }), viewers, aliases, markers, upto, more: a.seq > upto,
+        salt: a.salt, current: () => isCurrent(snapshot),
+      });
+      if (done.refused) return FAILED;
+      if (viewers.some((one) => one.deletedAt || one.emptiedSeq)) parts.queue.room();
+      // Hidden by another device, and in a list that this one merged after that, before it could know. An older list says nothing
+      const heardAt = seen.at + await meta("skew", 0);
+      const back = viewers.filter((one) => seen.ids.has(one.viewer) && hiddenAt(one) <= heardAt).map((one) => one.viewer);
+      if (back.length && isCurrent(snapshot)) {
+        viewersAre(back, false);
+        await told;
+      }
+      return done;
+    }
+    return broken();
+  };
+
+  // Operations, then pulls, then lines, until nothing waits. Whatever fails ends it, and all of it is still there then
+  const work = async (snapshot) => {
+    const current = () => isCurrent(snapshot);
+    await told;
+    if (trip && isCurrent(trip.snapshot)) await trip.over;
+    if (!current() || !(await parts.store.open())) return false;
+    let pull = true, salts = 0;
+    const last = {}; // (an operation or an upload that comes again as it was: its answer couldn't be saved here)
+    for (let n = 0; n < MOST_REQUESTS; n++) {
+      const next = await parts.queue.next(UPLOAD_LINES);
+      if (!current() || !on()) return false;
+      if (!next && !pull) { upToDate(); return true; }
+      const op = next?.ops[0], kind = op ? "op" : pull ? "pull" : "lines";
+      const what = JSON.stringify(op || next?.sent);
+      if (kind !== "pull" && last[kind] === what) { broken(); return false; }
+      last[kind] = what;
+      let a;
+      if (op) {
+        const { op: name, ...fields } = op;
+        a = await ask(snapshot, name, fields);
+        if (a !== FAILED && a !== AGAIN) {
+          await parts.store.opDone(op, a, current);
+          if (name === "deleteAll") parts.queue.room();
+          pull = true;
+        }
+      } else if (pull) {
+        a = await pullRound(snapshot);
+        pull = a === AGAIN || a.more;
+      } else {
+        a = await ask(snapshot, "upload", { lines: next.sent.map((one) => one.line) });
+        if (a !== FAILED && a !== AGAIN) {
+          if (!Array.isArray(a.results)) { broken(); return false; }
+          await parts.queue.settle(next.sent, a.results, { ...a, current });
+          failedTrips = 0;
+          pull = (await meta("cursor", 0)) !== a.seq;
+        }
+      }
+      if (a === FAILED) return false;
+      if (a === AGAIN) {
+        last.op = last.lines = "";
+        pull = true;
+        if (++salts > 3) { broken(); return false; }
+      }
+    }
+    return false;
+  };
+
+  // Nothing waits, here or there
+  const upToDate = () => { lastAt = host.now(); };
+
+  // ---- Markers ----
+
+  const markOf = async (viewer, name, device) => {
+    const saved = await meta(`marker:${viewer}:${name}${device ? `:${device}` : ""}`, 0);
+    if (saved) return saved;
+    const op = (await meta("outbox", [])).find((one) => one.op === "mark" && one.viewer === viewer && one.marker === name && (one.device || "") === (device || ""));
+    return op ? op.serverAt ?? op.at + await meta("skew", 0) : 0;
+  };
+
+  // Viewers that were deleted, or that are there (again): the diary hears of it when it has them the other way
+  const isViewer = (id) => typeof id === "string" && /^[\w-]{1,40}$/.test(id); // (as the Worker asks)
+  const viewersAre = (ids, gone) => then(async (alive) => {
+    for (const viewer of new Set(ids.filter(isViewer))) {
+      const queued = (await meta("outbox", [])).filter((op) => ["hideViewer", "restoreViewer"].includes(op.op) && op.viewer === viewer).pop();
+      const hidden = queued ? queued.op === "hideViewer" : ["hidden", "deleted"].includes((await meta(`viewer:${viewer}`, {})).state);
+      if (!alive()) return;
+      if (hidden !== gone) await parts.queue.addOp({ op: gone ? "hideViewer" : "restoreViewer", viewer });
+    }
+  });
+
+  const self = {
+    async along() {
+      const snapshot = session().snapshot();
+      if (!snapshot || !on()) return null;
+      // (a /sync doesn't wait long for it: thousands of rows can be getting new ids)
+      let late = null;
+      const read = told.then(async () => ((await parts.store.open())
+        ? Promise.all([parts.queue.next(ALONG_LINES), meta("salt", ""), meta("cursor", 0)]) : null));
+      const ready = await Promise.race([read, new Promise((resolve) => { late = setTimeout(resolve, SOON, null); })]).finally(() => clearTimeout(late));
+      if (!ready || !isCurrent(snapshot)) return null;
+      const [next, salt, cursor] = ready;
+      const free = !(running && isCurrent(running.snapshot)) && !(trip && isCurrent(trip.snapshot));
+      const sent = next && salt && free && server !== false && !next.ops.length && !next.left && failedTrips < 2 ? next.sent : [];
+      const body = { v: C.VERSION, salt, cursor, sentAt: host.now(), lines: sent.map((one) => one.line) };
+      let mine = null;
+      if (sent.length) {
+        mine = { snapshot };
+        mine.over = new Promise((resolve) => { mine.done = resolve; });
+        trip = mine;
+      }
+      bodies.set(body, { snapshot, sent, sentAt: body.sentAt, salt, trip: mine });
+      return body;
+    },
+
+    async heard(body, answer) {
+      const one = bodies.get(body);
+      if (!one) return;
+      bodies.delete(body);
+      const { snapshot, sent, sentAt, salt } = one, current = () => isCurrent(snapshot);
+      let go = false;
+      try {
+        if (!current()) return;
+        if (answer === null) {
+          if (sent.length) failedTrips++;
+          return;
+        }
+        server = answered(answer);
+        if (!server) { parts.queue.quiet(); return; }
+        if (!(await parts.store.setMeta("skew", answer.now - sentAt, current))) return;
+        if (sent.length && answer.salt === salt && Array.isArray(answer.results)) {
+          failedTrips = 0;
+          await parts.queue.settle(sent, answer.results, { ...answer, sentAt, current });
+        }
+        const [cursor, waits] = [await meta("cursor", 0), await parts.queue.check()];
+        if (!current()) return;
+        go = waits || answer.behind === true || answer.salt !== salt || answer.seq > cursor;
+        if (!go) upToDate();
+      } catch (error) {
+        log("diary: a sync's answer:", error?.name, error?.message);
+      } finally {
+        one.trip?.done();
+        if (trip === one.trip) trip = null;
+      }
+      if (go) self.run({ why: "sync" });
+    },
+
+    run({ why = "sync" } = {}) {
+      const snapshot = session().snapshot();
+      if (!snapshot || !on()) return Promise.resolve(false);
+      if (running && isCurrent(running.snapshot)) return running.over;
+      if (why !== "page" && (server === false || host.now() < parts.queue.retryAt())) return Promise.resolve(false);
+      const mine = running = { snapshot };
+      mine.over = work(snapshot).catch((error) => {
+        log("diary: the run ended:", error?.name, error?.message);
+        parts.queue.failed();
+        return false;
+      }).then(async (done) => {
+        if (running === mine) running = null;
+        if (isCurrent(snapshot)) await parts.queue.check();
+        return done;
+      });
+      return mine.over;
+    },
+
+    async marker(viewer, name, device) {
+      const times = await Promise.all((await parts.store.family(viewer)).map((id) => markOf(id, name, device)));
+      return times.every(Boolean) ? Math.max(0, ...times) : 0;
+    },
+    async mark(viewer, name, device) {
+      const there = await markOf(viewer, name, device);
+      if (there) return { at: there, first: false };
+      const at = host.now(), skew = await meta("skew", 0);
+      const kept = await parts.queue.addOp({ op: "mark", viewer, marker: name, ...(device ? { device } : {}), at });
+      return kept ? { at: at + skew, first: true } : { at: 0, first: false };
+    },
+    state() { return { on: !!session().auth() && on(), quotaFull: parts.queue.quotaFull(), lastAt }; },
+
+    viewersSeen(ids) {
+      seen = { ids: new Set(ids), at: host.now() };
+      viewersAre(ids, false);
+    },
+    viewersPurged(ids) {
+      for (const id of ids) seen.ids.delete(id);
+      viewersAre(ids, true);
+    },
+    viewersMerged(aliases) {
+      then(async (alive) => {
+        for (const [from, to] of Object.entries(aliases)) if (alive() && isViewer(from) && isViewer(to)) await parts.store.merged(from, to);
+        if (alive()) await parts.queue.check({ fresh: true });
+      });
+    },
+    endpointChanged() {
+      free();
+      server = null;
+      failedTrips = 0;
+      parts.queue.worked();
+      parts.queue.room();
+      then(async (alive) => {
+        const salt = await meta("salt", "");
+        if (alive()) await parts.store.rehash(salt, alive);
+        if (alive()) await parts.queue.check();
+      });
+    },
+    syncToggled(isOn) {
+      free();
+      if (!isOn) return;
+      failedTrips = 0;
+      parts.queue.worked();
+      then(() => parts.queue.check());
+    },
+    accountReady() {
+      const id = session().auth()?.id || "";
+      if (!id || swept === id) return;
+      swept = id;
+      then(async (alive) => {
+        await parts.store.sweep();
+        if (alive()) await parts.recorder.closeStale();
+        if (alive()) await parts.queue.check();
+      });
+    },
+    reset() {
+      era++;
+      free();
+      bodies = new WeakMap();
+      running = null;
+      server = null;
+      seen = { ids: new Set(), at: 0 };
+      failedTrips = lastAt = 0;
+      swept = "";
+    },
+  };
+  return self;
 }
 /* VERA:END vera/stats/sync */
 
@@ -28200,16 +30006,22 @@ function createVeraStats(host) {
     diaryProgress(tick) { parts.recorder.diaryProgress(tick); },
     diaryClose(end) { parts.recorder.diaryClose(end); },
     flushDiary() { parts.recorder.flush(); },
-    // From vera/sync/cloud-sync.js
+    // From vera/sync/cloud-sync.js. diaryWaiting: { first, last, retryAt } since when something waits to be sent, or null
+    diaryWaiting() { return parts.queue.waits(); },
+    diaryAlong() { return parts.sync.along(); },
+    diaryHeard(body, answer) { return parts.sync.heard(body, answer); },
     viewersSeen(ids) { parts.sync.viewersSeen(ids); },
     viewersPurged(ids) { parts.sync.viewersPurged(ids); },
     viewersMerged(aliases) { parts.sync.viewersMerged(aliases); },
     endpointChanged() { parts.sync.endpointChanged(); },
     syncToggled(on) { parts.sync.syncToggled(on); },
     accountReady() { parts.sync.accountReady(); },
+    // From the app's calls (vera/bridge/engine-rpc.js): lookups wait while Home or Search is loading
+    pageLoads(method, work) { parts.metaFetch.pageLoads(method, work); },
     // The account-switch hook: synchronous. What is queued goes before the store closes
     accountSwitched() {
       parts.queue.clear();
+      parts.recorder.reset();
       parts.metaFetch.clear();
       parts.sync.reset();
       parts.imports.reset();
@@ -28235,6 +30047,9 @@ const veraStats = createVeraStats({
   signals: () => veraSignals,
   watch: () => veraWatch,
   catalog: () => veraCatalog,
+  addonServes: (manifest, resource, type, id) => addonServes(manifest, resource, type, id),
+  metaUrl: (addon, type, id) => metadataSource.url(addon, "meta", type, id),
+  pageState: () => (["board", "search"].includes(currentRoute()) ? core().getState?.(currentRoute()) : null),
   tmdbKey: () => apiKey("tmdbKey"),
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),
@@ -78223,6 +80038,8 @@ function createMoods(deps = {}) {
     diaryStart: (session) => veraStats.diaryStart(session),
     diaryProgress: (tick) => veraStats.diaryProgress(tick),
     diaryClose: (end) => veraStats.diaryClose(end),
+    // … and the calls of the app that its lookups wait for (vera/bridge/engine-rpc.js)
+    veraPageLoads: (method, work) => veraStats.pageLoads(method, work),
     // Vera: who's watching, for an external player on Windows (so outside the phone's and TV's own part below). It outlasts
     // a switch: turn counts the switches made here, profile and was tell a viewer whose id a sync replaced from another one
     veraWatching: () => { const v = viewers.current(); return { id: v.id, profile: v.stremioId || "", turn: viewers.veraTurn || 0, was: viewers.veraWas || {} }; },
