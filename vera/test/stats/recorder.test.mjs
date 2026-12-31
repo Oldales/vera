@@ -55,7 +55,7 @@ async function app(body, { settings = { watchStats: true } } = {}) {
     async all() { return (await Promise.all((await io.databases.databases()).map(({ name }) => dump(io.databases, name)))).filter(Boolean); },
     async rows() { return (await dev.all()).flatMap((one) => one.lines); },
     async lines() { return (await dev.rows()).filter((row) => !C.isTombstone(row)).sort((a, b) => a.start - b.start); },
-    async entries() { return (await dev.all()).flatMap((one) => [...one.meta]).filter(([key]) => key.startsWith("open:")).map(([key]) => key.slice(5)); },
+    async entries() { return (await dev.all()).flatMap((one) => [...one.meta]).filter(([key, one]) => key.startsWith("open:") && !one.gone).map(([key]) => key.slice(5)); },
     /** Everything told so far is done, and the lookups that brought about. */
     async quiet() {
       for (let i = 0; i < 4; i++) { await dev.rec.idle(); await new Promise((r) => setImmediate(r)); }
@@ -128,8 +128,10 @@ describe("one playback", () => {
     const seconds = async () => (await dev.lines()).map((line) => line.seconds);
     const [first] = await seconds();
     assert.ok(first >= 330 && first <= 360, `${first} s`);
-    played = dev.play("p1", 5 * M, { from: played });
-    await dev.quiet();
+    for (let i = 0; i < 10; i++) {
+      played = dev.play("p1", 30 * S, { from: played });
+      await dev.quiet();
+    }
     assert.ok((await seconds())[0] >= first + 270);
     await dev.start(); // (the app was killed: at most half a minute is gone)
     dev.clock += 11 * M;
@@ -272,6 +274,71 @@ describe("the page sleeps behind the player", () => {
     dev.close("p1", played, { finished: true });
     await wake();
     assert.deepEqual([await said(dev), dev.local.has(NOTE), await dev.entries()], [[["Film", 5040, true, "clean"]], false, []]);
+  }));
+
+  test("it wakes up and is closed before the note is gone: nothing counts twice", with_(async (dev) => {
+    dev.titles.set("tt2", { id: "tt2", type: "series", name: "Show" });
+    // An episode from before the sleep that broke off, and goes on while it sleeps; another one; a film that is still on
+    dev.open("p1", episode(1));
+    dev.close("p1", dev.play("p1", 6 * M), { retry: true });
+    await dev.quiet();
+    const wake = sleeps(dev), notes = [];
+    const { setItem } = dev.host.localStorage();
+    dev.host.localStorage = () => ({
+      getItem: (key) => dev.local.get(key) ?? null, removeItem: (key) => { dev.local.delete(key); },
+      setItem: (key, value) => { dev.clock += 3; setItem(key, value); notes.push(value); }, // (writing takes a moment)
+    });
+    dev.open("p2", episode(1));
+    dev.close("p2", dev.play("p2", 20 * M), { finished: true });
+    dev.open("p3", episode(2));
+    dev.close("p3", dev.play("p3", 20 * M), { playedMs: undefined, retry: true });
+    dev.open("p4");
+    const played = dev.play("p4", 20 * M);
+    await wake();
+    dev.play("p4", M, { from: played });
+    await dev.flush();
+    const lines = await said(dev);
+    assert.deepEqual(lines.map(([n, seconds]) => [n, seconds]), [[1, 1560], [2, 1200], ["Film", 1260]]);
+    assert.equal(dev.local.has(NOTE), false);
+    // Whichever of the notes the next page finds
+    for (const kept of new Set(notes)) {
+      dev.local.set(NOTE, kept);
+      await dev.start();
+      await dev.rec.closeStale();
+      await dev.quiet();
+      assert.deepEqual([await said(dev), dev.local.has(NOTE)], [lines, false]);
+    }
+    assert.equal((await dev.store.sessions()).filter(([, one]) => one.gone).length, 3, "p1, p2 and p3 were here");
+    dev.clock += 25 * 60 * M;
+    await dev.rec.closeStale();
+    assert.deepEqual((await dev.store.sessions()).filter(([id, one]) => one.gone && id !== "p4"), [], "gone after a day");
+  }));
+
+  test("a close that doesn't say how much was played: the last tick does", with_(async (dev) => {
+    sleeps(dev);
+    dev.open("p1");
+    dev.play("p1", 30 * M);
+    dev.close("p1", undefined, { timeMs: 30 * M, retry: true });
+    await dev.start();
+    dev.clock += 20 * M;
+    await dev.rec.closeStale();
+    await dev.quiet();
+    assert.deepEqual((await said(dev)).map((one) => one[1]), [1800]);
+  }));
+
+  test("awake again, the question about the addon gets its time", with_(async (dev) => {
+    // The page's timer was due long ago, so it comes before the answer. The second one would be in time
+    const real = globalThis.setTimeout;
+    let asked, times = 0;
+    globalThis.setTimeout = (fn, ms, ...rest) => (ms !== 5000 ? real(fn, ms, ...rest) : ++times === 1 ? real(fn, 1) : real(asked, 1, false));
+    try {
+      dev.host.adultAddons = () => new Promise((resolve) => { asked = resolve; });
+      dev.open("p1", { from: ["https://addon.test"] });
+      dev.close("p1", dev.play("p1", 10 * M));
+      await dev.until("the line", async () => (await dev.lines()).length === 1);
+      await dev.quiet();
+    } finally { globalThis.setTimeout = real; }
+    assert.deepEqual([(await dev.lines())[0].adult, times], ["clean", 2]);
   }));
 
   test("only the page was closed: the player goes on, in the same line", with_(async (dev) => {

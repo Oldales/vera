@@ -1138,10 +1138,8 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
     phone.stats.diaryStart({ playbackId: "p", viewer: "main", selected: { stream: {}, streamRequest: { base: "https://addon.test/manifest.json", path }, metaRequest: { path } }, meta: { id: "tt1", type: "movie", name: "Film", genres: ["Drama"] } });
     phone.stats.diaryClose({ playbackId: "p", timeMs: 3000000, durationMs: 6000000, playedMs: 3000000, finished: false });
     const until = async (what, done) => { for (const end = Date.now() + 5000; !done(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, what); };
-    // (no title is looked up in the first seconds of the app)
-    await new Promise((r) => setTimeout(r, 50));
-    ahead = 20000;
-    await until("the line waits", () => phone.stats.diaryWaiting());
+    // (no title is looked up in the first seconds of the app: the clock runs fast here, from whenever those began)
+    await until("the line waits", () => { ahead += 200; return phone.stats.diaryWaiting(); });
     assert.ok(phone.cloudSync.worthSending());
     await phone.sync();
     await until("it is sent", () => !phone.stats.diaryWaiting());
