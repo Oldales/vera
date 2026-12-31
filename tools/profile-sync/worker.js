@@ -2426,7 +2426,7 @@ async function keepLogs(request, env, account) {
 //     habits       { hours: [24], weekdays: [7], binge?, again }, in seconds, of lines only. weekdays starts at weekStart, and a
 //                  line's weekday is its day's. hours: its seconds counted on from its start, as if it was never paused
 //       binge      { id, day, episodes, seconds }: the most episodes of one show in one run, 3 or more. A run: its lines of
-//                  one day, finished or not, each starting less than 30 minutes after the one before ended. episodes: the
+//                  one day, finished or not, each starting less than 30 minutes after all those before it ended. episodes: the
 //                  different ones; seconds: of all its lines. Of equal runs the first
 //       again      [id]: films finished more than once, in any year, the last time in this one. Oldest last time first
 //     dropped      [{ ...title, last, seconds }] for a film, [{ ...title, last, watched, aired }] for a show, newest first, in
@@ -2445,7 +2445,8 @@ async function keepLogs(request, env, account) {
 //       opinion    the newest one given on these lines, left out when that is a clear: the thumb. rating: the title's own now,
 //                  "like", "dislike" or ""; null: it can't have one here (a Kids viewer, or an id that isn't "tt…"), and then
 //                  there's no opinion
-//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film
+//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film, and
+//                  for an episode of a split that the merged show doesn't have
 //     days         { day: seconds } for the days in rows, the whole day, also when its rows go on in the next answer
 //     next         "" when there is no more. Only this file's callers read it as anything but a text to hand back
 //     watches      how many lines Delete all would delete: every one with a start, also what the filters leave out
@@ -2532,7 +2533,8 @@ const veraDiaryContract = (() => {
   const SOURCES = Object.freeze(["vera", "estimated", "opinion"]);
   const OPINIONS = Object.freeze(["like", "dislike", ""]);
   const CLASSES = Object.freeze(["clean", "adult", "legacy"]);
-  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device. The apps don't set it: legacy.js, veraCutover, keeps it with the old stats)
+  // removed: the import was taken away (Remove), so what another device was still adding goes there too. cutover: per device
+  const MARKERS = Object.freeze({ IMPORT: "import", REMOVED: "removed", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: The apps don't set it: legacy.js, veraCutover, keeps it with the old stats)
   const VIEWER_STATES = Object.freeze(["hidden", "restored", "deleted"]);
   const OPS = Object.freeze(["upload", "pull", "deleteAll", "rekeyViewer", "hideViewer", "restoreViewer", "mark"]);
   const REJECT = Object.freeze({

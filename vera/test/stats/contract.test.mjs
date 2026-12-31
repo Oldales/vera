@@ -393,21 +393,6 @@ describe("the diary's stubs", () => {
     ]);
   });
 
-  test("so does every module behind them that isn't written yet", async () => {
-    let methods = 0;
-    for (const file of STATS_BLOCKS["vera/stats/engine"].filter((one) => !one.endsWith("series-merge-client.js"))) {
-      for (const [name, make] of Object.entries(await import(`../../../${file}`))) {
-        if (!name.startsWith("create")) continue;
-        const module = make(untouchable, untouchable);
-        for (const [method, call] of Object.entries(module)) {
-          await call();
-          methods++;
-        }
-      }
-    }
-    assert.ok(methods > 0, `${methods} methods`);
-  });
-
   test("Delete all: the diary first, then the old stats of every id that is this viewer", async () => {
     const device = diaryHost({
       now: () => 1000, viewers: () => ({ current: () => ({ id: "main" }) }), cloudSync: () => null, search: () => ({ isKidsViewer: () => true }),

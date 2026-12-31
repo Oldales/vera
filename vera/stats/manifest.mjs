@@ -71,6 +71,7 @@ export const STATS_WIRING = `const veraStats = createVeraStats({
   pageState: () => (["board", "search"].includes(currentRoute()) ? core().getState?.(currentRoute()) : null),
   creditsAt: (videoId) => (window.__dxbi?.skipSegmentsCached?.(videoId) || []).find((one) => one?.type === "credits")?.start || 0,
   tmdbKey: () => apiKey("tmdbKey"),
+  genreNames: () => veraGenres.TMDB_GENRE_NAMES,
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),
   streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }),

@@ -278,6 +278,15 @@ describe("the first line of the diary: the old stats keep what was before it", (
     assert.deepEqual([plain(data["stats:v1"].v.old), data["stats:v1"].v.titles.tt1.s], [old, 9300], "it never moves, and today's page counts on");
   });
 
+  test("what this device and the viewer's others have, for the page", (t) => {
+    const w = windowsApp(t), { stats, data } = w, copy = (since) => ({ v: 1, since, days: {}, titles: {} });
+    stats.load();
+    stats.data.days["2026-12-30"] = 90; // (still in memory)
+    Object.assign(data, { "stats:v2": { t: 1, v: copy(2) }, "statsShare:v1_tv": { t: 1, v: copy(3) }, [`statsShare:v1_${DEVICE}`]: { t: 1, v: copy(4) }, "statsShare:v1_b_tv": { t: 1, v: copy(5) }, "statsShare:v2_tv": { t: 1, v: { v: 9 } } });
+    assert.deepEqual(Array.from(stats.veraOld("v1"), (one) => one.days["2026-12-30"] || one.since), [90, 3]);
+    assert.deepEqual([Array.from(stats.veraOld("v2"), (one) => one.since), stats.veraOld("v3").length], [[2], 0]);
+  });
+
   test("of someone who isn't watching now, of someone new, and again after a Delete all", (t) => {
     const w = windowsApp(t), { stats, data } = w;
     data["stats:v2"] = { t: 5, v: before() };

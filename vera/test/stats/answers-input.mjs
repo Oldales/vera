@@ -15,7 +15,7 @@ const hex = (n) => n.toString(16).padStart(64, "0");
 
 // The builds that are still empty. The stream that writes one takes it out, and from then on it is compared, here with the
 // approved answers and in answers-rules.test.mjs with the rules that the sample diary can't show
-export const STUBS = ["summary", "history", "story"];
+export const STUBS = [];
 
 // What vera/stats/api.js puts around what the builds answer
 export const API_ADDS = {

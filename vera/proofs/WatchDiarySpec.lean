@@ -1751,6 +1751,75 @@ theorem deleted_line_stays_gone (tombs : List Est) (w : Option Nat) (ls : List L
     estCounts (tombsForLine l ++ tombs) w ls day ⟨true, l.title, some l.video⟩ = false :=
   estimated_tombstone_final _ w ls day _ (by simp [tombsForLine])
 
+/-- The seconds of a title's imports in one form, `split`: its episodes, or else its whole title. A deleted one has none. -/
+def formTime (tombs es : List Est) (sec : Est → Nat) (title : Nat) (split : Bool) : Nat :=
+  ((es.filter fun x => x.imported && x.title == title && x.video.isSome == split && !tombs.contains x).map sec).sum
+
+/-- Two devices, two launches, or two viewers that are one now, chose differently for one series, and have the same time in
+    both forms, or some of it when one stopped halfway: the form with less of it doesn't count (`twice` in
+    `vera/stats/import.js`). -/
+def otherForm (tombs es : List Est) (sec : Est → Nat) (e : Est) : Bool :=
+  let whole := formTime tombs es sec e.title false
+  let split := formTime tombs es sec e.title true
+  e.imported && if e.video.isSome then decide (split < whole) else decide (whole ≤ split)
+
+def importCounts (tombs : List Est) (wiped : Option Nat) (ls : List Line) (es : List Est) (sec : Est → Nat) (day : Nat)
+    (e : Est) : Bool := estCounts tombs wiped ls day e && !otherForm tombs es sec e
+
+/-- Whatever was imported where, a title's time counts in one form. -/
+theorem one_form (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (sec : Est → Nat) (day : Nat)
+    (whole ep : Est) (hw : whole.imported = true) (hn : whole.video.isSome = false) (hi : ep.imported = true)
+    (ht : ep.title = whole.title) (hv : ep.video.isSome = true) :
+    (importCounts tombs w ls es sec day whole && importCounts tombs w ls es sec day ep) = false := by
+  by_cases h : formTime tombs es sec whole.title false ≤ formTime tombs es sec whole.title true
+  · have : otherForm tombs es sec whole = true := by simp [otherForm, hw, hn, h]
+    simp [importCounts, this]
+  · have : otherForm tombs es sec ep = true := by simp [otherForm, hi, hv, ht]; omega
+    simp [importCounts, this]
+
+/-- And it is never less than either of them had: an import that stopped halfway hides nothing. -/
+theorem longer_form_counts (tombs es : List Est) (sec : Est → Nat) (title : Nat) (a b : Option Nat)
+    (ha : a.isSome = false) (hb : b.isSome = true) :
+    (if otherForm tombs es sec ⟨true, title, a⟩ then 0 else formTime tombs es sec title false) +
+      (if otherForm tombs es sec ⟨true, title, b⟩ then 0 else formTime tombs es sec title true) =
+    max (formTime tombs es sec title false) (formTime tombs es sec title true) := by
+  simp only [otherForm, ha, hb, Bool.true_and, ite_true, Bool.false_eq_true, ite_false, decide_eq_true_eq]
+  split <;> split <;> omega
+
+/-- No episode of it was imported: the whole title counts as it did. -/
+theorem whole_alone_counts (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (sec : Est → Nat) (day : Nat)
+    (e : Est) (hv : e.video.isSome = false) (hs : 0 < formTime tombs es sec e.title false)
+    (h : formTime tombs es sec e.title true = 0) : importCounts tombs w ls es sec day e = estCounts tombs w ls day e := by
+  have : otherForm tombs es sec e = false := by simp [otherForm, hv, h]; omega
+  simp [importCounts, this]
+
+/-- Deleting an episode's line takes the whole title's import along, so it can't come back for the episodes that are left. -/
+theorem deleted_line_takes_whole (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (sec : Est → Nat)
+    (day : Nat) (l : Line) : importCounts (tombsForLine l ++ tombs) w ls es sec day ⟨true, l.title, none⟩ = false := by
+  simp [importCounts, estimated_tombstone_final (tombsForLine l ++ tombs) w ls day ⟨true, l.title, none⟩ (by simp [tombsForLine])]
+
+/-! An imported series has one total for all its episodes. It is shared among the watched ones in whole seconds (`shares` in
+    `vera/stats/import.js`): each gets the quotient, and the first ones a second of what is left. -/
+
+def shareOf (seconds count i : Nat) : Nat := seconds / count + if i < seconds % count then 1 else 0
+
+def sharesTo (seconds count : Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 => sharesTo seconds count k + shareOf seconds count k
+
+theorem shares_so_far (seconds count k : Nat) :
+    sharesTo seconds count k = k * (seconds / count) + min k (seconds % count) := by
+  induction k with
+  | zero => simp [sharesTo]
+  | succ k ih =>
+    simp only [sharesTo, shareOf, ih, Nat.succ_mul]
+    split <;> omega
+
+/-- Nothing is lost or made up: the episodes' seconds are the series'. -/
+theorem shares_add_up (seconds count : Nat) (h : 0 < count) : sharesTo seconds count count = seconds := by
+  rw [shares_so_far, Nat.min_eq_right (Nat.le_of_lt (Nat.mod_lt _ h))]
+  exact Nat.div_add_mod seconds count
+
 /-- A title with both an import and an old total: both are the time from before the diary, so the longer one counts, not
     the two together. -/
 def beforeDiary (imported old : Nat) : Nat := max imported old
@@ -2038,6 +2107,22 @@ theorem known_line_is_deleted_there (cs : List Change) : ∀ (r : Copy), Sent r 
   induction cs with
   | nil => intro r h; exact h
   | cons c cs ih => intro r h; exact ih _ (change_keeps_sent r c h)
+
+/-- Several lines deleted in one go: each takes along what it covers, and an id can be covered by more than one. Its
+    tombstone stays here only when no server can have the row or any of those lines, so their order doesn't matter. -/
+theorem deletes_together (bys : List Copy) : ∀ (r : Copy), bys ≠ [] →
+    reachable (bys.foldl (fun r b => remove b r) r) = (bys.any reachable || reachable r) := by
+  induction bys with
+  | nil => intro r h; exact absurd rfl h
+  | cons b bs ih =>
+    intro r _
+    have one : reachable (remove b r) = (reachable b || reachable r) := by
+      by_cases hs : r.seq = true
+      · simp [remove, reachable, hs]
+      · simp only [remove, reachable, hs, Bool.false_or, Bool.true_and, Bool.not_and, Bool.not_not]
+    by_cases hb : bs = []
+    · subst hb; simpa using one
+    · rw [List.foldl_cons, ih _ hb, one, List.any_cons, Bool.or_left_comm, Bool.or_assoc]
 
 /-- An upload whose answer got lost isn't known here, and its delete can be `local`. The next pull brings that line, and
     from then on the delete is sent. -/
