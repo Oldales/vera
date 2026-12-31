@@ -226,7 +226,7 @@ class CastLabActivity : ComponentActivity() {
         ) {
             asDrawn {
                 StreamPicker(
-                    LabFrames.choices, "The Glass Harbor", "S1 · E3 · Low Tide", onPlay = {},
+                    LabFrames.choices, "The Glass Harbor", "S1 · E3 · Low Tide", onPlay = { _, _ -> },
                     tv = StreamPickerTv("Living Room TV", onPhone) { onPhone = !onPhone }, startQuality = quality,
                     modifier = Modifier.fillMaxWidth().heightIn(max = (f.tall * .82f).dp - 28.dp),
                 )

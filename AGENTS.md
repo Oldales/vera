@@ -508,6 +508,17 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 - **Back held on a title page** (`VeraHoldBack.kt`, `HoldBackSpec.lean`, `VeraNavTest`): `veraHoldBackSteps` counts the
   screens from the first title page up, and `VeraTitleMotion.leaveAll` pops them one by one, never by route: the same
   search can be on the stack twice.
+- **Stream tickets** (`StreamTicket.kt` the row, `TicketRip.kt` the numbers, `VeraTicketPaper.kt` the drawing, `VeraTicketFlight.kt` the
+  rip; `TicketRipSpec.lean`, `TicketRipTest`, `VeraTicketTest`): all of the rip is worked out from the ms since it began, so the
+  player's loading screen (`VeraStarting.HandoffSnapshot.ticket`) goes on with it where the app's left off: keep no state of its
+  own in it. The list's sheet is a window over the loading screen, so the rip runs on a still of both windows (`PixelCopy`, made off
+  the main thread, which is busy drawing the loading screen); without one in `STILL_MOST` the loading screen fades in. The sheet
+  is made invisible once the still is drawn, then closed: its own way out would show over the ticket. While it's still there
+  (`ripping`) it takes no other tap, closing it calls the stream off, and whatever opens the list again lets the flight go first
+  (`letGo`), or the sheet stays invisible. Material's sheet can also drop its opening when the list is laid out again halfway: the page opens it once more. Which ticket is torn comes from `VeraStarting.outcomes`, by the request's token (torn when it is given up without a picture, whole once it shows one): the page's
+  `VeraPickFailed` comes only for a stream the viewer picked, never for Vera's own pick. In the lab a tap opens `android-player.json`;
+  `fails` in a fixture lists the streams whose player finds nothing (`android-torn.json`: each the first time; `failTimes`), and `android-ticket.json`
+  never gets past the loading screen.
 - **Very large composables:** R8 can write a huge function in a way Android refuses to load. Unit tests and debug builds
   don't show it; the app closes when the screen opens (`DetailScreen`, 2026-12). Before shipping, install the optimised
   APK and open the screen, or push its `classes*.dex` to an emulator and run, as root,

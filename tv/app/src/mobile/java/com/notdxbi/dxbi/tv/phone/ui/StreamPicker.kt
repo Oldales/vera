@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,7 +55,6 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import com.notdxbi.dxbi.tv.PlayTarget
 import com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata
 import com.notdxbi.dxbi.tv.phone.StreamChoices
@@ -72,10 +72,11 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
+import com.notdxbi.dxbi.tv.phone.ui.shared.TicketPaper
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTicketFlight
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 private val StreamCardShape = RoundedCornerShape(VeraRadius.Control)
-private val StreamTagShape = RoundedCornerShape(VeraRadius.Micro)
 
 /** The TV a stream list is for. [onPhone]: the viewer wants this one on the phone all the same; [onSwitch] changes that. */
 class StreamPickerTv(val name: String, val onPhone: Boolean, val onSwitch: () -> Unit)
@@ -90,11 +91,12 @@ fun StreamPicker(
     choices: StreamChoices?,
     title: String?,
     subtitle: String?,
-    onPlay: (StreamOption) -> Unit,
+    /** With the stream, its ticket when that rips on its way to the loading screen */
+    onPlay: (StreamOption, VeraTicketFlight?) -> Unit,
     modifier: Modifier = Modifier,
     bottom: Dp = 24.dp,
     /** The ⋮ menu: another app, a Chromecast, or a download */
-    onPlayIn: (StreamOption, PlayTarget) -> Unit = { s, _ -> onPlay(s) },
+    onPlayIn: (StreamOption, PlayTarget) -> Unit = { s, _ -> onPlay(s, null) },
     /** a tap downloads the stream rather than playing it ("Choose the source myself") */
     downloading: Boolean = false,
     /** Movie online-release status badge when the film isn't out digitally yet */
@@ -105,8 +107,17 @@ fun StreamPicker(
     tv: StreamPickerTv? = null,
     /** The quality it opens in, one of [StreamOption.quality]: the one tapped for the TV. The list can still show the others. */
     startQuality: String? = null,
+    /** What the loading screen's ticket is called; null: a tap doesn't rip it */
+    ticketName: String? = null,
+    /** The streams that didn't play, by [StreamOption.play]: their tickets are torn */
+    torn: Set<String> = emptySet(),
+    /** One is on its way already: a tap does nothing */
+    busy: () -> Boolean = { false },
 ) {
     val casting = tv != null && !tv.onPhone && !downloading
+    val view = LocalView.current
+    // (what goes to a TV, another app or a download has no loading screen to go to)
+    fun trip(s: StreamOption) = if (casting || downloading || ticketName == null) null else TicketTrip(ticketName, s.ticketLine())
     var quality by rememberSaveable(startQuality) { mutableStateOf(startQuality) }
     var provider by rememberSaveable { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf(StreamSort.Match) }
@@ -164,31 +175,12 @@ fun StreamPicker(
         // dx.bi's pick: one tap (for a TV it's the first of the list)
         if (!casting) choices?.picked?.let { best ->
             item(key = "pick") {
-                val view = LocalView.current
-                // (the theme's text colour as the card, ink chosen for it)
-                val ink = VeraTokens.onColour(Dx.Text)
-                Row(
-                    Modifier.padding(Gutter, VeraSpace.md).fillMaxWidth().veraPress(0.97f).clip(RoundedCornerShape(VeraRadius.Control)).background(Dx.Text).clickable {
-                        VeraHaptics.press(view)
-                        onPlay(best)
-                    }.padding(VeraSpace.lg),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(if (downloading) VeraUiIcons.Download else VeraUiIcons.Play, contentDescription = null, tint = ink, modifier = Modifier.size(30.dp))
-                    Spacer(Modifier.width(VeraSpace.md))
-                    Column(Modifier.weight(1f)) {
-                        Text(if (downloading) "Download the best stream" else if (choices.sameAsLastTime) "Play · same as last time" else "Play the best stream", color = ink, style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            listOf(best.label, best.provider, best.sizeText).filter { !it.isNullOrBlank() }.joinToString(" · "),
-                            color = ink.copy(alpha = 0.65f),
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (best.filename.isNotBlank()) Text(best.filename, color = ink.copy(alpha = 0.55f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (best.instant) Icon(VeraUiIcons.Bolt, contentDescription = "Instant", tint = VeraTokens.StatusOkBadge)
-                }
+                val look = TicketPaper.Best
+                StreamTicket(
+                    best.bestWords(if (downloading) "Download the best stream" else if (choices.sameAsLastTime) "Play · same as last time" else "Play the best stream", look),
+                    look, seed = 0, torn = best.play in torn, trip = trip(best), busy = busy, onTap = { VeraHaptics.press(view); onPlay(best, it) },
+                    modifier = Modifier.padding(start = Gutter, end = Gutter, top = VeraSpace.md, bottom = VeraSpace.sm), stubIcon = VeraUiIcons.Download.takeIf { downloading },
+                )
             }
         }
         // filters, only for what this list has
@@ -205,7 +197,7 @@ fun StreamPicker(
                 }
             }
         }
-        itemsIndexed(shown, key = { i, _ -> shownKeys[i] }) { _, s -> StreamRow(s, picked = s.index == (if (casting) best?.index else choices?.pick), casting = casting, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s) } }
+        itemsIndexed(shown, key = { i, _ -> shownKeys[i] }) { _, s -> StreamRow(s, picked = s.index == (if (casting) best?.index else choices?.pick), casting = casting, torn = s.play in torn, trip = trip(s), busy = busy, onPlayIn = { target -> onPlayIn(s, target) }, onWrong = wrongVideo?.takeIf { s.canHideFile }?.let { w -> { w(s) } }) { onPlay(s, it) } }
         if (searching) item {
             Row(Modifier.fillMaxWidth().padding(VeraSpace.xl), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 VeraCinemaArc(color = Dx.Accent, size = 18.dp, strokeWidth = 1.8.dp)
@@ -318,62 +310,26 @@ private fun <T> Menu(label: String, options: List<Pair<T, String>>, small: Boole
 }
 
 @Composable
-private fun StreamRow(s: StreamOption, picked: Boolean, casting: Boolean, onPlayIn: (PlayTarget) -> Unit, onWrong: (() -> Unit)? = null, onPlay: () -> Unit) {
+private fun StreamRow(
+    s: StreamOption, picked: Boolean, casting: Boolean, torn: Boolean, trip: TicketTrip?, busy: () -> Boolean, onPlayIn: (PlayTarget) -> Unit, onWrong: (() -> Unit)? = null,
+    onPlay: (VeraTicketFlight?) -> Unit,
+) {
     val view = LocalView.current
     var menu by remember { mutableStateOf(false) }
     val phoneOnly = casting && !s.forTv
-    Box(
-        Modifier.padding(horizontal = Gutter, vertical = VeraSpace.xs).fillMaxWidth().graphicsLayer { alpha = if (phoneOnly) .62f else 1f }.veraPress(0.98f).clip(StreamCardShape).background(com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.card())
-            .border(1.dp, if (picked) Dx.Accent else VeraTokens.Hairline, StreamCardShape)
-            .clickable {
-                VeraHaptics.press(view)
-                onPlay()
-            },
+    val look = TicketPaper.Dark
+    StreamTicket(
+        remember(s, picked, casting) { s.ticketWords(picked, look, if (casting) s.onTv() else null) }, look, seed = 1 + (s.play.hashCode() and 0xffff), torn = torn, trip = trip, busy = busy,
+        onTap = { VeraHaptics.press(view); onPlay(it) },
+        modifier = Modifier.padding(horizontal = Gutter, vertical = 4.5.dp).graphicsLayer { alpha = if (phoneOnly) .62f else 1f },
     ) {
-        Column(Modifier.padding(VeraSpace.md)) {
-            // (while a TV is connected the words are as small as the cast design draws them, so its extra line fits)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (casting) 5.dp else VeraSpace.sm)) {
-                Tag(s.quality, strong = true, small = casting)
-                if (s.dv) Tag("DOLBY VISION", small = casting) else if (s.hdr) Tag("HDR", small = casting)
-                if (s.source.isNotEmpty() && s.source != "Other") Tag(s.source.uppercase(), colour = if (s.source == "CAM") VeraTokens.DestructiveBadge else null, small = casting)
-                if (s.codec.isNotEmpty()) Tag(s.codec, small = casting)
-                if (s.clip) Tag("CLIP", colour = VeraTokens.DestructiveBadge, small = casting) // (REV 146: too short or small to be the film)
-                if (s.veraPrefer) Tag("PREFERRED", colour = Dx.Accent, small = casting) // (Vera: Settings → Streams)
-                Spacer(Modifier.weight(1f))
-                when {
-                    s.instant -> Tag("INSTANT", colour = VeraTokens.StatusOkBadge, small = casting)
-                    s.pending -> Tag("NOT CACHED", colour = VeraTokens.StatusWarnBadge, small = casting)
-                    s.torrent -> Tag("TORRENT", small = casting)
-                }
-                // (the ⋮'s place: it's drawn over the card's corner below, so its touch can be 48 dp)
-                Spacer(Modifier.width(26.dp).height(if (casting) 16.dp else 22.dp))
-            }
-            Spacer(Modifier.height(if (casting) 6.dp else VeraSpace.sm))
-            val type = MaterialTheme.typography
-            val small = castStyle(11.5f)
-            if (s.filename.isNotBlank()) Text(s.filename, color = Dx.Text, style = if (casting) castStyle(12.5f, FontWeight.Medium, line = 1.3f) else type.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Text(
-                listOf(s.provider, s.site).filter { it.isNotBlank() }.distinct().joinToString(" · "),
-                Modifier.padding(top = if (casting) 3.dp else 0.dp),
-                color = if (s.filename.isNotBlank()) Dx.Muted else Dx.Text,
-                style = if (s.filename.isBlank()) type.titleSmall else if (casting) castStyle(12f) else type.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val facts = s.facts()
-            val under = if (casting) Modifier.padding(top = 2.dp) else Modifier
-            if (facts.isNotEmpty()) Text(facts.joinToString(" · "), under, color = Dx.Muted, style = if (casting) small else type.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (casting) s.onTv()?.let { Text(it, under, color = Dx.Faint, style = small) }
-            if (s.lesser) Text("Upscaled, high frame rate or 3D: may not look as good as it says", under, color = Dx.Faint, style = if (casting) small else type.bodySmall)
-        }
-        // The ⋮: 48 dp to touch in the card's top corner, 22 dp to see where it was (the card's 12 dp padding
-        // plus the spacer above put the icon within a dp of its old place)
-        Box(Modifier.align(Alignment.TopEnd)) {
+        // The ⋮: 48 dp to touch, its dots 7 dp in from the ticket's edge and 12 from its top
+        Box(Modifier.align(Alignment.TopEnd).offset(x = 7.5.dp, y = (-2.5).dp)) {
             Box(
                 Modifier.size(48.dp).veraPress(0.95f).clip(CircleShape).clickable { menu = true },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(VeraUiIcons.MoreVert, contentDescription = "More ways to play", tint = Dx.Muted, modifier = Modifier.size(22.dp))
+                Icon(VeraUiIcons.MoreVert, contentDescription = "More ways to play", tint = look.ink.copy(alpha = .6f), modifier = Modifier.size(19.dp))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("Play with external player") }, onClick = { menu = false; onPlayIn(PlayTarget.External) })
@@ -396,29 +352,10 @@ private fun StreamRow(s: StreamOption, picked: Boolean, casting: Boolean, onPlay
     }
 }
 
-/** A TV can be handed it */
-
 /** What the list says about it while a TV is connected; null: nothing is known about its sound */
 private fun StreamOption.onTv(): String? = when {
     torrent -> "Phone only · TV can't play torrents"
     !castable -> "Phone only · TV can't open this link"
     sound == com.notdxbi.dxbi.tv.playback.CastSound.PLAIN -> "Plays directly on TV"
     else -> com.notdxbi.dxbi.tv.playback.CastSound.note(sound)
-}
-
-@Composable
-private fun Tag(text: String, strong: Boolean = false, colour: Color? = null, small: Boolean = false) {
-    Text(
-        text,
-        color = when {
-            colour != null -> VeraTokens.onColour(colour)
-            strong -> VeraTokens.onColour(Dx.Text)
-            else -> Dx.Text
-        },
-        style = if (small) castStyle(10f, FontWeight.ExtraBold).copy(letterSpacing = .02.em) else MaterialTheme.typography.labelSmall,
-        fontWeight = if (small) FontWeight.ExtraBold else FontWeight.Black,
-        maxLines = if (small) 1 else Int.MAX_VALUE,
-        modifier = Modifier.clip(StreamTagShape).background(colour ?: if (strong) Dx.Text else VeraTokens.Surface3)
-            .padding(horizontal = if (small) 6.dp else VeraSpace.sm, vertical = VeraSpace.hair),
-    )
 }

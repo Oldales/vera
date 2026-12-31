@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.notdxbi.dxbi.tv.phone.StreamOption
@@ -90,6 +91,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraDialog
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTicketFlight
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
@@ -151,6 +153,13 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     var veraPlayedFromStart by remember { mutableStateOf(false) }
     // and the quality its list was opened in, for the list that comes back when it fails
     var veraPlayedQuality by remember { mutableStateOf<String?>(null) }
+    // The stream list's tickets (TicketRipSpec.lean): the one on its way to the loading screen, the last one that went,
+    // the stream played last with its request, and those that didn't play
+    var ripping by remember { mutableStateOf<VeraTicketFlight?>(null) }
+    var lastTicket by remember { mutableStateOf<java.lang.ref.WeakReference<VeraTicketFlight>?>(null) }
+    var pickedPlay by remember { mutableStateOf<String?>(null) }
+    var pickedRequest by remember { mutableStateOf(0) }
+    var torn by remember(type, id) { mutableStateOf(emptySet<String>()) }
     // the streams are open to pick one to download ("Choose the source myself")
     var downloadMode by remember { mutableStateOf(false) }
     val downloader = rememberDownloader(stremio)
@@ -331,7 +340,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
     // (Android 13 and later ask before an app shows notifications: downloads show their progress in one)
     val notifications = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
 
-    fun play(option: StreamOption, target0: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false, veraEarly: Boolean = false, veraDecides: Boolean = false) {
+    fun play(option: StreamOption, target0: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false, veraEarly: Boolean = false, veraDecides: Boolean = false, ticket: VeraTicketFlight? = null) {
+        if (ripping != null) return // (one is on its way: its list is only there until it's covered)
         if (!isCurrent() || veraViewer == null || (details?.vera?.block ?: if (veraViewer?.kids == true) "pending" else "no") != "no") return // (Vera: fail-closed until viewer & kids verdict confirmed)
         // (Vera: the list's "Play the best stream" row, or the same stream tapped, is Vera's own pick: its
         // link checked, a spare kept, not saved as the series' choice)
@@ -348,12 +358,45 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         veraPlayedQuality = listQuality
         waitingFromStart = false
         waitingResuming = false
-        sheet = false
+        pickedPlay = option.play
+        // (its list stays under the ticket until the loading screen has drawn over it: TicketRipSpec.lean)
+        ripping = ticket?.takeIf { target == PlayTarget.Player }
+        lastTicket = ripping?.let { java.lang.ref.WeakReference(it) }
+        if (ripping == null) sheet = false
         if (target == PlayTarget.Download && android.os.Build.VERSION.SDK_INT >= 33 &&
             androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        stremio.play(option, target, veraManual, fromStart = fromStart, veraEarly = veraEarly && !veraManual, onPhone = tvConnected && !onTv, veraDecides = veraDecides)
+        stremio.play(option, target, veraManual, fromStart = fromStart, veraEarly = veraEarly && !veraManual, onPhone = tvConnected && !onTv, veraDecides = veraDecides, ticket = ripping)
+        pickedRequest = if (target == PlayTarget.Player) VeraStarting.current else 0
+        // (another app after all: there is no loading screen)
+        if (ripping != null && VeraStarting.ticket.value !== ripping) {
+            ripping?.letGo(seen = false)
+            ripping = null
+            sheet = false
+        }
         onPhone = false
+    }
+    // (the list is there again, with the ticket hardly gone from it: what was still to come for that doesn't close it)
+    fun listAgain() {
+        ripping?.letGo(seen = true)
+        ripping = null
+        if (wide) paneStreams = true else sheet = true
+    }
+    LaunchedEffect(ripping) {
+        val ticket = ripping ?: return@LaunchedEffect
+        kotlinx.coroutines.withTimeoutOrNull(com.notdxbi.dxbi.tv.phone.ui.shared.TicketRip.SHEET_MOST) { ticket.covered() }
+        // (out of sight first, then closed: it would be seen sliding away over the ticket)
+        repeat(3) { androidx.compose.runtime.withFrameNanos {} }
+        if (ripping !== ticket) return@LaunchedEffect
+        sheet = false
+        ripping = null
+        ticket.letGo(seen = false)
+    }
+    // (a torn one is whole again once it shows a picture, not with the tap: Back while it starts leaves it as it was)
+    LaunchedEffect(Unit) {
+        VeraStarting.outcomes.collect { o ->
+            if (o.request == pickedRequest) pickedPlay?.let { torn = if (o.played) torn - it else torn + it }
+        }
     }
 
     val failedDirectResumeIds = remember(type, id, resumeVideoId) { setOfNotNull(resumeVideoId) }
@@ -473,6 +516,16 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
             waitingFromStart = false
             waitingResuming = false
             sheet = false
+            ripping?.letGo(seen = true)
+            ripping = null
+            // (Back while a stream from the list was starting: the list again, to pick another)
+            val back = VeraStarting.cancelledTicket
+            if (back != null && back === lastTicket?.get()) {
+                lastTicket = null
+                waitingFromStart = veraPlayedFromStart
+                listQuality = veraPlayedQuality
+                listAgain()
+            }
         },
         retry = timeoutRetry,
         onTimeoutRetry = @androidx.compose.runtime.DontMemoize { videoId, fromStart ->
@@ -522,6 +575,8 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
             listQuality = veraPlayedQuality
             downloadMode = false
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.end()
+            ripping?.letGo(seen = true)
+            ripping = null
             if (veraWideNow) paneStreams = true else sheet = true
         }
     }
@@ -582,7 +637,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         androidx.compose.runtime.key(wide) {
             val streamsPane: (@Composable () -> Unit)? = if (!wide) null else {
                 {
-                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, tv = pickerTv, startQuality = listQuality)
+                    StreamPicker(pickerChoices, if (episodic) episodeLine else "Streams", if (downloadMode) "Tap a stream to download it" else null, onPlay = { s, ticket -> play(s, veraManual = true, fromStart = waitingFromStart, ticket = ticket) }, modifier = Modifier.fillMaxSize(), onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) }, downloading = downloadMode, releaseBadge = if (!episodic) movieReleaseBadge else null, onWrongVideo = hideWrong, tv = pickerTv, startQuality = listQuality, ticketName = title.name, torn = torn, busy = { ripping != null })
                 }
             }
             if (!episodic) {
@@ -636,17 +691,35 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         // (like the app's other sheets: the raised surface, open all the way at once)
         val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = { sheet = false; waitingFor = null; downloadMode = false }, sheetState = state, containerColor = Dx.Surface, dragHandle = { com.notdxbi.dxbi.tv.phone.ui.shared.VeraSheetHandle() }) {
+            // (Material's sheet can drop its opening when the list is laid out again halfway, as after a stream that didn't play: it then stays
+            // below the screen, over the page. One the viewer closes is gone well before this looks)
+            LaunchedEffect(state) {
+                while (state.currentValue == androidx.compose.material3.SheetValue.Hidden) {
+                    kotlinx.coroutines.delay(500)
+                    if (state.currentValue == androidx.compose.material3.SheetValue.Hidden && state.targetValue == androidx.compose.material3.SheetValue.Hidden) launch { state.show() }.join()
+                }
+            }
+            // (Back, or a tap beside it, just after a stream was picked: the list still has the screen and closes, and the stream with it)
+            LaunchedEffect(ripping) {
+                if (ripping == null) return@LaunchedEffect
+                androidx.compose.runtime.snapshotFlow { state.targetValue }.first { it == androidx.compose.material3.SheetValue.Hidden }
+                lastTicket = null // (closed for good: that Back doesn't open it again)
+                VeraStarting.cancel()
+            }
             StreamPicker(
                 pickerChoices,
                 if (downloadMode) "Download: tap a stream" else title.name,
                 if (downloadMode) listOfNotNull(title.name, episodeLine).joinToString(" · ") else episodeLine,
-                onPlay = { play(it, veraManual = true, fromStart = waitingFromStart) },
+                onPlay = { s, ticket -> play(s, veraManual = true, fromStart = waitingFromStart, ticket = ticket) },
                 onPlayIn = { o, t -> play(o, t, veraManual = true, fromStart = waitingFromStart) },
                 downloading = downloadMode,
                 releaseBadge = if (!episodic) movieReleaseBadge else null,
                 onWrongVideo = hideWrong,
                 tv = pickerTv,
                 startQuality = listQuality,
+                ticketName = title.name,
+                torn = torn,
+                busy = { ripping != null },
                 modifier = Modifier.fillMaxWidth().heightIn(max = if (casting) (LocalConfiguration.current.screenHeightDp * .82f).dp - 28.dp else 680.dp),
                 bottom = 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
             )

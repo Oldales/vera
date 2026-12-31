@@ -1,9 +1,12 @@
 package com.notdxbi.dxbi.tv.lab
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.os.SystemClock
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import com.notdxbi.dxbi.tv.NotesDevice
 import com.notdxbi.dxbi.tv.PlayerActivity
@@ -14,9 +17,15 @@ import com.notdxbi.dxbi.tv.phone.ui.cast.CastScreens
 import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import com.notdxbi.dxbi.tv.releaseNotesFor
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Test
@@ -132,6 +141,63 @@ class ScreenTests : ScreenCase() {
         tap("More ways to play")
         waitFor("Cast to a TV")
         shot("streams-ways")
+        back()
+        gone("Cast to a TV")
+        // (this one doesn't play: the list comes back with its stub gone. `torn` tries one again)
+        tap("HDTV torrent")
+        waitFor("Didn’t play")
+        shot("streams-torn")
+    }
+
+    /** Vera's own pick doesn't play: the list isn't opened for that, and has its ticket torn when the viewer opens it. Called off, it stays torn; once it plays it's whole */
+    @Test
+    fun torn() {
+        openFilm("android-torn")
+        // (the guide holds the video at its first picture, and a slow phone can lose that one)
+        VeraGestures.guideDone(app)
+        tap("Streams")
+        // (asked of the app itself: without a graphics card one look at the loading screen can take longer than the stream does to start)
+        val failed = AtomicBoolean()
+        val listening = CoroutineScope(Dispatchers.Default).launch(start = CoroutineStart.UNDISPATCHED) { VeraStarting.outcomes.collect { if (!it.played) failed.set(true) } }
+        tap("Play the best stream")
+        if (!until { failed.get() }) throw AssertionError("the stream never failed")
+        listening.cancel()
+        pageInFront()
+        waitFor("Two engineers")
+        tap("Streams")
+        waitFor("Didn’t play · 4K HDR")
+        shot("streams-best-torn")
+        tap("Didn’t play · 4K HDR")
+        // (Back before that would close the list)
+        if (!until { VeraStarting.ticket.value?.covers == true }) throw AssertionError("the loading screen never came")
+        SystemClock.sleep(2_500)
+        back()
+        waitFor("Didn’t play · 4K HDR")
+        // (that try counted too: this one plays)
+        tap("Didn’t play · 4K HDR")
+        waitForVideo()
+        back()
+        waitFor("Two engineers")
+        tap("Streams")
+        waitFor("Play the best stream")
+        gone("Didn’t play")
+    }
+
+    /** A stream picked from the list: its ticket is on the loading screen, and Back has the list again */
+    @Test
+    fun ticket() {
+        openFilm("android-ticket")
+        tap("Streams")
+        tap("Play the best stream")
+        waitFor("Starting…")
+        SystemClock.sleep(2_500)
+        keep("streams-ticket")
+        back()
+        waitFor("Any quality")
+        tap("4K")
+        waitFor("Starting…")
+        back()
+        waitFor("Any quality")
     }
 
     @Test
@@ -917,6 +983,16 @@ class ScreenTests : ScreenCase() {
         instrumentation.runOnMainSync { PlayerActivity.start(app, stream.toString()) }
     }
 
+    /** The player is gone and the app's own page takes taps again */
+    private fun pageInFront() {
+        val there = until {
+            var resumed: Collection<Activity> = emptyList()
+            instrumentation.runOnMainSync { resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).toList() }
+            resumed.isNotEmpty() && resumed.none { it is PlayerActivity }
+        }
+        if (!there) throw AssertionError("the player never closed")
+    }
+
     /** The drawn video is blue here, upright and sideways: on a slow phone its words are there before its picture */
     private fun waitForVideo(blue: Int = 20) {
         if (until { colour(0.85f, 0.4f).let { Color.blue(it) - Color.red(it) > blue } }) return
@@ -967,8 +1043,8 @@ class ScreenTests : ScreenCase() {
         keep(name)
     }
 
-    private fun openFilm() {
-        open()
+    private fun openFilm(fixture: String = "android") {
+        open(fixture)
         waitForHome()
         tap("More Info")
         waitFor("Two engineers")

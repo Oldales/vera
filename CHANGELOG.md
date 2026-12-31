@@ -52,6 +52,15 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   first; AV1, Dolby Vision, VC-1 and MPEG-2 only when nothing else is there, or when they're all there is of a quality you tap. The
   cast screen's Quality rows, the stand-in and the next episode go by it too. A video that played or failed on the TV
   no longer counts for what the phone itself plays (`castShows` in `vera/picker/core.js`, `cast_pick_is_shown` in `PickerSpec.lean`).
+- **Streams are paper tickets (Android phone and tablet):** every stream in the list is a ticket: its quality on the stub, a
+  line of holes, and what it is, where it's from and its file name on the half you keep; *Play the best stream* is the amber
+  one. Pick one and it rips along the holes: the stub drops away, and your half flies to the loading screen, with the
+  film's name on it, until the video plays. The stream starts loading with the tap, not after the rip. Back while it
+  starts opens the list again, and a stream that didn't play, Vera's own pick too, has its stub gone and *Retry* in its place. With
+  animations off the ticket is just there (`StreamTicket.kt`, `TicketRip.kt`, `VeraTicketPaper.kt`, `VeraTicketFlight.kt`,
+  `TicketRipSpec.lean`).
+- **The stream list always comes back after a stream that didn't play (Android phone):** on a slow phone its sheet could stop
+  opening halfway and stay below the screen, over a page that then took no taps (`DetailScreen.kt`).
 - **First-time setup guide (iPhone and iPad):** ported the Android guided setup natively to SwiftUI (`UI/Setup/`):
   checking playable stream addons (with *Use a Share setup code* and *Browse addons*), editing or adding profiles with
   optional Kids age limits and parental PINs, optional free TMDB, TVDB and MDBList API keys (stored via Keychain), and

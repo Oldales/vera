@@ -6,12 +6,14 @@ import com.notdxbi.dxbi.tv.lab.LabData.Companion.list
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Stremio's page, made up: it answers what the screens ask (phone/Engine.kt says how they talk) from [LabData] */
-class LabPage(private val data: () -> LabData) {
+class LabPage(private val data: () -> LabData, private val player: (startingToken: Int, fails: Boolean, closed: () -> Unit) -> Unit = { _, _, _ -> }) {
     // (one at a time and never on the caller's thread, as the page's answers come)
     private val turn = Executors.newSingleThreadScheduledExecutor()
     private var started = false
+    private val failed = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private var chosen: String? = null
     private val stats = LabStats()
 
@@ -54,8 +56,22 @@ class LabPage(private val data: () -> LabData) {
             "veraPing" -> JSONObject().put("paused", 0)
             "dx" -> dx(args.optString("method"), args.optJSONArray("args") ?: JSONArray())
             "go", "unload", "loadRange", "dispatch" -> true
+            "play" -> play(args)
             else -> if (data.dx.has("op.$op")) data.dx.get("op.$op") else none("op $op $args")
         }
+    }
+
+    /** The stream's link is looked at for a while, then the player opens; with one of the file's `fails` it finds nothing there */
+    private fun play(args: JSONObject): Any {
+        val link = args.optString("link")
+        val fails = link in data().fails && failed.merge(link, 1, Int::plus)!! <= data().failTimes
+        turn.schedule({
+            player(args.optInt("nextToken"), fails) {
+                // (as retry-close.js: the list opens again for a stream the viewer picked, not for Vera's own pick)
+                if (fails && args.optBoolean("manual")) say(JSONObject().put("type", "event").put("event", "VeraPickFailed").put("args", JSONObject().put("videoId", data().dx.optJSONObject("phone.streams")?.optString("videoId"))))
+            }
+        }, data().linkCheckMs, TimeUnit.MILLISECONDS)
+        return true
     }
 
     private fun dx(method: String, args: JSONArray): Any? {
@@ -99,6 +115,9 @@ class LabPage(private val data: () -> LabData) {
                     .put("dismissed", JSONArray())
             }
             "phone.veraSearchCancel" -> true
+            // (which stream the app showed: its own link)
+            "phone.play" -> args.optJSONObject(2)?.optString("play")
+            "phone.veraCalledOff" -> true
             "phone.veraSearchPrefs" -> asked
             "phone.veraLibrarySearch" -> {
                 val query = args.optString(0)

@@ -1470,9 +1470,11 @@ class Stremio(
      * player, another app, on a Chromecast (where Play goes anyway while one is connected) or as a download
      */
     // ([veraEarly], REV 143: Just press Play started this one without waiting for slower addons, for the problem log)
+    // ([ticket]: the one tapped in the stream list, which rips on its way to the loading screen)
     // ([onPhone]: the viewer asked for the phone while a TV is connected; [veraDecides]: they let Vera pick for the TV, the subtitles too)
     fun play(option: StreamOption, target: PlayTarget = PlayTarget.Player, veraManual: Boolean = false, fromStart: Boolean = false,
-             veraEarly: Boolean = false, onPhone: Boolean = false, veraDecides: Boolean = false) = scope.launch(Dispatchers.Main.immediate) {
+             veraEarly: Boolean = false, onPhone: Boolean = false, veraDecides: Boolean = false,
+             ticket: com.notdxbi.dxbi.tv.phone.ui.shared.VeraTicketFlight? = null) = scope.launch(Dispatchers.Main.immediate) {
         val requestViewer = viewer.value?.id
         val isKids = viewer.value?.kids == true
         val destination = resolvePlaybackDestination(
@@ -1517,9 +1519,11 @@ class Stremio(
         val veraToken = if (veraToPlayer) {
             val activeTitle = details.value?.title
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.begin(
-                what = "Starting " + option.label.ifEmpty { "the stream" },
+                // (a ticket says itself which stream it is)
+                what = if (ticket != null) "Starting…" else "Starting " + option.label.ifEmpty { "the stream" },
                 titleName = activeTitle?.name?.ifBlank { null },
                 backdropUrl = activeTitle?.background ?: activeTitle?.poster,
+                ticket = ticket,
             )
         } else {
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.end()
@@ -1539,6 +1543,7 @@ class Stremio(
         }
         val link = VeraPlayAnswer.nativeLink(veraAdultOn(requestViewer), option.play, answer)
         if (link == null) {
+            com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.didNotPlay(veraToken)
             PlaybackBus.dismissCover(veraToken)
             if (veraToPlayer && com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.isCurrent(veraToken)) com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.end()
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.say(app, VeraPlayAnswer.messageOf(answer))
@@ -1551,6 +1556,7 @@ class Stremio(
             .put("nextToken", veraToken).put("target", destination.name).put("viewer", requestViewer)
             .put("manual", veraManual).put("veraCastAuto", veraDecides && destination == PlayTarget.Cast)))
         if (launch == VeraPlayAnswer.Launch.Started) return@launch
+        if (launch is VeraPlayAnswer.Launch.Refused) com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.didNotPlay(veraToken)
         if (veraToPlayer) PlaybackBus.dismissCover(veraToken)
         if (request == playbackRequest.get() && viewer.value?.id == requestViewer) sayPlayRefusal(launch)
     }

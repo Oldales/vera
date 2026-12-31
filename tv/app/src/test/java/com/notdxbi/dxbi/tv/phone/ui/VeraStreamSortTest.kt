@@ -46,12 +46,6 @@ class VeraStreamSortTest {
     }
 
     @Test
-    fun `a stream says only what is known of it`() {
-        assertEquals(listOf("1.0 GB", "0 seeds", "English", "Addon"), stream(0, langs = listOf("English", "Not listed (maybe more)")).facts())
-        assertEquals(listOf("Addon"), stream(0, size = 0.0, seeds = -1).facts())
-    }
-
-    @Test
     fun `for a TV its own best one comes first whatever was filtered for the phone`() {
         val list = listOf(stream(0, res = 2160, provider = "A"), stream(1, provider = "B", instant = false), stream(2, res = 720, provider = "B"))
         assertEquals(listOf(2, 0, 1), list.forTv(StreamSort.Match, null, list[2]).map { it.index })

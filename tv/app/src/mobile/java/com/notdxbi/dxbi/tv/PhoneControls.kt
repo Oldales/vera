@@ -323,6 +323,8 @@ class PhoneControls(
         initialHandoff.lumiStage ?: com.notdxbi.dxbi.tv.phone.ui.shared.LumiStagePhysics.forStyle(
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook.startScreenStyle.value,
         )
+    /** The ticket tapped in the stream list, going on here where the app's loading screen left it */
+    private var curtainTicket by mutableStateOf(initialHandoff.ticket)
     private var curtainStartMs by mutableLongStateOf(initialHandoff.sinceMs.takeIf { it > 0L } ?: android.os.SystemClock.elapsedRealtime())
     private var curtainTimedOut by mutableStateOf(false)
     /** The video came after all, over the "taking too long" screen: there was no Lumi to say goodbye. */
@@ -721,6 +723,7 @@ class PhoneControls(
                 val leaving = if (!lumiOn) null else transition.animateFloat(
                     transitionSpec = { tween(LumiGoodbye.MS, easing = LinearEasing) }, label = "lumiGoodbye",
                 ) { if (it == EnterExitState.PostExit) 1f else 0f }
+                androidx.compose.runtime.DisposableEffect(Unit) { onDispose { curtainTicket = null } }
                 VeraPreVideoCurtain(
                     titleText = title.ifBlank { null },
                     statusText = curtainStatus,
@@ -731,6 +734,7 @@ class PhoneControls(
                     // (this player has closed already while the next one is on its way: Back gives that one up)
                     onBack = { if (curtainHeld) activity.onBackPressedDispatcher.onBackPressed() else leave(false) },
                     stagePhysics = curtainLumiStage,
+                    ticket = curtainTicket?.takeIf { !curtainHeld },
                     onWordsEnd = { curtainWordsEnd = it },
                     exit = { if (lumiLeaves) leaving?.value ?: 0f else 0f },
                     onRetry = {

@@ -68,9 +68,9 @@ test("the title bar's fade snaps under reduced motion", () => {
 test("the stream picker draws with tokens: VeraRadius corners, the theme's text colour, no raw white or black", () => {
   assert.doesNotMatch(picker, /Color\.White|Color\.Black/);
   assert.doesNotMatch(picker, /RoundedCornerShape\(1[02]\.dp\)/);
-  assert.match(picker, /clip\(RoundedCornerShape\(VeraRadius\.Control\)\)\.background\(Dx\.Text\)\.clickable \{[\s\S]*?onPlay\(best\)/);
-  assert.match(picker, /val ink = VeraTokens\.onColour\(Dx\.Text\)/);
-  assert.match(picker, /strong -> VeraTokens\.onColour\(Dx\.Text\)/);
+  // Vera's pick is the amber ticket, every other stream a dark one (their inks: VeraTicketTest)
+  assert.match(picker, /val look = TicketPaper\.Best\n\s+StreamTicket\([\s\S]*?onPlay\(best, it\)/);
+  assert.match(fn(picker, "private fun StreamRow("), /val look = TicketPaper\.Dark\n\s+StreamTicket\(/);
   // (proved order and filters untouched: vera/proofs/PickerSpec.lean)
   assert.match(picker, /all\.sortedAs\(sort, quality, provider, instantOnly\)/);
   assert.match(read("VeraStreamSort.kt"), /StreamSort\.Match -> if \(kept\.any \{ it\.veraRank != 0\.0 \}\) kept\.sortedByDescending \{ it\.veraRank \}/);
@@ -85,7 +85,6 @@ test("chips, menus and the ⋮ are 48 dp to touch, drawn at their old size", () 
   assert.match(menu, /Modifier\.height\(48\.dp\)\.clickable\(interactionSource = touch, indication = null\)/);
   assert.match(menu, /Modifier\.height\(34\.dp\)\.veraPress\(0\.94f\)\.clip\(CircleShape\)\.background\(Dx\.Raised\)/);
   const row = fn(picker, "private fun StreamRow(");
-  assert.match(row, /Spacer\(Modifier\.width\(26\.dp\)\.height\(if \(casting\) 16\.dp else 22\.dp\)\)/);
-  assert.match(row, /Box\(Modifier\.align\(Alignment\.TopEnd\)\) \{\n\s+Box\(\n\s+Modifier\.size\(48\.dp\)\.veraPress\(0\.95f\)\.clip\(CircleShape\)\.clickable \{ menu = true \},/);
-  assert.match(row, /contentDescription = "More ways to play", tint = Dx\.Muted, modifier = Modifier\.size\(22\.dp\)/);
+  assert.match(row, /Box\(Modifier\.align\(Alignment\.TopEnd\)\.offset\(x = 7\.5\.dp, y = \(-2\.5\)\.dp\)\) \{\n\s+Box\(\n\s+Modifier\.size\(48\.dp\)\.veraPress\(0\.95f\)\.clip\(CircleShape\)\.clickable \{ menu = true \},/);
+  assert.match(row, /contentDescription = "More ways to play", tint = look\.ink\.copy\(alpha = \.6f\), modifier = Modifier\.size\(19\.dp\)/);
 });

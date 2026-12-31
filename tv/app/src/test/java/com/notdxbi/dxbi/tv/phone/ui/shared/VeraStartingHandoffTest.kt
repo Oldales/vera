@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv.phone.ui.shared
 
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +29,24 @@ class VeraStartingHandoffTest {
     fun tearDown() {
         VeraStarting.end()
         VeraStarting.clockMs = { android.os.SystemClock.elapsedRealtime() }
+    }
+
+    /** TicketRipSpec.lean, report: a request that never showed a picture is named, and only a real one */
+    @Test
+    fun aStreamThatTakesTooLongDidNotPlay() = kotlinx.coroutines.runBlocking {
+        val told = mutableListOf<VeraStarting.Outcome>()
+        val listening = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { VeraStarting.outcomes.collect { told += it } }
+        val token = VeraStarting.begin("Starting…")
+        assertEquals(token, VeraStarting.current)
+        VeraStarting.markTimedOut()
+        VeraStarting.didNotPlay(0)
+        VeraStarting.played(0)
+        val back = VeraStarting.begin("Starting…")
+        VeraStarting.cancel()
+        kotlinx.coroutines.yield()
+        listening.cancel()
+        assertTrue(back != token)
+        assertEquals("Back isn't a failure", listOf(VeraStarting.Outcome(token, played = false)), told)
     }
 
     @Test
@@ -79,6 +98,48 @@ class VeraStartingHandoffTest {
         assertEquals("Finding streams…", VeraStarting.takeHandoff().statusText)
         VeraStarting.end()
         assertNull(VeraStarting.takeHandoff().statusText)
+    }
+
+    private fun ticket() = VeraTicketFlight("The Long Orbit", 96f, androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Rect.Zero, again = false)
+
+    /** The ticket tapped in the stream list goes on to the player's loading screen, and only of the stream it is for */
+    @Test
+    fun aTicketGoesOnToThePlayerOnce() {
+        val ticket = ticket()
+        VeraStarting.begin("Starting…", titleName = "The Long Orbit", ticket = ticket)
+        VeraStarting.begin("Trying another link…") // (more said about the same one: the ticket stays)
+        assertSame(ticket, VeraStarting.ticket.value)
+        assertSame(ticket, VeraStarting.takeHandoff().ticket)
+        VeraStarting.snapEnd()
+        assertNull(VeraStarting.ticket.value)
+        assertNull("once", VeraStarting.takeHandoff().ticket)
+
+        // the player made after the app's own screen went
+        VeraStarting.begin("Starting…", ticket = ticket)
+        VeraStarting.snapEnd()
+        assertSame(ticket, VeraStarting.takeHandoff().ticket)
+        assertNull("once", VeraStarting.takeHandoff().ticket)
+
+        // ended: a title started without a list has none
+        VeraStarting.begin("Starting…", ticket = ticket)
+        VeraStarting.end()
+        VeraStarting.begin("Picking up where you left off", titleName = "North Station")
+        assertNull(VeraStarting.ticket.value)
+        assertNull(VeraStarting.takeHandoff().ticket)
+    }
+
+    /** Back: the title page opens the list again, for the ticket that was on the loading screen then */
+    @Test
+    fun backSaysWhichTicketItWas() {
+        val ticket = ticket()
+        VeraStarting.begin("Starting…", ticket = ticket)
+        VeraStarting.cancel()
+        assertSame(ticket, VeraStarting.cancelledTicket)
+        assertNull(VeraStarting.ticket.value)
+        assertNull(VeraStarting.takeHandoff().ticket)
+        VeraStarting.begin("Finding streams…")
+        VeraStarting.cancel()
+        assertNull("nothing was picked", VeraStarting.cancelledTicket)
     }
 
     @Test

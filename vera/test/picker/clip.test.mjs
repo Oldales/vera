@@ -103,9 +103,9 @@ describe("REV 146: a film's clips (PickerSpec.lean Section 6)", () => {
 
   test("the phone's list marks a clip, and the problem log keeps \"why clip\"", () => {
     const models = read("tv/app/src/main/java/com/notdxbi/dxbi/tv/phone/Models.kt");
-    const pickerUi = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/StreamPicker.kt");
+    const ticket = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/ui/StreamTicket.kt");
     assert.match(models, /clip = o\.optBoolean\("clip"\)/);
-    assert.match(pickerUi, /if \(s\.clip\) Tag\("CLIP"/);
+    assert.match(ticket, /"Clip"\.takeIf \{ clip \}\?\.let \{ it to look\.bad \}/);
     const log = vm.runInNewContext(read("vera/sync/log-redact.js") + "\n({ veraLogText })", { TextDecoder, atob });
     assert.equal(log.veraLogText("player", "pick", { pickHow: "best", pickReason: "clip", res: 2160 }), "Picked stream | how best | why clip | 2160p");
   });

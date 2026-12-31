@@ -975,6 +975,7 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onRenderedFirstFrame() {
                 // Vera: a retry that shows a picture has played; kept now, not only when the page hears the close
+                if (!veraRendered) com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.played(startingToken)
                 if (!veraRendered && stream.optBoolean("veraLogRetry")) VeraCrashLog.record(this@PlayerActivity, "player", "played", null, null,
                     stream.optString("veraRelease").ifEmpty { null }, if (stream.optString("offline").isNotEmpty()) "local" else if (torrent) "torrent" else "http", stream.optString("veraLogAttempt").ifEmpty { null },
                     title = stream.optString("veraLogTitle").ifEmpty { null }, startedUnder = stream.optString("veraLogAccount"))
@@ -1716,6 +1717,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun finishClosed(position: Long, duration: Long, ended: Boolean, error: String?, next: Boolean, veraFailed: String?, creditsAt: Double = 0.0, nextToken: Int = 0, atZero: Boolean = false): Boolean {
         if (veraFailed != null && !veraRendered) VeraPlayTiming.failingOver() // (REV 104: the spare stream's wait is this play's)
+        if (!veraRendered && (error != null || (::controls.isInitialized && controls.isCurtainTimedOut()))) com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting.didNotPlay(startingToken) // (its ticket in the stream list)
         extras?.closing(position, duration) // Vera (REV 88)
         if (extras?.keep(position, duration, ended, creditsAt, closing = true, atZero = atZero) == true) return false
         return PlaybackBus.closed(position, duration, ended, error, next, veraPlaybackId, veraFailed, veraRendered, veraLogCode, creditsAt, nextToken, atZero, veraHeard = extras?.heard)
