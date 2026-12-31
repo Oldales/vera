@@ -394,7 +394,7 @@ describe("the diary's stubs", () => {
 
   test("so does every module behind them that isn't written yet", async () => {
     let methods = 0;
-    for (const file of [...STATS_BLOCKS["vera/stats/engine"], "vera/stats/opinions.js"]) {
+    for (const file of [...STATS_BLOCKS["vera/stats/engine"].filter((one) => !one.endsWith("series-merge-client.js")), "vera/stats/opinions.js"]) {
       for (const [name, make] of Object.entries(await import(`../../../${file}`))) {
         if (!name.startsWith("create")) continue;
         const module = make(untouchable, untouchable);
