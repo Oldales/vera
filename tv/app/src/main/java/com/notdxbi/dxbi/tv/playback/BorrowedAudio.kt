@@ -675,7 +675,7 @@ class BorrowedAudio(
             val busy = asking?.isActive == true || failoverJob?.isActive == true || spareJob?.isActive == true
             // (near its end the video has little left to load)
             val low = filmBufMs < BorrowRules.FILM_LOW_MS && exo.isLoading
-            if (busy || low || paceLeft(copy) < LOOK_NEEDS) delay(TICK_MS)
+            if (busy || low || paceLeft(copy) < LOOK_NEEDS) delay((till - now()).coerceIn(0, TICK_MS))
             else if (!compare.listen(copy, exo.duration, PRIME_MS)) delay((till - now()).coerceIn(0, SPARE_LATER_MS))
         }
         return null
@@ -705,9 +705,9 @@ class BorrowedAudio(
             val till = now() + LISTEN_MS
             for (copy in of.all.take(LISTEN_COPIES)) {
                 val fit = hearOut(compare, copy, till) { turns.turn == turn } ?: break
-                if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy, till)) { ready = copy; break }
-                // (*Play anyway* can be tapped while the next one is listened to)
+                // (*Play anyway* can be tapped while this one is placed, or the next one is listened to)
                 if (turns.turn == turn) unsure = offered(language, of.all)
+                if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy, till)) { ready = copy; break }
             }
             if (turns.turn != turn) return@launch
             listenJob = null // (from here on it's a pick like any other, which would stop this)
