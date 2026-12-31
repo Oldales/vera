@@ -1046,6 +1046,36 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
     assert.equal(pc.delays().length, before + 1, "not without an account");
   }));
 
+  test("what still waits after a sync brings the next one on, and a diary that fails doesn't keep the rest from going", () => accounts(async (service, db, log) => {
+    const it = spy();
+    let status = 200;
+    const pc = device("pc", { veraStats: it.veraStats }, { env: service.env, fetch: (req, env) => (status === 200 ? service.fetch(req, env) : new Response("{}", { status })) }, log);
+    pc.sharedSettings.start(); await settle([pc], 2);
+    pc.cloudSync.others = () => "known";
+    it.along = { v: 1, salt: "", cursor: 0, sentAt: Date.now(), lines: [] };
+    for (const code of [503, 200]) {
+      status = code;
+      pc.cloudSync.retryAt = 0;
+      pc.cloudSync.dirty.clear();
+      it.waits = null;
+      await pc.sync();
+      const before = pc.delays().length;
+      it.waits = { first: Date.now(), last: Date.now(), retryAt: 0 };
+      pc.cloudSync.retryAt = 0;
+      await pc.cloudSync.run(); // (pc.sync() would let go of its timers)
+      assert.ok(pc.delays().length > before, `after a ${code}`);
+    }
+    it.waits = null;
+    it.veraStats.diaryAlong = async () => { throw new Error("no diary"); };
+    pc.data.viewers = { t: Date.now(), v: { list: [{ id: "va", name: "Alex" }], current: "va" } };
+    pc.cloudSync.changed("viewers");
+    pc.cloudSync.retryAt = 0;
+    const sent = log.length;
+    await pc.sync();
+    assert.ok(log.slice(sent).some((one) => one.keys.includes("viewers")), "the profiles went up without it");
+    assert.ok(!pc.cloudSync.vaultError);
+  }));
+
   test("it hears of viewers that merge, go and come back, of the account, and of Cloud sync", () => accounts(async (service, db, log) => {
     const it = spy();
     const pc = device("pc", { veraStats: it.veraStats }, service, log);

@@ -1335,7 +1335,8 @@
         }
         // pack: this app can unpack. share: the answer says whether anything is shared with this account (veraShare.heard)
         const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function", shareTurn = shares ? veraShare.turn : 0;
-        if (typeof veraStats !== "undefined") diary = await veraStats.diaryAlong();
+        // (it only goes along: a diary that can't be read doesn't keep the rest from going)
+        try { if (typeof veraStats !== "undefined") diary = await veraStats.diaryAlong(); } catch (err) { log("diary: not along with a sync", err?.message); }
         if (!stillHere()) { requeue(); return; }
         const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}), ...(diary ? { diary } : {}) });
         let r;
@@ -1501,7 +1502,7 @@
         ran();
         for (const k of this.waiting.keys()) if (!this.dirty.has(k)) this.waiting.delete(k); // (it went)
         // (REV 195: one held back as too big alone doesn't bring the next run on)
-        if ([...this.dirty].some((k) => !this.held(k))) this.schedule();
+        if ([...this.dirty].some((k) => !this.held(k)) || this.diaryWaiting()) this.schedule();
       }
     },
 

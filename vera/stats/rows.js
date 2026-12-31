@@ -70,14 +70,18 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
     for (let next = alias(viewer); next && !list.includes(next.to); next = alias(next.to)) list.push(next.to);
     return list;
   };
-  const kept = (viewer) => way(viewer).at(-1);
+  const kept = (viewer) => way(viewer).pop();
   const heardWay = (viewer) => {
     const list = [viewer];
     for (let next = alias(viewer); next?.heard && !list.includes(next.to); next = alias(next.to)) list.push(next.to);
     return list;
   };
-  // The ids that are read together as this viewer
-  const family = (viewer) => [viewer, ...[...aliases.keys()].filter((from) => from !== viewer && kept(from) === viewer)];
+  // The ids that are read together as this viewer. A viewer who was merged into another one meanwhile (what plays keeps the
+  // id it started with) is that one
+  const family = (viewer) => {
+    const own = kept(viewer);
+    return [own, ...[...aliases.keys()].filter((from) => from !== own && kept(from) === own)];
+  };
   const group = (viewer, id) => family(viewer).map((one) => rows.get(keyOf(one, id))).filter(Boolean);
 
   // When everything of an id was deleted, in server time; 0: never
@@ -102,7 +106,8 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
   const target = (viewer, found) => found.find((row) => !isTombstone(row) && row.adult !== "clean")
     || found.find((row) => row.viewer === viewer);
 
-  const patchSession = (viewer, id, rawId, given, { again = false } = {}) => {
+  const patchSession = (named, id, rawId, given, { again = false } = {}) => {
+    const viewer = kept(named);
     const found = group(viewer, id);
     const cut = cutOf(viewer);
     if (found.some((row) => !missing(row.deletedAt))) return "over";
@@ -132,7 +137,8 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
   };
 
   // rawId null: the row is named by its opaque id
-  const patchOpinion = (viewer, id, named, given) => {
+  const patchOpinion = (by, id, named, given) => {
+    const viewer = kept(by);
     const found = group(viewer, id);
     const rawId = named || found.find((row) => row.rawId)?.rawId || null;
     if (!found.length && !rawId) return false;
@@ -158,7 +164,8 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
   };
 
   // lines: [{ id, rawId }], the deleted one first
-  const remove = (viewer, lines) => {
+  const remove = (named, lines) => {
+    const viewer = kept(named);
     const known = group(viewer, lines[0].id).some(shared);
     let ok = true;
     lines.forEach(({ id, rawId }, at) => {
@@ -249,7 +256,7 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
     for (const row of [...rows.values()]) {
       if (row.rejected !== REJECT.VIEWER_DELETED) continue;
       const list = heardWay(madeOf(row));
-      if (list.includes(viewer) && record(list.at(-1)).state !== "deleted") put(row.viewer, row.id, without(row, ["rejected"]));
+      if (list.includes(viewer) && record(list[list.length - 1]).state !== "deleted") put(row.viewer, row.id, without(row, ["rejected"]));
     }
   };
 
@@ -298,6 +305,9 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
       const home = homeOf(row);
       put(row.viewer, row.id, null);
       const other = rows.get(keyOf(home, row.id));
+      // This server never heard of the merge (it went the other way there, or it has no room for it): it has the line
+      // where it was made, and said nothing of it because it is as it was sent
+      if (!other && !alias(madeOf(row))?.heard) put(home, row.id, { ...without(row, ["madeUnder"]), viewer: home });
       if (!other) continue;
       let out = { ...other, rawId: other.rawId ?? row.rawId ?? null };
       if (!isTombstone(other) && !isTombstone(row)) {
@@ -352,7 +362,7 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
     const added = [];
     queue(ops().flatMap((op) => {
       if (op.op !== "deleteAll" || missing(op.at)) return [op];
-      const times = stamped.filter((line) => op.viewers.includes(line.viewer)).flatMap((line) => [
+      const times = stamped.filter((line, i) => results[i]?.status === "accepted" && op.viewers.includes(line.viewer)).flatMap((line) => [
         line.opinionAt <= op.at ? line.serverOpinionAt : 0, line.start > 0 && line.start <= op.at ? line.serverStart : 0]);
       const serverAt = Math.max(0, ...times.filter(Boolean));
       if (!serverAt) return [op];

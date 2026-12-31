@@ -497,6 +497,24 @@ describe("viewers", () => {
     assert.deepEqual([await state(server), phone.requests().filter((op) => op.endsWith("Viewer"))], [{ kid: "hidden" }, ["hideViewer"]]);
   }));
 
+  test("hidden by one device, and in the list another one merged before it could know: restored", within(async (server) => {
+    const phone = server.device("phone"), tv = server.device("tv");
+    await phone.play(T - 60 * M, {}, "kid");
+    await phone.sync();
+    phone.sync1.viewersPurged(["kid"]);
+    await phone.sync();
+    // (as cloud-sync.js: the list is merged first, and the answer's diary is heard after it)
+    tv.sync1.viewersSeen(["main", "kid"]);
+    await tv.sync();
+    assert.deepEqual(await state(server), { kid: "restored" });
+    // Not by a list from before: hidden again later on, it stays hidden
+    await phone.sync();
+    phone.sync1.viewersPurged(["kid"]);
+    await phone.sync();
+    await tv.sync();
+    assert.deepEqual(await state(server), { kid: "hidden" });
+  }));
+
   test("two that are merged on one device are one on the other", within(async (server) => {
     const phone = server.device("phone"), tv = server.device("tv");
     await phone.play(T - 60 * M, {}, "kid");

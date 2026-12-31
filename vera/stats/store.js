@@ -197,7 +197,8 @@ import { createDiaryRows } from "./rows.js";
 //                                           rejected: the reason is kept, unless a part was written since: every part's own
 //                                           stamp in the row's wireLine of now has to be the sent line's
 //                                           In the same transaction, with a Delete all still queued: the second one that
-//                                           sync.js (run) describes, right after it, and removeBefore with its time.
+//                                           sync.js (run) describes, right after it, and removeBefore with its time: only
+//                                           for lines that the Worker took.
 //                                           Then, still in it, when the stored cursor is prev and nothing here sent it back
 //                                           to 0: this save is all that changed, and the answer has it. So the lines in the
 //                                           results are applied as a last round with only lines and seq for upto would be, and
@@ -243,7 +244,7 @@ import { createDiaryRows } from "./rows.js";
 //   merged(from, to) -> Promise<void>       two viewers merged on this device: the alias, not heard, and the queued
 //                                           rekeyViewer, in one transaction. No row changes. Nothing at all when from is
 //                                           merged already, or when to leads to it: the Worker does nothing then either
-//   rehash(salt) -> Promise<void>           a new server, or a pruned account: all of this in one transaction, so an app
+//   rehash(salt, current) -> Promise<void>  a new server, or a pruned account: all of this in one transaction, so an app
 //                                           killed halfway does it again. Every row under its new opaque id, old keys
 //                                           removed. With the stored salt (sync.js, endpointChanged) the ids are the same:
 //                                           then no key is removed, and a row without a rawId stays and is sent too. Only a
@@ -331,7 +332,7 @@ export function createDiaryStore(host, parts) {
     const request = factory.open(name, 1);
     request.onupgradeneeded = () => {
       const lines = request.result.createObjectStore("lines", { keyPath: ["viewer", "id"] });
-      for (const key of ["viewer", "madeUnder", "rejected"]) lines.createIndex(key, key);
+      for (const key of ["viewer", "madeUnder", "rejected", "adult"]) lines.createIndex(key, key);
       lines.createIndex("unsent", "unsent", { multiEntry: true });
       request.result.createObjectStore("meta", { keyPath: "key" });
     };
@@ -522,7 +523,8 @@ export function createDiaryStore(host, parts) {
     },
     // (every row that waits for something names it in unsent)
     waiting() { return look(async (rows, _load, tx) => (await unsentRows(tx)).filter((row) => rows.waits(row)), []); },
-    pending() { return look(async (_rows, _load, tx) => (await unsentRows(tx)).filter((row) => row.classPending), []); },
+    // (not by unsent: a pull can take the last of it off a row whose class still waits)
+    pending() { return look(async (_rows, _load, tx) => (await ask(tx.objectStore("lines").index("adult").getAll("legacy"))).filter((row) => row.classPending), []); },
     async patchSession(viewer, rawId, fields, { again = false } = {}) {
       const out = await named([rawId], async (rows, load, [{ id }]) => {
         await load.ids([[viewer, id]]);
@@ -599,7 +601,7 @@ export function createDiaryStore(host, parts) {
       return out === REFUSED ? 0 : out;
     },
     async merged(from, to) { await change((rows) => { rows.merged(from, to); }); },
-    async rehash(salt) {
+    async rehash(salt, current) {
       const by = guard(), ids = new Map();
       for (;;) {
         const wanted = new Set();
@@ -611,7 +613,7 @@ export function createDiaryStore(host, parts) {
           if (wanted.size) return AGAIN;
           rows.rehash(salt, (rawId) => ids.get(rawId));
           return true;
-        }, { by });
+        }, { by, current });
         if (out !== AGAIN) return;
         const raws = [...wanted];
         for (let i = 0; i < raws.length; i += 500) {

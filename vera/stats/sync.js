@@ -76,7 +76,7 @@ import { syncPack } from "../sync/pack.js";
 //   reset()                account switch: synchronous
 export function createDiarySync(host, parts) {
   const C = veraDiaryContract, { ALONG_LINES, UPLOAD_LINES } = C.NUMBERS;
-  const TIMEOUT = 20000, UNPACKED = 64 * 1024 * 1024;
+  const TIMEOUT = 20000, SOON = 5000, UNPACKED = 64 * 1024 * 1024;
   const MOST_REQUESTS = 400; // more than a full diary takes both ways: a server that never gets there is left alone
   const FAILED = Symbol("failed"), AGAIN = Symbol("again");
   const log = (...args) => host.log(...args);
@@ -92,6 +92,7 @@ export function createDiarySync(host, parts) {
   let running = null; // { snapshot, over }
   let server = null; // whether the last /sync's answer had a diary; null: not known
   let failedTrips = 0, lastAt = 0, swept = "";
+  let seen = new Set(); // the viewers of the last merged list, until the diary was up to date after it
   const free = () => { trip?.done(); trip = null; };
 
   // What cloud-sync.js tells, one after the other and before the next request. Never for another account than it was told for
@@ -123,7 +124,8 @@ export function createDiarySync(host, parts) {
     const salt = await meta("salt", "");
     if (!current()) return FAILED;
     if (answer.salt !== salt) {
-      await parts.store.rehash(answer.salt);
+      await parts.store.rehash(answer.salt, current);
+      parts.queue.room(); // (nothing is there yet, and what was full had another id)
       return AGAIN;
     }
     return { ...answer, sentAt };
@@ -153,7 +155,15 @@ export function createDiarySync(host, parts) {
         lines: C.newestCopies(copies, { cursor, upto }), viewers, aliases, markers, upto, more: a.seq > upto,
         salt: a.salt, current: () => isCurrent(snapshot),
       });
-      return done.refused ? FAILED : done;
+      if (done.refused) return FAILED;
+      if (viewers.some((one) => one.deletedAt)) parts.queue.room();
+      // Hidden by another device, and back in the list that this one merged before it could know that
+      const back = viewers.filter((one) => ["hidden", "deleted"].includes(one.state) && seen.has(one.viewer)).map((one) => one.viewer);
+      if (back.length && isCurrent(snapshot)) {
+        viewersAre(back, false);
+        await told;
+      }
+      return done;
     }
     return broken();
   };
@@ -169,7 +179,7 @@ export function createDiarySync(host, parts) {
     for (let n = 0; n < MOST_REQUESTS; n++) {
       const next = await parts.queue.next(UPLOAD_LINES);
       if (!current() || !on()) return false;
-      if (!next && !pull) { lastAt = host.now(); return true; }
+      if (!next && !pull) { upToDate(); return true; }
       const op = next?.ops[0], kind = op ? "op" : pull ? "pull" : "lines";
       const what = JSON.stringify(op || next?.sent);
       if (kind !== "pull" && last[kind] === what) { broken(); return false; }
@@ -205,6 +215,12 @@ export function createDiarySync(host, parts) {
     return false;
   };
 
+  // Nothing waits, here or there
+  const upToDate = () => {
+    lastAt = host.now();
+    seen = new Set();
+  };
+
   // ---- Markers ----
 
   const markOf = async (viewer, name, device) => {
@@ -218,7 +234,7 @@ export function createDiarySync(host, parts) {
   const isViewer = (id) => typeof id === "string" && /^[\w-]{1,40}$/.test(id); // (as the Worker asks)
   const viewersAre = (ids, gone) => then(async (alive) => {
     for (const viewer of new Set(ids.filter(isViewer))) {
-      const queued = (await meta("outbox", [])).findLast((op) => ["hideViewer", "restoreViewer"].includes(op.op) && op.viewer === viewer);
+      const queued = (await meta("outbox", [])).filter((op) => ["hideViewer", "restoreViewer"].includes(op.op) && op.viewer === viewer).pop();
       const hidden = queued ? queued.op === "hideViewer" : ["hidden", "deleted"].includes((await meta(`viewer:${viewer}`, {})).state);
       if (!alive()) return;
       if (hidden !== gone) await parts.queue.addOp({ op: gone ? "hideViewer" : "restoreViewer", viewer });
@@ -229,8 +245,13 @@ export function createDiarySync(host, parts) {
     async along() {
       const snapshot = session().snapshot();
       if (!snapshot || !on()) return null;
-      await told;
-      if (!(await parts.store.open())) return null;
+      // (a /sync doesn't wait long for it: thousands of rows can be getting new ids)
+      let late = null;
+      const ready = await Promise.race([
+        told.then(() => parts.store.open()), new Promise((resolve) => { late = setTimeout(resolve, SOON, false); }),
+      ]);
+      clearTimeout(late);
+      if (!ready) return null;
       const [next, salt, cursor] = await Promise.all([parts.queue.next(ALONG_LINES), meta("salt", ""), meta("cursor", 0)]);
       if (!isCurrent(snapshot)) return null;
       const free = !(running && isCurrent(running.snapshot)) && !(trip && isCurrent(trip.snapshot));
@@ -268,7 +289,7 @@ export function createDiarySync(host, parts) {
         const [cursor, waits] = [await meta("cursor", 0), await parts.queue.check()];
         if (!current()) return;
         go = waits || answer.behind === true || answer.salt !== salt || answer.seq > cursor;
-        if (!go) lastAt = host.now();
+        if (!go) upToDate();
       } catch (error) {
         log("diary: a sync's answer:", error?.name, error?.message);
       } finally {
@@ -309,8 +330,14 @@ export function createDiarySync(host, parts) {
     },
     state() { return { on: !!session().auth() && on(), quotaFull: parts.queue.quotaFull(), lastAt }; },
 
-    viewersSeen(ids) { viewersAre(ids, false); },
-    viewersPurged(ids) { viewersAre(ids, true); },
+    viewersSeen(ids) {
+      seen = new Set(ids);
+      viewersAre(ids, false);
+    },
+    viewersPurged(ids) {
+      for (const id of ids) seen.delete(id);
+      viewersAre(ids, true);
+    },
     viewersMerged(aliases) {
       then(async (alive) => {
         for (const [from, to] of Object.entries(aliases)) if (alive() && isViewer(from) && isViewer(to)) await parts.store.merged(from, to);
@@ -325,7 +352,7 @@ export function createDiarySync(host, parts) {
       parts.queue.room();
       then(async (alive) => {
         const salt = await meta("salt", "");
-        if (alive()) await parts.store.rehash(salt);
+        if (alive()) await parts.store.rehash(salt, alive);
         if (alive()) await parts.queue.check();
       });
     },
@@ -352,6 +379,7 @@ export function createDiarySync(host, parts) {
       bodies = new WeakMap();
       running = null;
       server = null;
+      seen = new Set();
       failedTrips = lastAt = 0;
       swept = "";
     },

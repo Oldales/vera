@@ -76,7 +76,7 @@ export function createDiaryRecorder(host, parts) {
     const stub = { text: text.slice(0, STUB_CHARS), ...((cut || text.length > STUB_CHARS) && { cut: true }) };
     if (one.stubs.some((had) => had.text === stub.text && !!had.cut === !!stub.cut)) return;
     if (one.stubs.length < STUBS) one.stubs = [...one.stubs, stub];
-    else one.stubs = [...one.stubs.slice(0, -1), { ...one.stubs.at(-1), cut: true }];
+    else one.stubs = [...one.stubs.slice(0, -1), { ...one.stubs[one.stubs.length - 1], cut: true }];
   };
   /** What a start or a close says of the title and the stream. */
   const heard = (one, id, { veraAdult, streamMarked, streamStub, streamStubCut }) => {
@@ -302,7 +302,7 @@ export function createDiaryRecorder(host, parts) {
         for (const [id, one] of await parts.store.sessions()) {
           if (!alive()) return;
           const age = Math.abs(at - one.at);
-          if (open.has(id) || age <= JOIN_MS) continue;
+          if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
           if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
           if (!one.rest) {
             // (veraFinished's rule for a close whose credits aren't known)

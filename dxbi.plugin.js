@@ -20793,7 +20793,8 @@ const syncPack = {
         }
         // pack: this app can unpack. share: the answer says whether anything is shared with this account (veraShare.heard)
         const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function", shareTurn = shares ? veraShare.turn : 0;
-        if (typeof veraStats !== "undefined") diary = await veraStats.diaryAlong();
+        // (it only goes along: a diary that can't be read doesn't keep the rest from going)
+        try { if (typeof veraStats !== "undefined") diary = await veraStats.diaryAlong(); } catch (err) { log("diary: not along with a sync", err?.message); }
         if (!stillHere()) { requeue(); return; }
         const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}), ...(diary ? { diary } : {}) });
         let r;
@@ -20959,7 +20960,7 @@ const syncPack = {
         ran();
         for (const k of this.waiting.keys()) if (!this.dirty.has(k)) this.waiting.delete(k); // (it went)
         // (REV 195: one held back as too big alone doesn't bring the next run on)
-        if ([...this.dirty].some((k) => !this.held(k))) this.schedule();
+        if ([...this.dirty].some((k) => !this.held(k)) || this.diaryWaiting()) this.schedule();
       }
     },
 
@@ -27264,14 +27265,18 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
     for (let next = alias(viewer); next && !list.includes(next.to); next = alias(next.to)) list.push(next.to);
     return list;
   };
-  const kept = (viewer) => way(viewer).at(-1);
+  const kept = (viewer) => way(viewer).pop();
   const heardWay = (viewer) => {
     const list = [viewer];
     for (let next = alias(viewer); next?.heard && !list.includes(next.to); next = alias(next.to)) list.push(next.to);
     return list;
   };
-  // The ids that are read together as this viewer
-  const family = (viewer) => [viewer, ...[...aliases.keys()].filter((from) => from !== viewer && kept(from) === viewer)];
+  // The ids that are read together as this viewer. A viewer who was merged into another one meanwhile (what plays keeps the
+  // id it started with) is that one
+  const family = (viewer) => {
+    const own = kept(viewer);
+    return [own, ...[...aliases.keys()].filter((from) => from !== own && kept(from) === own)];
+  };
   const group = (viewer, id) => family(viewer).map((one) => rows.get(keyOf(one, id))).filter(Boolean);
 
   // When everything of an id was deleted, in server time; 0: never
@@ -27296,7 +27301,8 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
   const target = (viewer, found) => found.find((row) => !isTombstone(row) && row.adult !== "clean")
     || found.find((row) => row.viewer === viewer);
 
-  const patchSession = (viewer, id, rawId, given, { again = false } = {}) => {
+  const patchSession = (named, id, rawId, given, { again = false } = {}) => {
+    const viewer = kept(named);
     const found = group(viewer, id);
     const cut = cutOf(viewer);
     if (found.some((row) => !missing(row.deletedAt))) return "over";
@@ -27326,7 +27332,8 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
   };
 
   // rawId null: the row is named by its opaque id
-  const patchOpinion = (viewer, id, named, given) => {
+  const patchOpinion = (by, id, named, given) => {
+    const viewer = kept(by);
     const found = group(viewer, id);
     const rawId = named || found.find((row) => row.rawId)?.rawId || null;
     if (!found.length && !rawId) return false;
@@ -27352,7 +27359,8 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
   };
 
   // lines: [{ id, rawId }], the deleted one first
-  const remove = (viewer, lines) => {
+  const remove = (named, lines) => {
+    const viewer = kept(named);
     const known = group(viewer, lines[0].id).some(shared);
     let ok = true;
     lines.forEach(({ id, rawId }, at) => {
@@ -27443,7 +27451,7 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
     for (const row of [...rows.values()]) {
       if (row.rejected !== REJECT.VIEWER_DELETED) continue;
       const list = heardWay(madeOf(row));
-      if (list.includes(viewer) && record(list.at(-1)).state !== "deleted") put(row.viewer, row.id, without(row, ["rejected"]));
+      if (list.includes(viewer) && record(list[list.length - 1]).state !== "deleted") put(row.viewer, row.id, without(row, ["rejected"]));
     }
   };
 
@@ -27492,6 +27500,9 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
       const home = homeOf(row);
       put(row.viewer, row.id, null);
       const other = rows.get(keyOf(home, row.id));
+      // This server never heard of the merge (it went the other way there, or it has no room for it): it has the line
+      // where it was made, and said nothing of it because it is as it was sent
+      if (!other && !alias(madeOf(row))?.heard) put(home, row.id, { ...without(row, ["madeUnder"]), viewer: home });
       if (!other) continue;
       let out = { ...other, rawId: other.rawId ?? row.rawId ?? null };
       if (!isTombstone(other) && !isTombstone(row)) {
@@ -27546,7 +27557,7 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
     const added = [];
     queue(ops().flatMap((op) => {
       if (op.op !== "deleteAll" || missing(op.at)) return [op];
-      const times = stamped.filter((line) => op.viewers.includes(line.viewer)).flatMap((line) => [
+      const times = stamped.filter((line, i) => results[i]?.status === "accepted" && op.viewers.includes(line.viewer)).flatMap((line) => [
         line.opinionAt <= op.at ? line.serverOpinionAt : 0, line.start > 0 && line.start <= op.at ? line.serverStart : 0]);
       const serverAt = Math.max(0, ...times.filter(Boolean));
       if (!serverAt) return [op];
@@ -27842,7 +27853,8 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
 //                                           rejected: the reason is kept, unless a part was written since: every part's own
 //                                           stamp in the row's wireLine of now has to be the sent line's
 //                                           In the same transaction, with a Delete all still queued: the second one that
-//                                           sync.js (run) describes, right after it, and removeBefore with its time.
+//                                           sync.js (run) describes, right after it, and removeBefore with its time: only
+//                                           for lines that the Worker took.
 //                                           Then, still in it, when the stored cursor is prev and nothing here sent it back
 //                                           to 0: this save is all that changed, and the answer has it. So the lines in the
 //                                           results are applied as a last round with only lines and seq for upto would be, and
@@ -27888,7 +27900,7 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
 //   merged(from, to) -> Promise<void>       two viewers merged on this device: the alias, not heard, and the queued
 //                                           rekeyViewer, in one transaction. No row changes. Nothing at all when from is
 //                                           merged already, or when to leads to it: the Worker does nothing then either
-//   rehash(salt) -> Promise<void>           a new server, or a pruned account: all of this in one transaction, so an app
+//   rehash(salt, current) -> Promise<void>  a new server, or a pruned account: all of this in one transaction, so an app
 //                                           killed halfway does it again. Every row under its new opaque id, old keys
 //                                           removed. With the stored salt (sync.js, endpointChanged) the ids are the same:
 //                                           then no key is removed, and a row without a rawId stays and is sent too. Only a
@@ -27976,7 +27988,7 @@ function createDiaryStore(host, parts) {
     const request = factory.open(name, 1);
     request.onupgradeneeded = () => {
       const lines = request.result.createObjectStore("lines", { keyPath: ["viewer", "id"] });
-      for (const key of ["viewer", "madeUnder", "rejected"]) lines.createIndex(key, key);
+      for (const key of ["viewer", "madeUnder", "rejected", "adult"]) lines.createIndex(key, key);
       lines.createIndex("unsent", "unsent", { multiEntry: true });
       request.result.createObjectStore("meta", { keyPath: "key" });
     };
@@ -28167,7 +28179,8 @@ function createDiaryStore(host, parts) {
     },
     // (every row that waits for something names it in unsent)
     waiting() { return look(async (rows, _load, tx) => (await unsentRows(tx)).filter((row) => rows.waits(row)), []); },
-    pending() { return look(async (_rows, _load, tx) => (await unsentRows(tx)).filter((row) => row.classPending), []); },
+    // (not by unsent: a pull can take the last of it off a row whose class still waits)
+    pending() { return look(async (_rows, _load, tx) => (await ask(tx.objectStore("lines").index("adult").getAll("legacy"))).filter((row) => row.classPending), []); },
     async patchSession(viewer, rawId, fields, { again = false } = {}) {
       const out = await named([rawId], async (rows, load, [{ id }]) => {
         await load.ids([[viewer, id]]);
@@ -28244,7 +28257,7 @@ function createDiaryStore(host, parts) {
       return out === REFUSED ? 0 : out;
     },
     async merged(from, to) { await change((rows) => { rows.merged(from, to); }); },
-    async rehash(salt) {
+    async rehash(salt, current) {
       const by = guard(), ids = new Map();
       for (;;) {
         const wanted = new Set();
@@ -28256,7 +28269,7 @@ function createDiaryStore(host, parts) {
           if (wanted.size) return AGAIN;
           rows.rehash(salt, (rawId) => ids.get(rawId));
           return true;
-        }, { by });
+        }, { by, current });
         if (out !== AGAIN) return;
         const raws = [...wanted];
         for (let i = 0; i < raws.length; i += 500) {
@@ -28645,7 +28658,7 @@ function createDiaryRecorder(host, parts) {
     const stub = { text: text.slice(0, STUB_CHARS), ...((cut || text.length > STUB_CHARS) && { cut: true }) };
     if (one.stubs.some((had) => had.text === stub.text && !!had.cut === !!stub.cut)) return;
     if (one.stubs.length < STUBS) one.stubs = [...one.stubs, stub];
-    else one.stubs = [...one.stubs.slice(0, -1), { ...one.stubs.at(-1), cut: true }];
+    else one.stubs = [...one.stubs.slice(0, -1), { ...one.stubs[one.stubs.length - 1], cut: true }];
   };
   /** What a start or a close says of the title and the stream. */
   const heard = (one, id, { veraAdult, streamMarked, streamStub, streamStubCut }) => {
@@ -28871,7 +28884,7 @@ function createDiaryRecorder(host, parts) {
         for (const [id, one] of await parts.store.sessions()) {
           if (!alive()) return;
           const age = Math.abs(at - one.at);
-          if (open.has(id) || age <= JOIN_MS) continue;
+          if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
           if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
           if (!one.rest) {
             // (veraFinished's rule for a close whose credits aren't known)
@@ -29330,7 +29343,7 @@ function createDiaryQueue(host, parts) {
 //   reset()                account switch: synchronous
 function createDiarySync(host, parts) {
   const C = veraDiaryContract, { ALONG_LINES, UPLOAD_LINES } = C.NUMBERS;
-  const TIMEOUT = 20000, UNPACKED = 64 * 1024 * 1024;
+  const TIMEOUT = 20000, SOON = 5000, UNPACKED = 64 * 1024 * 1024;
   const MOST_REQUESTS = 400; // more than a full diary takes both ways: a server that never gets there is left alone
   const FAILED = Symbol("failed"), AGAIN = Symbol("again");
   const log = (...args) => host.log(...args);
@@ -29346,6 +29359,7 @@ function createDiarySync(host, parts) {
   let running = null; // { snapshot, over }
   let server = null; // whether the last /sync's answer had a diary; null: not known
   let failedTrips = 0, lastAt = 0, swept = "";
+  let seen = new Set(); // the viewers of the last merged list, until the diary was up to date after it
   const free = () => { trip?.done(); trip = null; };
 
   // What cloud-sync.js tells, one after the other and before the next request. Never for another account than it was told for
@@ -29377,7 +29391,8 @@ function createDiarySync(host, parts) {
     const salt = await meta("salt", "");
     if (!current()) return FAILED;
     if (answer.salt !== salt) {
-      await parts.store.rehash(answer.salt);
+      await parts.store.rehash(answer.salt, current);
+      parts.queue.room(); // (nothing is there yet, and what was full had another id)
       return AGAIN;
     }
     return { ...answer, sentAt };
@@ -29407,7 +29422,15 @@ function createDiarySync(host, parts) {
         lines: C.newestCopies(copies, { cursor, upto }), viewers, aliases, markers, upto, more: a.seq > upto,
         salt: a.salt, current: () => isCurrent(snapshot),
       });
-      return done.refused ? FAILED : done;
+      if (done.refused) return FAILED;
+      if (viewers.some((one) => one.deletedAt)) parts.queue.room();
+      // Hidden by another device, and back in the list that this one merged before it could know that
+      const back = viewers.filter((one) => ["hidden", "deleted"].includes(one.state) && seen.has(one.viewer)).map((one) => one.viewer);
+      if (back.length && isCurrent(snapshot)) {
+        viewersAre(back, false);
+        await told;
+      }
+      return done;
     }
     return broken();
   };
@@ -29423,7 +29446,7 @@ function createDiarySync(host, parts) {
     for (let n = 0; n < MOST_REQUESTS; n++) {
       const next = await parts.queue.next(UPLOAD_LINES);
       if (!current() || !on()) return false;
-      if (!next && !pull) { lastAt = host.now(); return true; }
+      if (!next && !pull) { upToDate(); return true; }
       const op = next?.ops[0], kind = op ? "op" : pull ? "pull" : "lines";
       const what = JSON.stringify(op || next?.sent);
       if (kind !== "pull" && last[kind] === what) { broken(); return false; }
@@ -29459,6 +29482,12 @@ function createDiarySync(host, parts) {
     return false;
   };
 
+  // Nothing waits, here or there
+  const upToDate = () => {
+    lastAt = host.now();
+    seen = new Set();
+  };
+
   // ---- Markers ----
 
   const markOf = async (viewer, name, device) => {
@@ -29472,7 +29501,7 @@ function createDiarySync(host, parts) {
   const isViewer = (id) => typeof id === "string" && /^[\w-]{1,40}$/.test(id); // (as the Worker asks)
   const viewersAre = (ids, gone) => then(async (alive) => {
     for (const viewer of new Set(ids.filter(isViewer))) {
-      const queued = (await meta("outbox", [])).findLast((op) => ["hideViewer", "restoreViewer"].includes(op.op) && op.viewer === viewer);
+      const queued = (await meta("outbox", [])).filter((op) => ["hideViewer", "restoreViewer"].includes(op.op) && op.viewer === viewer).pop();
       const hidden = queued ? queued.op === "hideViewer" : ["hidden", "deleted"].includes((await meta(`viewer:${viewer}`, {})).state);
       if (!alive()) return;
       if (hidden !== gone) await parts.queue.addOp({ op: gone ? "hideViewer" : "restoreViewer", viewer });
@@ -29483,8 +29512,13 @@ function createDiarySync(host, parts) {
     async along() {
       const snapshot = session().snapshot();
       if (!snapshot || !on()) return null;
-      await told;
-      if (!(await parts.store.open())) return null;
+      // (a /sync doesn't wait long for it: thousands of rows can be getting new ids)
+      let late = null;
+      const ready = await Promise.race([
+        told.then(() => parts.store.open()), new Promise((resolve) => { late = setTimeout(resolve, SOON, false); }),
+      ]);
+      clearTimeout(late);
+      if (!ready) return null;
       const [next, salt, cursor] = await Promise.all([parts.queue.next(ALONG_LINES), meta("salt", ""), meta("cursor", 0)]);
       if (!isCurrent(snapshot)) return null;
       const free = !(running && isCurrent(running.snapshot)) && !(trip && isCurrent(trip.snapshot));
@@ -29522,7 +29556,7 @@ function createDiarySync(host, parts) {
         const [cursor, waits] = [await meta("cursor", 0), await parts.queue.check()];
         if (!current()) return;
         go = waits || answer.behind === true || answer.salt !== salt || answer.seq > cursor;
-        if (!go) lastAt = host.now();
+        if (!go) upToDate();
       } catch (error) {
         log("diary: a sync's answer:", error?.name, error?.message);
       } finally {
@@ -29563,8 +29597,14 @@ function createDiarySync(host, parts) {
     },
     state() { return { on: !!session().auth() && on(), quotaFull: parts.queue.quotaFull(), lastAt }; },
 
-    viewersSeen(ids) { viewersAre(ids, false); },
-    viewersPurged(ids) { viewersAre(ids, true); },
+    viewersSeen(ids) {
+      seen = new Set(ids);
+      viewersAre(ids, false);
+    },
+    viewersPurged(ids) {
+      for (const id of ids) seen.delete(id);
+      viewersAre(ids, true);
+    },
     viewersMerged(aliases) {
       then(async (alive) => {
         for (const [from, to] of Object.entries(aliases)) if (alive() && isViewer(from) && isViewer(to)) await parts.store.merged(from, to);
@@ -29579,7 +29619,7 @@ function createDiarySync(host, parts) {
       parts.queue.room();
       then(async (alive) => {
         const salt = await meta("salt", "");
-        if (alive()) await parts.store.rehash(salt);
+        if (alive()) await parts.store.rehash(salt, alive);
         if (alive()) await parts.queue.check();
       });
     },
@@ -29606,6 +29646,7 @@ function createDiarySync(host, parts) {
       bodies = new WeakMap();
       running = null;
       server = null;
+      seen = new Set();
       failedTrips = lastAt = 0;
       swept = "";
     },
