@@ -293,9 +293,12 @@ extension ScreenTests {
             shot("player-audio-elsewhere")
             // (a tap on what plays keeps it: the one on its way is called off. Then another opens its versions)
             let spanish = app.buttons.matching(NSPredicate(format: "label == %@", "Spanish")).firstMatch
-            for _ in 0..<14 where !(spanish.exists && spanish.isHittable) { moveSheet() }
-            spanish.tap()
-            wait(for: [expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: german)], timeout: 10)
+            // (a list that still moves takes the first tap as its stop, so it may need another)
+            for _ in 0..<14 where german.exists {
+                if spanish.exists && spanish.isHittable { spanish.tap() } else { moveSheet() }
+                _ = german.waitForNonExistence(timeout: 5)
+            }
+            XCTAssertFalse(german.exists, "a tap on what plays didn't call off the one on its way")
             row("Spanish", says: "2 versions").tap()
             waitInSheet("From another copy")
             shot("player-audio-elsewhere-versions")
