@@ -141,9 +141,14 @@ describe("a run that doesn't get to the end", () => {
     assert.deepEqual([await dev.imports.importTitles(), dev.lookups.length, (await dev.lines()).length], [{ added: 20, done: true }, 320, 320]);
   });
 
-  test("a title nobody knows is a line without details after three runs, and the recorder looks again", async () => {
+  test("a title nobody knows is a line without details after three launches, and the recorder looks again", async () => {
     const dev = await device({ library: [item(FILM, 100), item("tt99999902", 100)], metas: { [FILM]: film() } }).start();
-    for (const expected of [{ added: 1, done: false }, { added: 0, done: false }, { added: 0, done: false }]) assert.deepEqual(await dev.imports.importTitles(), expected);
+    for (const added of [1, 0]) {
+      assert.deepEqual(await dev.imports.importTitles(), { added, done: false });
+      assert.deepEqual(await dev.imports.importTitles(), { added: 0, done: false }, "once a launch");
+      dev.imports.reset();
+    }
+    assert.deepEqual(await dev.imports.importTitles(), { added: 0, done: false });
     assert.deepEqual([await dev.imports.importTitles(), dev.lookups.filter((id) => id !== FILM).length], [{ added: 1, done: true }, 3]);
     const line = (await dev.lines()).find((row) => row.titleId === "tt99999902");
     assert.deepEqual([line.adult, line.seconds, (await dev.store.pending()).map((row) => row.titleId)], ["legacy", 6000, ["tt99999902"]]);
