@@ -1,8 +1,10 @@
 import { veraDiaryContract } from "./contract.js";
+import { veraFinished } from "./finished.js";
 
 // Turns playback into diary lines.
 //
-// createDiaryRecorder(host, parts). The first three are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics).
+// createDiaryRecorder(host, parts). The second and third are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics);
+// what window.__dxbi.diaryStart is told comes through plays.js.
 //   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub,
 //               streamStubCut })
 //     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
@@ -20,7 +22,8 @@ import { veraDiaryContract } from "./contract.js";
 //     playbackId of the same video and viewer. That one's entry takes the place of the old open:<playbackId> in one write.
 //     resumed: restored after a WebView restart; playedMs is then the player's own count, of the whole playback.
 //   flush() -> void
-//     Saves the open session on this device. Never uploads, never throws, and returns before it is saved.
+//     Saves the open session on this device. It is saved every 30 seconds while it plays too: nothing flushes on the web TV
+//     app, or while mpv or VLC plays on Windows. Never uploads, never throws, and returns before it is saved.
 //     store.patchSession answers:
 //       "saved"    open:<playbackId> notes that the line was saved (again), and is only taken away once the line is closed.
 //       "refused"  nothing is lost and nothing new starts. The line and its open:<playbackId> stay as they are, and the next
@@ -53,10 +56,10 @@ import { veraDiaryContract } from "./contract.js";
 // Answers are always undefined: nothing in playback may wait for the diary.
 export function createDiaryRecorder(host, parts) {
   const C = veraDiaryContract, { MIN_WATCH_SECONDS, JOIN_MS, GAVE_UP_MS, STUBS, STUB_CHARS, NAME_CHARS } = C.NUMBERS;
-  const DAY = 86400000, MISSED_MS = 30000;
+  const DAY = 86400000, MISSED_MS = 30000, SAVE_MS = 30000;
   const open = new Map(); // playbackId → what open:<playbackId> keeps (fresh, below)
   let changed = new Set(), over = new Set(), missed = new Map(), asked = new WeakMap();
-  let era = 0, told = Promise.resolve();
+  let era = 0, told = Promise.resolve(), savedAt = 0;
 
   const on = () => !!host.settings()?.watchStats;
   // One after the other, each with the time it was told at
@@ -99,8 +102,10 @@ export function createDiaryRecorder(host, parts) {
     const marked = title !== "adult" && stubs.some((stub) => host.streamAdultMarked({ title: stub.text }, meta, videoId || ""));
     return { title, marked, unsure: !marked && title !== "adult" && stubs.some((stub) => stub.cut) };
   };
+  const nameOf = (name) => (typeof name === "string" ? Array.from(name).slice(0, NAME_CHARS).join("") : "");
   const learn = (one, meta) => {
     one.facts = parts.metaFetch.facts(meta);
+    one.name ||= nameOf(meta.name);
     const said = judge(meta, one.stubs, one.videoId);
     if (!said) return;
     if (one.title !== "adult") one.title = said.title;
@@ -157,6 +162,7 @@ export function createDiaryRecorder(host, parts) {
     }
   };
   const saveOpen = async (alive) => {
+    savedAt = host.now();
     for (const id of [...changed]) {
       const one = open.get(id);
       changed.delete(id);
@@ -231,7 +237,7 @@ export function createDiaryRecorder(host, parts) {
     const [season, episode] = [whole(session.season), whole(session.episode)], numbered = season !== null && episode !== null;
     return {
       viewer: session.viewer, device: host.stats().device(), titleId: session.metaId, type: session.type,
-      name: Array.from(text(session.name)).slice(0, NAME_CHARS).join(""),
+      name: nameOf(session.name),
       videoId: text(session.videoId) === session.metaId ? "" : text(session.videoId),
       season: numbered ? season : null, episode: numbered ? episode : null,
       start: at, end: at, day: host.dayKey(new Date(at)),
@@ -276,11 +282,12 @@ export function createDiaryRecorder(host, parts) {
     diaryProgress(now) {
       const id = now?.playbackId, counts = on();
       if (!id) return;
-      then(async (at) => {
+      then(async (at, alive) => {
         const one = await find(id, at);
         if (!one) return;
         tick(id, one, at, now, counts);
         ask(id, one);
+        if (Math.abs(at - savedAt) >= SAVE_MS) await saveOpen(alive);
       });
     },
     diaryClose(end) {
@@ -311,8 +318,8 @@ export function createDiaryRecorder(host, parts) {
           if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
           if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
           if (!one.rest) {
-            // (veraFinished's rule for a close whose credits aren't known; a close was told, a retry's too)
-            if (!one.closed && !one.retry) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
+            // (a close was told, a retry's too)
+            if (!one.closed && !one.retry) one.finished ||= veraFinished(one.timeMs, one.durationMs, false, null, []);
             const answer = await saveLine(one, alive);
             if (answer === "refused" || !alive()) continue;
             ask(id, one);

@@ -203,6 +203,7 @@ final class Playback: Identifiable, PlayLaneActive {
     var otherAppOffer: OtherAppOffer?
 
     @ObservationIgnored var closeContext = StreamRetry.CloseContext()
+    @ObservationIgnored private var playedSeconds = 0
     @ObservationIgnored var suppressProgressOnClose = false
     /** Its first picture has been on screen: until then the player shows its curtain (UI/Lumi/PlayerCurtain.swift) */
     private(set) var hasEverRendered = false
@@ -1122,6 +1123,7 @@ final class Playback: Identifiable, PlayLaneActive {
         // (while the video waits for the network mpv has nothing to say, and the window's own count would go on)
         pip.refresh()
         if !paused { claimSound() }
+        if !paused, !buffering, mpv.started { playedSeconds += 1 }
         let sleepOutcome = PlayerControlsModel.tickSleepTimer(sleepTimer, playing: !paused && !buffering, elapsedSeconds: 1)
         if sleepOutcome.next != sleepTimer { sleepTimer = sleepOutcome.next }
         if sleepOutcome.shouldPause {
@@ -1839,7 +1841,8 @@ final class Playback: Identifiable, PlayLaneActive {
             online: online,
             guestInParty: isGuestInParty,
             nextTitle: nextTitle,
-            suppressProgress: suppressProgressOnClose
+            suppressProgress: suppressProgressOnClose,
+            playedMs: playedSeconds * 1000
         )
         if seekTarget != nil && mpv.started && error == nil && !ended && !suppressProgressOnClose, stremio?.ownsActive(self) == true {
             stremio?.progress(position: at, duration: length, paused: true, creditsAt: creditsAt, seek: true)

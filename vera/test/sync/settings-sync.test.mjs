@@ -1123,7 +1123,7 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
   test("the whole way: played on one device, there on the other after their next syncs", () => accounts(async (service, db, log) => {
     const make = (name) => {
       const parts = {}, io = diaryHost({
-        device: name, account: "u1", cloudSync: () => dev.cloudSync, adultTitleClass: () => "unknown", streamAdultMarked: () => false,
+        device: name, account: "u1", cloudSync: () => dev.cloudSync, adultTitleClass: () => "clean", streamAdultMarked: () => false, creditsAt: () => 0,
         search: () => ({ metaAddons: async () => [], isAdultItem: () => false, allowAdult: () => false }), addonServes: () => false, metaUrl: () => null,
         fetch: (url, init) => service.fetch(new Request(url.replace("example.test", "example"), { ...init, headers: { ...init.headers, Origin: "https://web.stremio.com" } }), service.env),
       });
@@ -1133,7 +1133,8 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
     const [phone, tv] = [make("phone"), make("tv")];
     for (const one of [phone, tv]) one.sharedSettings.start();
     await settle([phone, tv], 2);
-    phone.stats.diaryStart({ playbackId: "p", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    const path = { type: "movie", id: "tt1" };
+    phone.stats.diaryStart({ playbackId: "p", viewer: "main", selected: { stream: {}, streamRequest: { path }, metaRequest: { path } }, meta: { id: "tt1", type: "movie", name: "Film", genres: ["Drama"] } });
     phone.stats.diaryClose({ playbackId: "p", timeMs: 3000000, durationMs: 6000000, playedMs: 3000000, finished: false });
     const until = async (what, done) => { for (const end = Date.now() + 5000; !done(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, what); };
     await until("the line waits", () => phone.stats.diaryWaiting());

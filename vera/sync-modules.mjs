@@ -13,7 +13,7 @@ import { loadBrand } from "./brand.mjs";
 import { CREDENTIAL_KEYS, SHAREABLE_CREDENTIAL_KEYS } from "./core/credentials.js";
 import { SHARED_SETTINGS_JSON, SYNC_BASED_LITERAL, WORKER_REQUIRE_BASE_LITERAL } from "./core/settings-shared.js";
 import { AI_MODULES, HOST_AND_PROVIDER_MODULES, MOOD_MODULES, MOODS_WIRING, RECO_MODULES, RECO_WIRING, stripEsmSyntax } from "./module-script.mjs";
-import { STATS_BLOCKS, STATS_WIRING, STATS_WORKER_FILES } from "./stats/manifest.mjs";
+import { STATS_BLOCKS, STATS_RATINGS_WIRING, STATS_WIRING, STATS_WORKER_FILES } from "./stats/manifest.mjs";
 import { TV2_CSS_FILES, TV2_SCREEN_FILES } from "./tv2/manifest.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -78,7 +78,7 @@ const pluginModules = [
     ["vera/search/library.js", stripEsmSyntax],
     ["vera/search/index.js"],
     ...RECO_MODULES.map((rel) => [rel, stripEsmSyntax]),
-    ["vera/reco/wiring", () => RECO_WIRING],
+    ["vera/reco/wiring", () => `${RECO_WIRING}\n${STATS_RATINGS_WIRING}`],
     ...MOOD_MODULES.map((rel) => [rel, stripEsmSyntax]),
     ["vera/reco/moods-wiring", () => MOODS_WIRING],
     ["vera/sync/share.js"],
@@ -240,6 +240,7 @@ const tvAssetNext = assembleBridgeIife([
     "vera/bridge/page-history.js",
     "vera/bridge/core-hub.js",
     "vera/bridge/plugin-loader.js",
+    "vera/stats/finished.js",
     "vera/bridge/playback-session.js",
     "vera/core/adult-safety.js",
     "vera/bridge/plugin-adapter.js",
@@ -251,6 +252,7 @@ const tvAssetNext = assembleBridgeIife([
     "vera/bridge/playback/party-video.js",
     "vera/bridge/playback/core-profile.js",
     "vera/bridge/playback/next-prepared.js",
+    "vera/bridge/playback/diary.js",
     "vera/bridge/playback/retry-close.js",
     "vera/bridge/playback.js",
     "vera/core/credentials.js",

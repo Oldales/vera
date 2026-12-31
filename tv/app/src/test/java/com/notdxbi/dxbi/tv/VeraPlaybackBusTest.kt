@@ -217,6 +217,25 @@ class VeraPlaybackBusTest {
         assertEquals("one", JSONObject(PlaybackBus.takePendingClose()!!).getString("viewer"))
     }
 
+    /** The watch diary's time: the page can have slept through all of it */
+    @Test
+    fun aCloseSaysHowLongThePhoneItselfPlayed() {
+        start("p1")
+        PlaybackBus.playing(true)
+        now += 60_000
+        PlaybackBus.playing(false)
+        now += 600_000
+        PlaybackBus.playing(true)
+        now += 30_000
+        PlaybackBus.moved("p1", "Cast")
+        now += 900_000
+        PlaybackBus.closed(990_000, 2_000_000, ended = false, error = null, playbackId = "p1", veraTarget = "Cast")
+        assertEquals("paused and on the TV don't count", 90_000L, JSONObject(PlaybackBus.takePendingClose()!!).getLong("veraNativePlayedMs"))
+        start("p2")
+        PlaybackBus.closed(1, 2, ended = false, error = null, playbackId = "p2")
+        assertEquals(0L, JSONObject(PlaybackBus.takePendingClose()!!).getLong("veraNativePlayedMs"))
+    }
+
     @Test
     fun aCastsCloseSaysWhereItPlayed() {
         start("p1")

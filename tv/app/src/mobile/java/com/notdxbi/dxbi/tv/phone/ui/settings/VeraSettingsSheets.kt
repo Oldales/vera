@@ -561,6 +561,43 @@ internal fun VaultSheet(
     }
 }
 
+/** What Delete all history says when the page's [answer] isn't a yes; empty when it's done */
+internal fun deleteHistoryError(answer: String?): String = when {
+    answer == null -> "Vera isn't ready yet. Try again in a moment."
+    runCatching { org.json.JSONObject(answer).optBoolean("ok") }.getOrDefault(false) -> ""
+    else -> "Vera couldn't delete it. Try again in a moment."
+}
+
+/** Delete all history: this profile's stats, on every device. It stays open until it's done. */
+@Composable
+internal fun DeleteHistorySheet(error: String, busy: Boolean, onDismiss: () -> Unit, onDelete: () -> Unit) {
+    SettingSheet(onDismiss) {
+        // (large text: the buttons stay in reach)
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = VeraSpace.sm)) {
+            Text("Delete all history?", color = Dx.Text, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+            for (words in listOf(
+                "Everything Vera has counted for this profile is deleted on all your devices: what you watched and for how long, and the likes and dislikes kept with it.",
+                "Your Stremio library and Continue Watching stay as they are. This can't be undone.",
+            )) Text(words, color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 10.dp))
+            if (error.isNotEmpty()) Text(error, color = VeraTokens.DestructiveSoft, style = LineStyle, modifier = Modifier.padding(top = 10.dp))
+            Spacer(Modifier.height(10.dp))
+            WideSheetButton(if (busy) "Deleting…" else "Delete all history", VeraTokens.DestructiveFill, androidx.compose.ui.graphics.Color.White, !busy, onDelete)
+            WideSheetButton("Cancel", VeraTokens.ButtonRaised, Dx.Text, !busy, onDismiss)
+        }
+    }
+}
+
+/** A button over the sheet's whole width, for a question with one serious answer */
+@Composable
+private fun WideSheetButton(label: String, fill: androidx.compose.ui.graphics.Color, ink: androidx.compose.ui.graphics.Color, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.padding(top = 10.dp).fillMaxWidth().heightIn(min = 48.dp).veraPress(0.982f, enabled = enabled).graphicsLayer { alpha = if (enabled) 1f else .45f }
+            .clip(RoundedCornerShape(10.dp)).background(fill).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = VeraSpace.lg, vertical = VeraSpace.sm),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, color = ink, style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)) }
+}
+
 /** Delete my data: what goes, then what happened. It stays open while the server is asked. */
 @Composable
 internal fun DeleteDataDialog(

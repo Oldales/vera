@@ -43,6 +43,7 @@ async function world(body, options = {}) {
       },
     });
     const parts = {};
+    parts.opinions = { copyOnce() {} };
     parts.recorder = { closeStale: async () => { dev.stale = (dev.stale || 0) + 1; } };
     parts.store = createDiaryStore(io.host, parts);
     parts.queue = createDiaryQueue(io.host, parts);

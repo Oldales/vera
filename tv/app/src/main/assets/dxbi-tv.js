@@ -83,9 +83,11 @@ const HOST_METHODS = Object.freeze({
  * Fields of a close (takePendingClose) that only some hosts send: the page must work without them.
  * veraHeard: the language of the sound that played at the end when it came from another copy, by the name streams go by
  * ("French", "Portuguese (Brazil)"). Left out when it was the video's own, or isn't known.
+ * veraNativePlayedMs: how long the player itself played, for a page that slept or restarted meanwhile.
  */
 const CLOSE_OPTIONAL_FIELDS = Object.freeze({
   veraHeard: Object.freeze({ android: true, ios: false }),
+  veraNativePlayedMs: Object.freeze({ android: true, ios: true }),
 });
 
 /**
@@ -1224,12 +1226,34 @@ function createPluginHost({
     loadPlugin,
   };
 }
+  /* VERA:MODULE vera/stats/finished.js */
+// Whether a video was watched to its end: one rule for the page's playback (vera/bridge/playback-session.js) and the watch
+// diary (recorder.js, plays.js).
+
+const VERA_CREDITS_SLACK_MS = 10000;
+
+// Vera (REV 140): finished, as a close counts it (marked watched, Continue Watching moves on): played to the end; at
+// 90% or more (Stremio's own line: past it, its core starts the episode over next time, so it must be marked too); or
+// closed in the credits, or in the 10 s before them (left as they start: the credit times are a few seconds off, and
+// the page's and the player's can differ, so either counts). A credits time counts only in the second half and 5 s or
+// more before the end (REV 131: an end-of-file marker or one near the start would mark a barely started episode watched);
+// the slack is at most 2% of the video and the close itself past half way, so a short clip isn't watched at its start.
+function veraFinished(timeMs, durationMs, ended, error, creditsAt) {
+  if (error) return false;
+  if (ended) return true;
+  if (!(durationMs > 0) || !(timeMs > 0)) return false;
+  if (timeMs >= durationMs * 0.9) return true;
+  return (Array.isArray(creditsAt) ? creditsAt : [creditsAt]).some((sec) => {
+    const c = Number(sec) * 1000;
+    return c > durationMs * 0.5 && c <= durationMs - 5000 && timeMs > durationMs * 0.5 &&
+      timeMs >= c - Math.min(VERA_CREDITS_SLACK_MS, durationMs * 0.02);
+  });
+}
   /* VERA:MODULE vera/bridge/playback-session.js */
 // Pure Playback Session State Machine & Classifiers for Android TV, Android Phone, and iOS.
 // Zero DOM/window dependencies; directly importable in Node tests and bundled into dxbi-tv.js.
 // Replaces the former window-global resume and start-at-zero handoff flags.
 
-const VERA_CREDITS_SLACK_MS = 10000;
 const VERA_SPARE_START_ZERO_TTL_MS = 30000;
 
 const PLAYBACK_PHASES = Object.freeze([
@@ -1388,24 +1412,6 @@ function classifyCloseOutcome({ error, veraFailed, veraResumed, veraRendered, pl
   const closeTransient = closeFailed && transient;
   const kind = closeFailed && !transient ? failureKind(veraFailed, error) : "";
   return { linkError, transient, lateDrop, played10, closeFailed, closeTransient, kind };
-}
-
-// Vera (REV 140): finished, as a close counts it (marked watched, Continue Watching moves on): played to the end; at
-// 90% or more (Stremio's own line: past it, its core starts the episode over next time, so it must be marked too); or
-// closed in the credits, or in the 10 s before them (left as they start: the credit times are a few seconds off, and
-// the page's and the player's can differ, so either counts). A credits time counts only in the second half and 5 s or
-// more before the end (REV 131: an end-of-file marker or one near the start would mark a barely started episode watched);
-// the slack is at most 2% of the video and the close itself past half way, so a short clip isn't watched at its start.
-function veraFinished(timeMs, durationMs, ended, error, creditsAt) {
-  if (error) return false;
-  if (ended) return true;
-  if (!(durationMs > 0) || !(timeMs > 0)) return false;
-  if (timeMs >= durationMs * 0.9) return true;
-  return (Array.isArray(creditsAt) ? creditsAt : [creditsAt]).some((sec) => {
-    const c = Number(sec) * 1000;
-    return c > durationMs * 0.5 && c <= durationMs - 5000 && timeMs > durationMs * 0.5 &&
-      timeMs >= c - Math.min(VERA_CREDITS_SLACK_MS, durationMs * 0.02);
-  });
 }
 
 // Pure decision helper for veraContinueCheck (REV 67 / REV 140).
@@ -2229,7 +2235,7 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
       const dx = window.__dxbi;
       if (window.__dxbiEngine && dx && dx.statsPlayed) dx.statsPlayed(seconds);
     },
-    // The watch diary's input (vera/stats/recorder.js). Nothing calls these yet
+    // The watch diary's input (vera/stats/plays.js)
     diaryStart: (session) => { window.__dxbi?.diaryStart?.(session); },
     diaryProgress: (tick) => { window.__dxbi?.diaryProgress?.(tick); },
     diaryClose: (end) => { window.__dxbi?.diaryClose?.(end); },
@@ -3948,6 +3954,56 @@ function createNextPreparer({
       preparedUsable(entry, { ...nowFor(pending, pending.hash), playbackId: entry.playbackId }),
   };
 }
+  /* VERA:MODULE vera/bridge/playback/diary.js */
+// The watch diary's input from the native players (vera/stats/plays.js has the page's side): a playback starts, goes on and
+// closes. Nothing in playback waits for it, and none of it decides anything here.
+// Longer between two reports, and the page or the phone slept
+const TICK_GAP_MS = 15000;
+
+/** What was played since the last report (WatchDiarySpec.lean, playedSince). moved: how far the place went on. */
+function playedSince({ passed, moved, paused, cast }) {
+  const both = Math.max(0, Math.min(passed, moved));
+  if (passed >= TICK_GAP_MS) return cast ? both : 0;
+  return paused ? both : Math.max(0, passed);
+}
+
+function createPlaybackDiary({ api, now = Date.now } = {}) {
+  const tell = (what, about) => {
+    try { api.diagnostics[what](about); } catch (err) { console.warn("[Vera] the watch diary", err); }
+  };
+  const count = (active, timeMs, paused) => {
+    const last = active.diary || { ms: 0, playingSince: 0, timeMs };
+    const at = now(), passed = last.playingSince ? Math.max(0, at - last.playingSince) : 0;
+    const ms = last.ms + playedSince({ passed, moved: timeMs - last.timeMs, paused, cast: active.veraTarget === "Cast" });
+    active.diary = { ms, playingSince: paused ? 0 : at, timeMs };
+    return ms;
+  };
+
+  return {
+    /** Handed to the player. state: Stremio's, or the one a prepared episode was started from. */
+    started(playback, state) {
+      const meta = state?.metaItem?.type === "Ready" ? state.metaItem.content : null;
+      tell("diaryStart", { playbackId: playback.playbackId, viewer: playback.viewer, selected: state?.selected, meta });
+    },
+    progress(active, timeMs, durationMs, paused) {
+      tell("diaryProgress", { playbackId: active.playbackId, timeMs, durationMs, playedMs: count(active, timeMs, !!paused) });
+    },
+    /**
+     * The player closed. [closing]: the page's own playback, null when it had let go of it. playerMs: how long the player
+     * itself says it played. It is over when it was watched to the end. If not, the same video goes on in the same line
+     * for ten minutes: another stream or quality, the TV, or a short break (WatchDiarySpec.lean, joins).
+     */
+    closed({ closing, playbackId, timeMs, durationMs, ended, error, switched, playerMs = 0, creditsAt = [] }) {
+      const pageMs = closing ? count(closing, timeMs, !closing.diary?.playingSince) : 0;
+      const longer = playerMs > pageMs;
+      const finished = !switched && veraFinished(timeMs, durationMs, ended, error, creditsAt);
+      tell("diaryClose", {
+        playbackId, durationMs, ...(error ? {} : { timeMs }), finished, retry: !finished,
+        ...(longer ? { playedMs: playerMs, resumed: true } : closing ? { playedMs: pageMs } : {}),
+      });
+    },
+  };
+}
   /* VERA:MODULE vera/bridge/playback/retry-close.js */
 // Automatic stream retry, Continue Watching verification, and the 5-step closeHandoff state machine.
 
@@ -4069,6 +4125,7 @@ function createRetryCloseController({
   handOverRefused = () => {},
   takePrepared = () => null,
   coreArrived = async () => {},
+  diary = null,
   loc,
   hist,
   nav,
@@ -4465,7 +4522,7 @@ function createRetryCloseController({
     if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
   }
 
-  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null) {
+  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null, playerMs = 0) {
     const tok = Number(nextToken) || 0;
     // (where it played last, not where it began: a cast picked up on the phone goes on there)
     const isCastClose = veraTarget === "Cast";
@@ -4508,6 +4565,13 @@ function createRetryCloseController({
     try {
       const logPlayback = closing?.hash === hash && playbackId && closing.playbackId === playbackId ? closing : null;
       veraLogPlayerClose(logPlayback, veraRendered, !!(error || veraFailed || veraLogCode), veraLogCode);
+      // (the line is its viewer's and that video's, wherever the page is by now)
+      if (playbackId && !logPlayback?.pending) {
+        diary?.closed({
+          closing: logPlayback, playbackId, timeMs, durationMs, ended, error, switched: !!veraSwitch,
+          playerMs: Number(playerMs) || 0, creditsAt: [logPlayback?.creditsAt, logPlayback?.veraPlayerCreditsAt],
+        });
+      }
       if (PHONE && logPlayback && typeof setTimeout === "function") setTimeout(() => api.engine.repush(["continue_watching_preview"]), 1500);
       const current = () => session.isActive(closing) && loc.hash === hash &&
         mayWrite(closing) && !closing.takenBack &&
@@ -5005,7 +5069,10 @@ function createPlaybackHandoff({
     clearTimeout(timer);
   }
 
+  const diary = createPlaybackDiary({ api });
+
   const { closeHandoff } = createRetryCloseController({
+    diary,
     tv,
     native,
     api,
@@ -5334,6 +5401,7 @@ function createPlaybackHandoff({
       if (ahead) playback.veraNextPrepared = true;
     }
     session.promotePlaying(nextHandoff);
+    diary.started(nextHandoff, state);
     pending.prepared = nextHandoff;
     tv.partyVideo = new NativeVideo(playback.playbackId, hash, videoId);
     resetPartySeen();
@@ -5373,6 +5441,7 @@ function createPlaybackHandoff({
       active.veraPlayedMs = (active.veraPlayedMs || 0) + (now - playingSince);
     }
     active.playingSince = paused ? 0 : now;
+    diary.progress(active, timeMs, durationMs, paused);
     silenceWebPlayer();
     if (active.coreLate) {
       watchCore(active);
@@ -5426,7 +5495,7 @@ function createPlaybackHandoff({
       const veraResumed = active?.playbackId === c.playbackId
         ? active.veraResume || session.takePendingResume(c.hash) || veraRestoreResume(active, c)
         : null;
-      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget, veraOfferOf(c));
+      closeHandoff(c.timeMs, c.durationMs, c.ended, c.error, c.next, c.veraSwitch, veraResumed, c.hash, c.playbackId, c.veraFailed, c.veraRendered, c.veraLogCode, c.nextToken || 0, c.veraTarget, veraOfferOf(c), c.veraNativePlayedMs);
     } catch (err) {
       console.warn("[dx.bi TV] couldn't read how the player closed", err);
     }
@@ -5536,7 +5605,7 @@ function createPlaybackHandoff({
       session.finishRestoring();
       if (closed) {
         stopPartyPoll();
-        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0, info.veraTarget, veraOfferOf(info));
+        told = closeHandoff(info.timeMs, info.durationMs, info.ended, info.error, info.next, info.veraSwitch, veraRestoreResume(restored, info), info.hash, info.playbackId, info.veraFailed, info.veraRendered, info.veraLogCode, info.nextToken || 0, info.veraTarget, veraOfferOf(info), info.veraNativePlayedMs);
       } else {
         tv.partyVideo = new NativeVideo(info.playbackId, info.hash, info.videoId);
         startPartyPoll();

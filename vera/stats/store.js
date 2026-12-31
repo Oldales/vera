@@ -246,6 +246,7 @@ import { createDiaryRows } from "./rows.js";
 //                                           pulled record's. A tombstone stays as it is, a clear on it too. Whenever it
 //                                           takes a session or an opinion that was unsent off a row with a seq, the
 //                                           cursor goes back to 0 (apply says why)
+//   cutOf(viewer) -> Promise<number>        until when everything of the viewer was deleted (Delete all), in server time; 0: never
 //   merged(from, to) -> Promise<void>       two viewers merged on this device: the alias, not heard, and the queued
 //                                           rekeyViewer, in one transaction. No row changes. Nothing at all when from is
 //                                           merged already, or when to leads to it: the Worker does nothing then either
@@ -607,6 +608,8 @@ export function createDiaryStore(host, parts) {
       });
       return out === REFUSED ? 0 : out;
     },
+    /** Everything of the viewer until then was deleted, in server time; 0: never. */
+    cutOf(viewer) { return look((rows) => Math.max(0, ...rows.family(viewer).map((id) => rows.cutOf(id))), 0); },
     async merged(from, to) { await change((rows) => { rows.merged(from, to); }); },
     async rehash(salt, current) {
       const by = guard(), ids = new Map();

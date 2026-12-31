@@ -71,6 +71,13 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
 - `vera/bridge/contract.js` is checked against Android `Bridge.kt` and iOS `Page.swift`. Playback handoff runs over the
   single `vera/bridge/playback-session.js` state machine.
+- **The watch diary** (`vera/stats/`, `WatchDiarySpec.lean`) keeps a line for every playback of five minutes or more, on the
+  device first (`store.js`: IndexedDB, one per account) and along with `/sync` (`sync.js`, never a timer of its own). A player only
+  tells `vera/bridge/playback/diary.js`: started, progress, closed, with the time it really played (`veraNativePlayedMs`).
+  Every other rule (`contract.js` has them) sits in `rows.js`, `recorder.js` and `plays.js`. Each file gets `(host, parts)` from
+  `vera/stats/manifest.mjs`, which also says where it goes in the plugin; read a host value when it's used, never while the
+  plugin loads. Only a line whose title and stream are known not to be 18+ leaves the device. The old numbers (`legacy.js`) go on
+  beside it, and *Your stats* still shows those.
 - **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
   (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
   it, after the last `await`. That answer is there at once: the write is dropped only when the core is known to be on
@@ -533,7 +540,7 @@ the same so installed apps keep updating.
 - **Sync (`tools/profile-sync/`):** Cloudflare Worker + D1 for profiles, settings, moods, watch stats, Share your setup
   and encrypted key sync. Before changing sync request headers, body fields, D1 queries, or adding version/platform
   counts, read [tools/profile-sync/README.md](tools/profile-sync/README.md) (an account is one row of `sync_accounts` and a
-  save writes only that row: `SyncStoreSpec.lean`; the watch diary, which no app uses yet, is packed into few rows: `DiaryStoreSpec.lean`; keep client requests CORS-simple via
+  save writes only that row: `SyncStoreSpec.lean`; the watch diary is packed into few rows: `DiaryStoreSpec.lean`; keep client requests CORS-simple via
   `text/plain` JSON body fields and keep any aggregate counts out of D1); what it stores is in [PRIVACY.md](PRIVACY.md).
 - **Catalog (`tools/catalog-builder/`, `tools/catalog-worker/`):** the multi-database catalog behind Browse, Highest
   Rated, Hidden Gems, Collections and vector Moods, plus daily static edge shards (`vera-catalog-static`,

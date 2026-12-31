@@ -972,6 +972,35 @@ def restartAfterDelete (o : Session) (now : Nat) : Session :=
 theorem restart_has_new_id (o : Session) (now : Nat) : (restartAfterDelete o now).start ≠ o.start := by
   simp only [restartAfterDelete]; omega
 
+/-! What one report of the native player adds (`playedSince` in `vera/bridge/playback/diary.js`, in milliseconds). `passed`:
+    since the last report, `moved`: how far the place went on, 0 when it went back. -/
+
+def tickGap : Nat := 15000
+
+/-- A gap of 15 s and more is a phone that slept: only a TV can have played on meanwhile, and its place says how long. A
+    report of a pause comes some time after it, and there the place says it too. -/
+def playedSince (passed moved : Nat) (paused cast : Bool) : Nat :=
+  if tickGap ≤ passed then (if cast then min passed moved else 0) else if paused then min passed moved else passed
+
+/-- Never more than the time that passed, whatever is skipped to. -/
+theorem never_more_than_passed (p m : Nat) (paused cast : Bool) : playedSince p m paused cast ≤ p := by
+  unfold playedSince; split <;> split <;> omega
+
+example : playedSince 5000 5000 false false = 5000 ∧ playedSince 5000 3600000 true false = 5000 ∧
+    playedSince 600000 600000 false false = 0 ∧ playedSince 600000 590000 false true = 590000 ∧
+    playedSince 600000 0 true true = 0 := by decide
+
+/-- The close: the page counted `page`, the player itself `player` (0 when it doesn't say, or played on a TV). The recorder
+    adds what the player has more. -/
+def atClose (page player : Nat) : Nat := page + (player - page)
+
+/-- So a page that slept or restarted loses nothing, and nothing counts twice. -/
+theorem close_takes_the_longer (page player : Nat) : atClose page player = max page player := by
+  unfold atClose; omega
+
+theorem close_within_the_time (page player time : Nat) (h : page ≤ time) (h' : player ≤ time) : atClose page player ≤ time := by
+  rw [close_takes_the_longer]; omega
+
 -- ---------------------------------------------------------------------------
 -- 8. Finished, gave up, dropped
 -- ---------------------------------------------------------------------------

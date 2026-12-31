@@ -8,9 +8,10 @@ export function createSignalStore(deps = {}) {
   const veraTaste = deps.taste;
   const veraWatch = deps.watch;
   return {
-    // fn({ viewer, title, kind, rating, stamp }), called after a like or dislike is saved (vera/stats/opinions.js).
-    // Stub: nothing sets one, and it isn't called yet
-    setRatingListener(_fn) {},
+    // fn({ viewer, title: { id, type, name }, kind, rating, stamp }), called after a like or dislike, or a clear of one, is
+    // saved (vera/stats/opinions.js). rating: what the title has now
+    ratingListener: null,
+    setRatingListener(fn) { this.ratingListener = typeof fn === "function" ? fn : null; },
 
     SIGNAL_TTL: 60 * 86400000,
     SIGNAL_MAX: 400,
@@ -111,7 +112,11 @@ export function createSignalStore(deps = {}) {
       if (!this.saveForYouSignals(sigStore) || !map[id]) return failed;
       this.shareForYouSignalsSoon(cur.id, key);
       const next = kind === "clearLike" ? "like" : kind === "clearDislike" ? "dislike" : null;
-      return { ok: true, changed: true, rating: next ? (next === rating ? "" : rating) : kind, ignored };
+      const left = next ? (next === rating ? "" : rating) : kind;
+      const stamp = kind === "clearLike" ? rec.clearedLikeAt : kind === "clearDislike" ? rec.clearedDislikeAt : kind === "like" ? rec.likedAt : rec.dislikedAt;
+      const title = { id, type: rec.type || merged.type || "", name: rec.name || merged.name || "" };
+      try { this.ratingListener?.({ viewer: cur.id, title, kind, rating: left, stamp }); } catch (error) { console.warn("[Vera] a rating's listener", error); }
+      return { ok: true, changed: true, rating: left, ignored };
     },
     // Record per-profile Home row impressions (session-bucketed every 2h) and title-page dwell time
     noteForYouSignal(viewerId, payload) {

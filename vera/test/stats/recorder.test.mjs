@@ -121,6 +121,22 @@ describe("one playback", () => {
     assert.deepEqual([line.seconds, line.end], [600, T + 10 * M]);
   }));
 
+  test("it is saved every half a minute while it plays, whether or not anything flushes", with_(async (dev) => {
+    dev.open("p1");
+    let played = dev.play("p1", 6 * M);
+    await dev.quiet();
+    const seconds = async () => (await dev.lines()).map((line) => line.seconds);
+    const [first] = await seconds();
+    assert.ok(first >= 330 && first <= 360, `${first} s`);
+    played = dev.play("p1", 5 * M, { from: played });
+    await dev.quiet();
+    assert.ok((await seconds())[0] >= first + 270);
+    await dev.start(); // (the app was killed: at most half a minute is gone)
+    dev.clock += 11 * M;
+    await dev.rec.closeStale();
+    assert.ok((await seconds())[0] >= 630);
+  }));
+
   test("a flush saves it while it plays, and what comes after the close is ignored", with_(async (dev) => {
     dev.open("p1");
     let played = dev.play("p1", 6 * M);
@@ -183,7 +199,7 @@ describe("one playback", () => {
     dev.rec.diaryClose({ playbackId: "p1", playedMs: -5, timeMs: "x" });
     await dev.quiet();
     const [line] = await dev.lines();
-    assert.deepEqual([line.seconds, line.name, "duration" in line, "season" in line], [600, "", false, false]);
+    assert.deepEqual([line.seconds, line.name, "duration" in line, "season" in line], [600, "Film", false, false], "(its name from the title's details)");
   }));
 });
 
@@ -436,7 +452,7 @@ describe("a line that is over while it plays", () => {
       await dev.flush();
       const [{ rawId }] = await dev.lines();
       await dev.store.remove("main", [rawId]);
-      played = dev.play(`p${retry}`, M, { from: played });
+      played = dev.play(`p${retry}`, 20 * S, { from: played }); // (less than the time between two saves)
       dev.close(`p${retry}`, played, { retry });
       await dev.quiet();
       assert.deepEqual([await dev.lines(), await dev.entries()], [[], []]);
