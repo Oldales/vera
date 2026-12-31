@@ -52,13 +52,14 @@ import { syncPack } from "../sync/pack.js";
 //                                                 When a Delete all is answered the cursor goes back to 0 (store.opDone).
 //                                                 While it was queued it counted with a guessed skew, and can have taken a
 //                                                 newer line of another device that was pulled in the meantime
-//                                                 why: "sync" (heard) | "page" (Stats, or an edit there). "page" doesn't wait
+//                                                 why: "sync" (heard) | "edit" (on Stats) | "page" (Stats opens). "page" doesn't wait
 //                                                 for the backoff. true: all of it is done. Called during a run it is that run
 //   marker(viewer, name, device?) -> Promise<number>
 //                                                 when it was set, 0 when it wasn't: store meta, else the mark in the outbox
 //                                                 (its time + skew). A viewer others were merged into: 0 until all of those ids
 //                                                 have it, then the latest of them.
 //                                                 device: for the cutover, which is one per device
+//   ownMarker(viewer, name) -> Promise<number>    the same for this id alone, whoever was merged into it
 //   mark(viewer, name, device?) -> Promise<{ at, first }>
 //                                                 one operation for the outbox, which is enough for marker(). first: this device
 //                                                 didn't know of one (another can have set it earlier). at 0: it wasn't kept
@@ -232,6 +233,7 @@ export function createDiarySync(host, parts) {
   const upToDate = () => {
     lastAt = host.now();
     parts.opinions.copyOnce(host.viewers().current()?.id);
+    parts.imports.importTitles();
   };
 
   // ---- Markers ----
@@ -332,6 +334,7 @@ export function createDiarySync(host, parts) {
       const times = await Promise.all((await parts.store.family(viewer)).map((id) => markOf(id, name, device)));
       return times.every(Boolean) ? Math.max(0, ...times) : 0;
     },
+    ownMarker(viewer, name) { return markOf(viewer, name); },
     async mark(viewer, name, device) {
       const there = await markOf(viewer, name, device);
       if (there) return { at: there, first: false };

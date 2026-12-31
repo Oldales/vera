@@ -390,14 +390,14 @@ describe("a split series", () => {
     assert.deepEqual(only(s.liked, "id", "name"), [["tt1", "Power Rangers"]]);
   });
 
-  rule("story", "its binge has the split's own episode and the merged show's with the same numbers", () => {
+  rule("story", "its binge has the split's own episode, without a number, and the merged show's", () => {
     const { slides } = createStatsStory({}, {}).build(input({ lines: shown([...lines, ...lines.map((l) => ({ ...l, id: hex() }))]) }), 2026);
-    assert.deepEqual(slides.find((s) => s.kind === "binge").episodes, [seventh(1), seventh(2), episode(3), episode(3)]);
+    assert.deepEqual(slides.find((s) => s.kind === "binge").episodes, [seventh(1), seventh(2), { season: null, episode: null }, episode(3)]);
   });
 
   rule("history", "it is one row a day, with the merged show's seasons and episodes", () => {
     const { rows } = createStatsHistory({}, {}).build(input({ lines: shown(lines) }), {});
     assert.deepEqual(only(rows, "id", "name", "seconds"), [["tt1", "Power Rangers", 6000]]);
-    assert.deepEqual(only(rows[0].lines, "id", "season", "episode"), lines.map((l, i) => [l.id, ...[[7, 1], [7, 1], [7, 2], [1, 3], [1, 3]][i]]));
+    assert.deepEqual(only(rows[0].lines, "id", "season", "episode"), lines.map((l, i) => [l.id, ...[[7, 1], [7, 1], [7, 2], [null, null], [1, 3]][i]]));
   });
 });

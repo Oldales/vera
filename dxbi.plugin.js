@@ -26467,8 +26467,9 @@ function veraLogText(kind, code, details) {
 // BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone). Frozen with the approved mockups; the expected
 // answers for their sample diary are vera/test/fixtures/stats-answers.json, and what that can't show is in
 // vera/test/stats/answers-rules.test.mjs. null: it failed, and the page offers Try again.
-//   title    { id, type, name }: the title's id, the merged show's for a split series, and then its name, seasons and
-//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id
+//   title    { id, type, name, poster? }: the title's id, the merged show's for a split series, and then its name, seasons and
+//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id; poster is its address when the
+//            id isn't "tt…" and it is known by now (gather.js)
 //   day      "YYYY-MM-DD" on this device's clock, as a line's day. Times are ms, durations whole seconds
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
@@ -26507,7 +26508,7 @@ function veraLogText(kind, code, details) {
 //     habits       { hours: [24], weekdays: [7], binge?, again }, in seconds, of lines only. weekdays starts at weekStart, and a
 //                  line's weekday is its day's. hours: its seconds counted on from its start, as if it was never paused
 //       binge      { id, day, episodes, seconds }: the most episodes of one show in one run, 3 or more. A run: its lines of
-//                  one day, finished or not, each starting less than 30 minutes after the one before ended. episodes: the
+//                  one day, finished or not, each starting less than 30 minutes after all those before it ended. episodes: the
 //                  different ones; seconds: of all its lines. Of equal runs the first
 //       again      [id]: films finished more than once, in any year, the last time in this one. Oldest last time first
 //     dropped      [{ ...title, last, seconds }] for a film, [{ ...title, last, watched, aired }] for a show, newest first, in
@@ -26526,7 +26527,8 @@ function veraLogText(kind, code, details) {
 //       opinion    the newest one given on these lines, left out when that is a clear: the thumb. rating: the title's own now,
 //                  "like", "dislike" or ""; null: it can't have one here (a Kids viewer, or an id that isn't "tt…"), and then
 //                  there's no opinion
-//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film
+//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film, and
+//                  for an episode of a split that the merged show doesn't have
 //     days         { day: seconds } for the days in rows, the whole day, also when its rows go on in the next answer
 //     next         "" when there is no more. Only this file's callers read it as anything but a text to hand back
 //     watches      how many lines Delete all would delete: every one with a start, also what the filters leave out
@@ -26535,8 +26537,8 @@ function veraLogText(kind, code, details) {
 //     hidden       [title], the ids in statsHidden, by name, but none that another filter leaves out (api.js): an 18+ title's name
 //                  isn't here with 18+ off. One for each show, also when two of its ids are stored.
 //                  Only the id is stored: one that nothing here knows has name "" and type "movie",
-//                  because phone.veraKeep drops a title without a type and then it could never be shown again. A Kids viewer
-//                  doesn't get such a one: nothing can judge it
+//                  because phone.veraKeep drops a title without a type and then it could never be shown again. With 18+ off,
+//                  and for a Kids viewer, such a one isn't here: nothing can judge it, and its id leads to a picture
 //   statsStory({ year })
 //     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from STORY_FROM
 //                  of that year to STORY_TO of the next, both days too.
@@ -26613,7 +26615,8 @@ const veraDiaryContract = (() => {
   const SOURCES = Object.freeze(["vera", "estimated", "opinion"]);
   const OPINIONS = Object.freeze(["like", "dislike", ""]);
   const CLASSES = Object.freeze(["clean", "adult", "legacy"]);
-  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device. The apps don't set it: legacy.js, veraCutover, keeps it with the old stats)
+  // removed: the import was taken away (Remove), so what another device was still adding goes there too. cutover: per device
+  const MARKERS = Object.freeze({ IMPORT: "import", REMOVED: "removed", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: The apps don't set it: legacy.js, veraCutover, keeps it with the old stats)
   const VIEWER_STATES = Object.freeze(["hidden", "restored", "deleted"]);
   const OPS = Object.freeze(["upload", "pull", "deleteAll", "rekeyViewer", "hideViewer", "restoreViewer", "mark"]);
   const REJECT = Object.freeze({
@@ -27732,7 +27735,9 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
 //             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
 //             series-merge       which shows are seasons of another one: id -> { verdict, until } (series-merge-client.js)
 //             poster:<titleId>   the poster cache
-//             class:<titleId>    "clean" or "adult": what the details of a title with an old total said (import.js, legacyLines)
+//             old-titles         { titleId: { adult: "clean" or "adult", year, cast, … } }: what the details of the titles with
+//                                an old total said (import.js, legacyLines)
+//             import:<viewer>    { titleId: "done", or how many runs couldn't look it up }, while an import isn't finished
 //
 // THE ROWS OF ONE LINE
 // Two viewers that are merged stay two sets of rows here. The aliases say which are read together: the rows of one id whose
@@ -27910,13 +27915,15 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
 //                                           which can come before the next pull. A hide or restore: the id's
 //                                           record says hidden or restored, until a pull brings the Worker's. A mark: the
 //                                           marker gets answer.at. An app killed before it sends the operation again
-//   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
+//   remove(viewer, ...deletes) -> Promise<boolean>    all of them in one transaction, or none. Each is a list of raw ids, like
+//                                           the patches: turns rows into tombstones, and writes one
 //                                           for an id with no row yet. The first is the deleted line, which can have
 //                                           several rows, the others what it covers (the estimated ids: import.js,
 //                                           tombsForLine). Each row of those ids is veraDiaryContract.written(row,
 //                                           "delete", …), and judged on its own: its tombstone is local only when no
 //                                           server can have the deleted line or the id's own row: neither is clean, has a
-//                                           seq, or has a deletedAt without local
+//                                           seq, or has a deletedAt without local. An id that several lines cover: of any
+//                                           of them, whatever their order (WatchDiarySpec, deletes_together)
 //   reclassify(viewer, rawId, adult) -> Promise<boolean>    each live row of the line. One that a server can have, clean or
 //                                           with a seq, and that isn't clean after all: a tombstone that is sent
 //                                           under its id, and the row as it was under rawAgain(rawId), with class adult, no
@@ -28276,10 +28283,12 @@ function createDiaryStore(host, parts) {
     },
     family(viewer) { return look((rows) => rows.family(viewer), [viewer]); },
     async addOp(op) { return (await change((rows) => { rows.addOp(op); return true; })) === true; },
-    async remove(viewer, rawIds) {
-      const out = await named(rawIds, async (rows, load, lines) => {
+    async remove(viewer, ...deletes) {
+      const out = await named(deletes.flat(), async (rows, load, lines) => {
         await load.ids(lines.map(({ id }) => [viewer, id]));
-        return rows.remove(viewer, lines);
+        let from = 0;
+        for (const { length } of deletes) if (!rows.remove(viewer, lines.slice(from, from += length))) return REFUSED;
+        return true;
       });
       return told(out, viewer) === true;
     },
@@ -29630,13 +29639,14 @@ function createDiaryQueue(host, parts) {
 //                                                 When a Delete all is answered the cursor goes back to 0 (store.opDone).
 //                                                 While it was queued it counted with a guessed skew, and can have taken a
 //                                                 newer line of another device that was pulled in the meantime
-//                                                 why: "sync" (heard) | "page" (Stats, or an edit there). "page" doesn't wait
+//                                                 why: "sync" (heard) | "edit" (on Stats) | "page" (Stats opens). "page" doesn't wait
 //                                                 for the backoff. true: all of it is done. Called during a run it is that run
 //   marker(viewer, name, device?) -> Promise<number>
 //                                                 when it was set, 0 when it wasn't: store meta, else the mark in the outbox
 //                                                 (its time + skew). A viewer others were merged into: 0 until all of those ids
 //                                                 have it, then the latest of them.
 //                                                 device: for the cutover, which is one per device
+//   ownMarker(viewer, name) -> Promise<number>    the same for this id alone, whoever was merged into it
 //   mark(viewer, name, device?) -> Promise<{ at, first }>
 //                                                 one operation for the outbox, which is enough for marker(). first: this device
 //                                                 didn't know of one (another can have set it earlier). at 0: it wasn't kept
@@ -29810,6 +29820,7 @@ function createDiarySync(host, parts) {
   const upToDate = () => {
     lastAt = host.now();
     parts.opinions.copyOnce(host.viewers().current()?.id);
+    parts.imports.importTitles();
   };
 
   // ---- Markers ----
@@ -29910,6 +29921,7 @@ function createDiarySync(host, parts) {
       const times = await Promise.all((await parts.store.family(viewer)).map((id) => markOf(id, name, device)));
       return times.every(Boolean) ? Math.max(0, ...times) : 0;
     },
+    ownMarker(viewer, name) { return markOf(viewer, name); },
     async mark(viewer, name, device) {
       const there = await markOf(viewer, name, device);
       if (there) return { at: there, first: false };
@@ -30338,68 +30350,557 @@ function createSeriesMergeClient(host, parts) {
 }
 
 /* VERA:SUBMODULE vera/stats/import.js */
-// "Before Vera": estimated lines from the viewer's Stremio library, once per viewer. STUB: Stream D writes it; until
-// then nothing is read or imported.
+// "Before Vera": estimated lines from the viewer's Stremio library, once per viewer, and Vera's own old totals.
 //
 // createStatsImport(host, parts)
 //   importTitles() -> Promise<{ added, done }>
-//     The current viewer, at most IMPORT_TITLES a run, carried on at the next launch. It reads viewerLibrary.raw(uid):
+//     The current viewer, at most IMPORT_TITLES a launch, however often it is asked for, carried on at the next. Asked for once the diary knows whether
+//     another device did it: after a sync, or with Cloud sync off when the page opens. It reads viewerLibrary.raw(uid):
 //     with Stremio profiles on, only with a stremioId; without, raw() narrowed by viewerLibrary.mine(id). It starts
-//     only once Stremio's library has finished loading (veraSearch's librarySince / libraryOnItsWay), so an empty cold
-//     start never writes the marker. A bare library item has no class: "legacy" and classPending until a full meta says.
+//     only once Stremio's library has finished loading (veraSearch's libraryState and libraryOnItsWay), and an empty library
+//     never writes the marker. What it had done is kept in the store's meta, import:<viewer>, after every title.
+//     Left out: other types than films and series, and titles with less than MIN_WATCH_SECONDS (marked as watched by hand).
+//     A film is one line. A series is one for each episode that Stremio has as watched, with the time of the whole series
+//     shared among them, when that is half of an episode or more for each. Else someone marked a season as watched, and it
+//     is one line for the title with the time it has, like a series whose episodes aren't known.
+//     A title whose details three launches couldn't get is a line without them: "legacy" and classPending, so the recorder looks
+//     again later. Offline counts for none: the run ends there. The lines of a title are chosen once and kept in the meta
+//     until they are written, so a run that ends halfway can't leave its episodes and a line for the whole title.
+//     A Remove ends it, here or, once its marker is pulled, on another device, where what was imported meanwhile goes too.
 //     It never writes over a row tombstone. The marker belongs to the viewer it ran for and doesn't move in a merge, so
-//     the kept viewer's own library is still imported.
-//   imported(viewer) -> Promise<{ counted: line[], covered: line[] }>
+//     the kept viewer's own library is still imported. After a Delete all nothing is imported any more.
+//   imported(viewer, rows?) -> Promise<{ counted: line[], covered: line[] }>      rows: store.lines, when it was read already
 //     The imported lines, as they are stored: counted are those that no "vera" line covers (History's banner and its list),
-//     covered the others. Both empty: nothing imported, or removed. A line covers an import of its title when both have the same
+//     covered the others. Two devices, or two viewers that are one now, can have chosen differently for one series: the form with
+//     more time counts then, and the episodes of two that are the same (WatchDiarySpec, one_form and longer_form_counts).
+//     Both empty: nothing imported, or removed, also when another device's lines are still coming in.
+//     A line covers an import of its title when both have the same
 //     video (veraDiaryContract.videoOf), or the import has no videoId and no episode, after parts.series put them under one
 //     show (series-merge.js, asMerged).
-//   remove(viewer) -> Promise<boolean>                the estimated lines go; the marker stays
-//   legacyLines(viewer, days) -> Promise<line[]>
-//     The old per-title totals (statsShare) as estimated lines, made while reading and never stored. Ids with a row
-//     tombstone are left out, and all titles of a device whose old stats began on the day of deletedAt or before it.
+//   remove(viewer) -> Promise<boolean>                the estimated lines go; the markers stay, so the viewer's own library isn't
+//     imported again, whoever is merged into it later. It stops a lookup under way. false: it couldn't be saved.
+//     Until it is, nothing is imported here either, and importTitles tries it again
+//   legacyDays(viewer) -> Promise<{ "YYYY-MM-DD": seconds }>
+//     Vera's old daily totals (stats and statsShare: legacy.js, veraOld) of all devices added up, of each only the days before
+//     its own first line, and none up to and with the day of the last Delete all.
+//   legacyLines(viewer, rows?) -> Promise<line[]>
+//     The old per-title totals as estimated lines, made while reading and never stored, as they were before each device's
+//     first line. Ids with a row tombstone are left out, and all titles of a device whose old stats began on the day of
+//     deletedAt or before it.
 //     The totals don't say what is 18+, so adult is (WatchDiarySpec, oldTitleClass) "adult" when a row of the title here or
 //     its details say so, else "clean" when one of those does, else "legacy": with 18+ off such a title is left out, though
 //     its days still count. Details of the last kind are looked up for a later answer (parts.metaFetch, why "import", without
-//     waiting for them) and what they say is kept in the store's meta, class:<titleId>. A lookup that failed says nothing.
+//     waiting for them; OLD_TITLES_ASKED a launch, and IMPORT_TITLES together with the library's) and what they say is kept in
+//     the store's meta, old-titles, with the year, cast and genres, or how many launches couldn't tell: three are enough.
 //   tombsForLine(line, last) -> Promise<rawId[]>
 //     The estimated ids a deleted line covers, of any source: the import of its video and of its title (their rawAgain too),
 //     and with last (the title's last line) the old total. Of a split series also every import here that it covers under the
 //     merged show, and the import of the merged show's video. last is then the last line of the whole show, under any of its
 //     ids, and the old totals of all of them go (veraSeriesMerge.idsOf, and the merged show's id itself). History deletes them
-//     together in one store.remove, the line's own raw id first, or the estimate would come back, here or on another device.
+//     together as one delete of store.remove, the line's own raw id first, or the estimate would come back, here or elsewhere.
 //     Totals leave out an import once a "vera" line covers its title or video; an old total is never covered by one, as it
 //     holds only days before the cutover.
 //   reset() -> void                                   account switch
-function createStatsImport(_host, _parts) {
-  return {
-    async importTitles() { return { added: 0, done: false }; },
-    async imported(_viewer) { return { counted: [], covered: [] }; },
-    async remove(_viewer) { return false; },
-    async legacyLines(_viewer, _days) { return []; },
-    async tombsForLine(_line, _last) { return []; },
-    reset() {},
+function createStatsImport(host, parts) {
+  const C = veraDiaryContract, S = veraSeriesMerge, { IMPORT_TITLES, MIN_WATCH_SECONDS, NAME_CHARS } = C.NUMBERS;
+  const MOST_EPISODES = 4000; // of one viewer: an account has room for 16,000 lines
+  const TRIES = 3, AT_ONCE = 500, OLD_TITLES = "old-titles", OLD_TITLES_ASKED = 100;
+  const CINEMETA = "https://v3-cinemeta.strem.io/manifest.json";
+  let era = 0, running = null, runs = "", stop = null, looking = false, asked = new Set();
+  let lookups = 0, oldLookups = 0, failed = new Set(); // of this launch
+  const removed = new Set(), cleaned = new Set(); // viewers: Remove was pressed here; nothing of theirs is left
+
+  const live = (row) => !C.isTombstone(row);
+  const on = () => !!host.settings()?.watchStats;
+  const nameOf = (name) => Array.from(typeof name === "string" ? name : "").slice(0, NAME_CHARS).join("");
+  const rawOf = (row) => row.rawId || row.id;
+  const markAll = async (viewer, name, alive) => {
+    let all = true;
+    for (const id of await parts.store.family(viewer)) all = alive() && !!(await parts.sync.mark(id, name)).at && all;
+    return all;
   };
+
+  // ---- The library ----
+
+  const secondsOf = (item) => Math.round((Number(item.state?.overallTimeWatched) || 0) / 1000);
+  /** What counts of the current viewer's library, the last watched first. null: it isn't here, or not yet. */
+  const libraryOf = ({ stremioId }) => {
+    const library = host.viewerLibrary(), search = host.search(), own = host.stremio().on();
+    if (search.libraryState() !== "ok" || search.libraryOnItsWay() || (own && !stremioId)) return null;
+    const items = [...library.raw(own ? stremioId : undefined).values()].filter((item) => own || library.mine(item._id));
+    if (!items.length) return null;
+    return items.filter((item) => (item.type === "movie" || host.watch().episodic(item)) && secondsOf(item) >= MIN_WATCH_SECONDS)
+      .sort((a, b) => (Date.parse(b.state.lastWatched) || 0) - (Date.parse(a.state.lastWatched) || 0));
+  };
+
+  /** Seconds in whole parts that add up again (WatchDiarySpec, shares_add_up). */
+  const shares = (seconds, count) => Array.from({ length: count }, (_, i) => Math.floor(seconds / count) + (i < seconds % count ? 1 : 0));
+  /** The episodes a series is split into, or null: one line for all of it. */
+  const episodesOf = (item, meta, room) => {
+    const videos = meta && host.watch().videosOf(meta), seen = videos && host.watch().watchedOf(item.state.watched, videos);
+    if (!seen?.length || seen.length > room || seen.some((one) => one.s === null || one.e === null)) return null;
+    if (new Set(seen.map((one) => `${one.s}:${one.e}`)).size < seen.length) return null; // (two with one number would be one line)
+    const length = (Number(item.state.duration) || 0) / 1000 || (parts.metaFetch.facts(meta).runtime || 0) * 60 || MIN_WATCH_SECONDS * 2;
+    return secondsOf(item) / seen.length >= length / 2 ? seen : null;
+  };
+  const linesOf = (item, meta, room) => {
+    const id = item._id, seconds = secondsOf(item), film = item.type === "movie", known = meta ? host.adultTitleClass(meta) : "unknown";
+    const all = {
+      titleId: id, type: item.type, name: nameOf(meta?.name || item.name), day: "", start: 0, end: 0, source: "estimated",
+      ...(meta && parts.metaFetch.facts(meta)), adult: known === "unknown" ? "legacy" : known,
+    };
+    const seen = film ? null : episodesOf(item, meta, room);
+    if (!seen) return [[C.rawImport(id), { ...all, seconds, finished: film && Number(item.state.timesWatched) > 0 }]];
+    const each = shares(seconds, seen.length);
+    return seen.map(({ s: season, e: episode, id: videoId }, i) => [C.rawImport(id, season, episode), {
+      ...all, ...(videoId !== `${id}:${season}:${episode}` && { videoId }), season, episode, seconds: each[i], finished: true,
+    }]);
+  };
+
+  // ---- A run ----
+
+  const run = async (current, alive, signal) => {
+    const viewer = current.id, key = `import:${viewer}`, no = { added: 0, done: false };
+    if (await parts.sync.marker(viewer, C.MARKERS.IMPORT)) return { added: 0, done: true };
+    if (!alive()) return no;
+    const cut = await parts.store.cutOf(viewer);
+    if (!alive()) return no;
+    if (cut) return { added: 0, done: await markAll(viewer, C.MARKERS.IMPORT, alive) };
+    const library = libraryOf(current);
+    if (!library) return no;
+    // title -> "done", how many runs couldn't look it up, or its lines while they are written
+    const progress = { ...(await parts.store.meta(key)) }, rows = await parts.store.lines(viewer);
+    if (!alive()) return no;
+    let room = MOST_EPISODES - rows.filter((row) => row.source === "estimated" && row.episode != null).length;
+    let added = 0;
+    const save = () => parts.store.setMeta(key, progress, alive);
+    // (the marker: another device's Remove, or its import)
+    const goesOn = async () => !(await parts.sync.marker(viewer, C.MARKERS.IMPORT)) && alive();
+    // (a title that was begun is finished after another device's import: with some of its episodes it would be less than it was)
+    const removedNow = () => parts.sync.ownMarker(viewer, C.MARKERS.REMOVED);
+    const write = async (id, lines) => {
+      if (!(await goesOn())) return false;
+      if (!Array.isArray(progress[id])) {
+        progress[id] = lines;
+        if (!(await save())) return false;
+      }
+      for (const [raw, fields] of lines) {
+        // ("over": its tombstone is there already)
+        if (await removedNow() || !alive() || await parts.store.patchSession(viewer, raw, fields) === "refused") return false;
+        if (fields.episode !== undefined) room--;
+      }
+      progress[id] = "done";
+      added++;
+      return save();
+    };
+    // Those that were being written first, those that failed before last
+    const turnOf = (id) => (Array.isArray(progress[id]) ? -1 : progress[id] || 0);
+    const next = library.filter((item) => progress[item._id] !== "done").sort((a, b) => turnOf(a._id) - turnOf(b._id));
+    for (const item of next) {
+      const id = item._id, had = progress[id];
+      if (Array.isArray(had) || had >= TRIES) {
+        if (!(await write(id, Array.isArray(had) ? had : linesOf(item, null, room)))) return { added, done: false };
+        continue;
+      }
+      if (failed.has(id)) continue;
+      if (lookups >= IMPORT_TITLES) break;
+      lookups++;
+      const meta = await parts.metaFetch.meta(item.type, id, { why: "import", signal });
+      if (!alive()) return { added, done: false };
+      if (meta) {
+        if (!(await write(id, linesOf(item, meta, room)))) return { added, done: false };
+        continue;
+      }
+      if (lookups >= IMPORT_TITLES) break;
+      lookups++;
+      if (!(await parts.metaFetch.json(CINEMETA, { why: "import", signal })) || !alive()) return { added, done: false };
+      failed.add(id);
+      progress[id] = (had || 0) + 1;
+      if (!(await save())) return { added, done: false };
+    }
+    // (Stremio can have brought more of it meanwhile)
+    const left = libraryOf(current)?.some((item) => progress[item._id] !== "done") ?? true;
+    if (left || !(await goesOn()) || !(await markAll(viewer, C.MARKERS.IMPORT, alive))) return { added, done: false };
+    await parts.store.setMeta(key, null, alive);
+    return { added, done: true };
+  };
+
+  const takeAway = async (viewer, alive) => {
+    const rows = (await parts.store.lines(viewer)).filter((row) => row.source === "estimated" && live(row));
+    let all = true;
+    for (let i = 0; i < rows.length; i += AT_ONCE) all = alive() && await parts.store.remove(viewer, ...rows.slice(i, i + AT_ONCE).map((row) => [rawOf(row)])) && all;
+    if (all && alive()) await parts.store.setMeta(`import:${viewer}`, null, alive);
+    return all;
+  };
+  /** A run, unless the import was removed, here or on another device: then what is left of it goes, also what this run added. */
+  const runOrClean = async (current, alive, signal) => {
+    const viewer = current.id, gone = () => parts.sync.ownMarker(viewer, C.MARKERS.REMOVED);
+    const out = await gone() ? null : await run(current, alive, signal);
+    if (out && (!alive() || !(await gone()))) return out;
+    // (not what came with a viewer who was merged into this one since: that import is still there to be removed)
+    const all = (out || !cleaned.has(viewer)) && await parts.sync.marker(viewer, C.MARKERS.REMOVED);
+    if (all && !(await takeAway(viewer, alive))) return { added: 0, done: false };
+    if (alive()) cleaned.add(viewer);
+    return { added: 0, done: true };
+  };
+
+  // ---- Shows that are splits ----
+
+  const merged = (row) => {
+    const verdict = parts.series.known(row.titleId);
+    return verdict?.parentId ? S.asMerged(row, verdict) : row;
+  };
+  const wholeTitle = (row) => !row.videoId && row.episode == null;
+  /** Of titles that were imported whole and by the episode, the same time twice: the lines of the form with less of it. */
+  const twice = (imports) => {
+    const time = (rows) => rows.reduce((sum, row) => sum + row.seconds, 0), titles = new Map();
+    for (const row of imports) {
+      if (!titles.has(row.titleId)) titles.set(row.titleId, [[], []]);
+      titles.get(row.titleId)[wholeTitle(row) ? 0 : 1].push(row);
+    }
+    return new Set([...titles.values()].flatMap(([whole, episodes]) => (time(whole) <= time(episodes) ? whole : episodes)));
+  };
+  /** Whether a "vera" line covers this import: seen, the videos of each title that has lines. */
+  const isCovered = (row, seen) => {
+    const own = merged(row), videos = seen.get(own.titleId);
+    return !!videos && (wholeTitle(row) || videos.has(C.videoOf(own)));
+  };
+  const seenOf = (lines) => {
+    const seen = new Map();
+    for (const row of lines.map(merged)) seen.set(row.titleId, (seen.get(row.titleId) || new Set()).add(C.videoOf(row)));
+    return seen;
+  };
+
+  // ---- The old totals ----
+
+  const oldOf = async (viewer) => {
+    const cut = await parts.store.cutOf(viewer), skew = await parts.store.meta("skew") || 0;
+    const until = cut ? host.dayKey(new Date(cut - skew)) : "";
+    const copies = (await parts.store.family(viewer)).flatMap((id) => host.stats().veraOld(id));
+    return { until, copies };
+  };
+  /** Not waited for: what they say is for a later answer. */
+  const lookUpOld = async (titles) => {
+    if (looking || !on()) return;
+    looking = true;
+    const mine = era;
+    try {
+      const before = await parts.store.meta(OLD_TITLES) || {};
+      for (const { id, type } of titles.filter((one) => !asked.has(one.id) && !(before[one.id]?.tries >= TRIES))) {
+        // (two for each: the second when the first said nothing)
+        if (era !== mine || lookups + 2 > IMPORT_TITLES || oldLookups + 2 > OLD_TITLES_ASKED) return;
+        [lookups, oldLookups] = [lookups + 1, oldLookups + 1];
+        const meta = await parts.metaFetch.meta(type, id, { why: "import" }), adult = meta ? host.adultTitleClass(meta) : "unknown";
+        if (era !== mine) return;
+        if (!meta) {
+          [lookups, oldLookups] = [lookups + 1, oldLookups + 1];
+          if (!(await parts.metaFetch.json(CINEMETA, { why: "import" })) || era !== mine) return;
+        }
+        asked.add(id);
+        const said = await parts.store.meta(OLD_TITLES);
+        if (era !== mine) return;
+        await parts.store.setMeta(OLD_TITLES, { ...said, [id]: adult === "unknown" ? { tries: (said?.[id]?.tries || 0) + 1 } : { adult, ...parts.metaFetch.facts(meta) } });
+      }
+    } catch (error) { host.log("diary: old titles:", error?.name); } finally { if (era === mine) looking = false; }
+  };
+
+  const self = {
+    importTitles() {
+      const mine = era, current = host.viewers().current();
+      if (running && runs === current?.id) return running;
+      if (running) {
+        stop.abort();
+        return running.then(() => (era === mine ? self.importTitles() : { added: 0, done: false }));
+      }
+      if (!on() || !current?.id) return Promise.resolve({ added: 0, done: false });
+      if (removed.has(current.id)) return self.remove(current.id).then((done) => ({ added: 0, done }));
+      const alive = () => era === mine && on() && host.viewers().current()?.id === current.id && !removed.has(current.id);
+      stop = new AbortController();
+      const one = runOrClean(current, alive, stop.signal).catch((error) => { host.log("diary: the import:", error?.name, error?.message); return { added: 0, done: false }; })
+        .finally(() => { if (running === one) running = null; });
+      [running, runs] = [one, current.id];
+      return one;
+    },
+    async imported(viewer, rows) {
+      const lines = (rows || await parts.store.lines(viewer)).filter(live), seen = seenOf(lines.filter((row) => row.source === "vera"));
+      if (await parts.sync.marker(viewer, C.MARKERS.REMOVED)) return { counted: [], covered: [] };
+      const imports = lines.filter((row) => row.source === "estimated"), open = imports.filter((row) => !isCovered(row, seen)), less = twice(open);
+      const counted = new Set(open.filter((row) => !less.has(row)));
+      return { counted: [...counted], covered: imports.filter((row) => !counted.has(row)) };
+    },
+    async remove(viewer) {
+      const mine = era, alive = () => era === mine;
+      removed.add(viewer);
+      // (Remove's own first: with it alone the rest is still done at the next launch)
+      for (const name of [C.MARKERS.REMOVED, C.MARKERS.IMPORT]) if (!(await markAll(viewer, name, alive))) return false;
+      stop?.abort();
+      await running;
+      if (!alive() || !(await takeAway(viewer, alive))) return false;
+      // (from here on the marker says it, for whom it was set)
+      removed.delete(viewer);
+      cleaned.add(viewer);
+      return true;
+    },
+    async legacyDays(viewer) {
+      const { until, copies } = await oldOf(viewer), days = {};
+      for (const { days: own, old } of copies) {
+        for (const [day, seconds] of Object.entries(own || {})) if (seconds > 0 && day > until && (!old || day < old.day)) days[day] = (days[day] || 0) + Math.round(seconds);
+      }
+      return days;
+    },
+    async legacyLines(viewer, given) {
+      const { until, copies } = await oldOf(viewer), titles = new Map();
+      for (const copy of copies) {
+        if (until && host.dayKey(new Date(Number(copy.since) || 0)) <= until) continue;
+        for (const [id, said] of Object.entries((copy.old || copy).titles || {})) {
+          const { n, type, s } = { ...copy.titles?.[id], ...said }; // (a shared copy has a name once: legacy.js, share)
+          if (!type || !(s > 0)) continue;
+          const one = titles.get(id) || { id, type, name: "", seconds: 0 };
+          titles.set(id, { ...one, name: one.name || nameOf(n), seconds: one.seconds + Math.round(s) });
+        }
+      }
+      const salt = await parts.store.meta("salt") || "", said = await parts.store.meta(OLD_TITLES) || {};
+      const rows = given || await parts.store.lines(viewer), gone = new Set(rows.filter((row) => !live(row)).map((row) => row.id)), classes = new Map();
+      for (const row of rows) {
+        if (live(row) && row.titleId && row.adult !== "legacy" && classes.get(row.titleId) !== "adult") classes.set(row.titleId, row.adult);
+      }
+      const out = [];
+      for (const { id, type, name, seconds } of titles.values()) {
+        const rawId = C.rawLegacy(id);
+        if (gone.has(await C.opaqueId(salt, rawId))) continue;
+        const { adult: found, tries, ...facts } = said[id] || {}, own = classes.get(id);
+        out.push({
+          id: rawId, rawId, viewer, titleId: id, type, name, ...facts, day: "", start: 0, end: 0, seconds, finished: false, source: "estimated",
+          adult: own === "adult" || found === "adult" ? "adult" : own || found || "legacy", editedAt: 0,
+        });
+      }
+      lookUpOld(out.filter((row) => row.adult === "legacy").sort((a, b) => b.seconds - a.seconds).map((row) => ({ id: row.titleId, type: row.type })));
+      return out;
+    },
+    async tombsForLine(line, last) {
+      const id = line.titleId, own = merged(line), rows = await parts.store.lines(line.viewer);
+      const raws = [line, own].flatMap((row) => [C.rawImport(row.titleId, row.season, row.episode), C.rawImport(row.titleId)]);
+      const seen = seenOf([line]);
+      for (const row of rows) if (row.source === "estimated" && live(row) && row.titleId && isCovered(row, seen)) raws.push(rawOf(row));
+      const again = raws.filter((raw) => raw.startsWith("import:")).map(C.rawAgain);
+      if (last) {
+        const ids = [...rows.map((row) => row.titleId), ...(await oldOf(line.viewer)).copies.flatMap((copy) => Object.keys({ ...copy.titles, ...copy.old?.titles }))];
+        raws.push(...[own.titleId, id, ...S.idsOf(ids.filter(Boolean), id, parts.series.known)].map(C.rawLegacy));
+      }
+      return [...new Set([...raws, ...again])];
+    },
+    reset() {
+      era++;
+      stop?.abort();
+      [running, looking, asked, lookups, oldLookups, failed] = [null, false, new Set(), 0, 0, new Set()];
+      removed.clear();
+      cleaned.clear();
+    },
+  };
+  return self;
+}
+
+/* VERA:SUBMODULE vera/stats/gather.js */
+// What the answers are built from: one viewer's rows, filtered for who is watching now and with splits merged, as summary.js
+// names them. And the lookups that make the next answer better, none of which an answer waits for.
+//
+// createStatsGather(host, parts)
+//   read(viewer) -> Promise<raw>           everything that has to be waited for. null: this device can't keep a diary
+//   rows(raw) -> input                     as summary.js names it, without year and weekStart. Never waits: the 18+ switch, what is
+//                                          hidden and the Kids limit are those of the moment the answer is made
+//   hidden(raw) -> [title]                 History's list of what is hidden from stats (contract.js)
+//   unknown(raw) -> [{ type, id }]         the titles that nobody has judged yet for this Kids viewer
+//   judge(titles, waited?) -> Promise<void>    looks those up, and waits for WAIT_MS at most, less what this answer waited
+//                                          already. A lookup that fails leaves a title
+//                                          unknown: it stays out, and is asked for again the next time
+//   allowed({ type, id, adult }) -> boolean
+//   pictured(raw, title) -> title          with its poster, when the id doesn't lead to one
+//   better(raw, input, page) -> void       looks up what this answer had to do without: which shows are splits, how many
+//                                          episodes of a show that was left came out, and posters (page: their budget)
+//   reset() -> void                        account switch
+function createStatsGather(host, parts) {
+  const C = veraDiaryContract, S = veraSeriesMerge, { DROPPED_MS } = C.NUMBERS;
+  const WAIT_MS = 8000, DAY = 86400000, AIRED_AGAIN = 7 * DAY, POSTER_AGAIN = 30 * DAY, SHOWS_AT_ONCE = 30, AIRED = "aired";
+  let era = 0, asked = new Set();
+
+  const live = (row) => !C.isTombstone(row);
+  const isShow = (row) => row.type !== "movie";
+  const hasPicture = (id) => /^tt\d+$/.test(id);
+  const verdict = (type, id) => host.restrict().verdict(type, id) === true;
+  const hiddenIds = () => host.storage().get(host.viewers().key("statsHidden"), null) || [];
+  const allowed = ({ type, id, adult }) => verdict(type, id) && (!adult || host.search().allowAdult() === true);
+  const showOf = (id) => parts.series.known(id)?.parentId || id;
+  const titled = (raw) => [...raw.rows, ...raw.legacy].filter((row) => row.titleId);
+
+  const lookUp = (body) => {
+    const mine = era;
+    body(() => era === mine).catch((error) => host.log("diary: what the stats look up:", error?.name, error?.message));
+  };
+
+  const self = {
+    async read(viewer) {
+      if (!(await parts.store.open())) return null;
+      await parts.series.load();
+      const rows = await parts.store.lines(viewer);
+      const [skew, imports, legacy, legacyDays, aired] = await Promise.all([
+        parts.store.meta("skew"), parts.imports.imported(viewer, rows), parts.imports.legacyLines(viewer, rows), parts.imports.legacyDays(viewer), parts.store.meta(AIRED),
+      ]);
+      const raw = { viewer, skew: skew || 0, rows: rows.filter(live), imports, legacy, legacyDays, aired: aired || {}, posters: new Map() };
+      const without = [...new Set(titled(raw).map((row) => showOf(row.titleId)))].filter((id) => !hasPicture(id));
+      const saved = await Promise.all(without.map((id) => parts.store.meta(`poster:${id}`)));
+      without.forEach((id, i) => { if (saved[i]) raw.posters.set(id, saved[i]); });
+      return raw;
+    },
+
+    rows(raw) {
+      const hidden = new Set(hiddenIds()), adultToo = host.search().allowAdult() === true, known = new Map();
+      const may = (type, id) => {
+        const key = `${type}:${id}`;
+        if (!known.has(key)) known.set(key, !hidden.has(id) && verdict(type, id));
+        return known.get(key);
+      };
+      const shown = (rows) => S.shown(rows, parts.series.known, (id, type, row) => (!adultToo && row.adult !== "clean") || !may(type, id));
+      const opinions = raw.rows.filter((row) => row.opinion != null && row.titleId).map((row) => ({
+        id: row.titleId, type: row.type, name: row.name, opinion: row.opinion, adult: row.adult,
+        opinionAt: veraDiaryMerge.timeOf(row, "opinion", raw.skew) - raw.skew,
+      }));
+      return {
+        lines: shown(raw.rows.filter((row) => row.source === "vera" && row.start > 0)), legacyDays: raw.legacyDays, legacy: shown(raw.legacy),
+        imports: shown(raw.imports.counted), covered: shown(raw.imports.covered), opinions: shown(opinions),
+        aired: Object.fromEntries(Object.entries(raw.aired).filter(([, one]) => one.count > 0).map(([id, one]) => [id, one.count])),
+        now: host.now(),
+      };
+    },
+
+    hidden(raw) {
+      const kids = !!host.search().isKidsViewer(), adultToo = host.search().allowAdult() === true, shows = new Map(), rows = new Map();
+      for (const id of hiddenIds()) if (!shows.has(showOf(id))) shows.set(showOf(id), id);
+      for (const row of titled(raw)) if (shows.has(showOf(row.titleId))) rows.set(showOf(row.titleId), [...(rows.get(showOf(row.titleId)) || []), row]);
+      return [...shows].flatMap(([id, stored]) => {
+        const own = rows.get(id) || [], name = parts.series.known(stored)?.parentName || "";
+        // (nothing here says that it isn't 18+: its picture alone can be too much)
+        if (!own.length) return kids || !adultToo ? [] : [{ id, type: name ? "series" : "movie", name }];
+        if (own.some((row) => (!adultToo && row.adult !== "clean") || !verdict(row.type, row.titleId) || !verdict(row.type, id))) return [];
+        const named = own.filter((row) => row.name).sort((a, b) => (b.titleId === id) - (a.titleId === id) || b.start - a.start);
+        return [{ id, type: own[0].type, name: name || named[0]?.name || "" }];
+      });
+    },
+
+    unknown(raw) {
+      const titles = new Map();
+      for (const { type, titleId } of titled(raw)) {
+        for (const id of new Set([titleId, showOf(titleId)])) if (host.restrict().verdict(type, id) === null) titles.set(`${type}:${id}`, { type, id });
+      }
+      return [...titles.values()];
+    },
+    async judge(titles, waited = 0) {
+      if (!titles.length) return;
+      const one = async ({ type, id }) => {
+        await host.ages().get(type, id);
+        if (host.restrict().verdict(type, id) !== null) return;
+        // No rating: what it is about decides
+        const meta = await parts.metaFetch.meta(type, id, { why: "facts" });
+        if (meta) host.restrict().genres.set(`${type}:${id}`, host.genresOf(meta));
+      };
+      let timer;
+      const all = Promise.all(titles.map((title) => one(title).catch((error) => host.log("diary: a title's rating:", error?.name))));
+      await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, WAIT_MS - waited)); })]);
+      clearTimeout(timer);
+    },
+    allowed,
+
+    pictured(raw, title) {
+      const { url } = raw.posters.get(title.id) || {};
+      return url ? { ...title, poster: url } : title;
+    },
+
+    better(raw, input, page) {
+      const now = host.now(), shown = [...input.lines, ...input.imports, ...input.covered, ...input.legacy];
+      // (only what is known not to be 18+: its name is searched for)
+      const shows = new Map(raw.rows.filter((row) => row.titleId && isShow(row) && row.adult === "clean").map((row) => [row.titleId, { id: row.titleId, name: row.name, year: row.year }]));
+      lookUp(() => parts.series.resolve([...shows.values()]));
+
+      lookUp(async (alive) => {
+        const last = new Map();
+        for (const line of input.lines) if (isShow(line)) last.set(line.titleId, { type: line.type, end: Math.max(line.end, last.get(line.titleId)?.end || 0) });
+        const due = [...last].filter(([id, { end }]) => now - end >= DROPPED_MS && !asked.has(id) && !(now - raw.aired[id]?.at < AIRED_AGAIN))
+          .sort(([, a], [, b]) => b.end - a.end).slice(0, SHOWS_AT_ONCE);
+        for (const [id, { type }] of due) {
+          asked.add(id);
+          const videos = host.watch().videosOf(await parts.metaFetch.meta(type, id, { why: "facts" }));
+          if (!alive()) return;
+          if (!videos) continue;
+          const count = videos.filter((one) => one.s !== 0 && one.t !== null && one.t <= now - DROPPED_MS).length;
+          const saved = await parts.store.meta(AIRED);
+          if (alive()) await parts.store.setMeta(AIRED, { ...saved, [id]: { at: now, count } }, alive);
+        }
+      });
+
+      lookUp(async (alive) => {
+        const titles = new Map(shown.filter((row) => !hasPicture(row.titleId)).map((row) => [row.titleId, row.type]));
+        await Promise.all([...titles].map(async ([id, type]) => {
+          const had = raw.posters.get(id);
+          if (had && (had.url || now - had.at < POSTER_AGAIN)) return;
+          const meta = await parts.metaFetch.meta(type, id, { why: "poster", signal: page });
+          if (meta && alive()) await parts.store.setMeta(`poster:${id}`, { at: now, url: /^https:/.test(meta.poster || "") ? meta.poster : "" }, alive);
+        }));
+      });
+    },
+    reset() {
+      era++;
+      asked = new Set();
+    },
+  };
+  return self;
 }
 
 /* VERA:SUBMODULE vera/stats/lists.js */
 // The lists behind a tap: a decade's best films, a genre in Browse. An actor or director opens the app's own person
-// screen instead. STUB: Stream L writes it.
+// screen instead.
 //
 // createStatsLists(host, parts)
 //   decadeTitles(decade, seen: Set<titleId>) -> Promise<{ items } | null>     from the catalog Worker; null: it failed
 //   genreLink(genre) -> { type, genre } | null                                what Browse opens with (genres' browse)
-// items: [{ id, type, name, year }], best rated first, none of seen, not yet filtered for the viewer: vera/stats/api.js does
-// that on every target.
-function createStatsLists(_host, _parts) {
+// items: [{ id, type, name, year?, adult? }], best rated first, none of seen, not yet filtered for the viewer: vera/stats/api.js
+// does that on every target. adult: the catalog says 18+.
+function createStatsLists(host, _parts) {
+  const ITEMS = 40, PAGES = 3, PAGE = 60;
+  const TV_ONLY = [10759, 10762, 10763, 10764, 10765, 10766, 10767, 10768];
+  const plain = (name) => String(name || "").toLowerCase().replace("science fiction", "sci-fi").replace(/[^a-z]+/g, " ").trim();
+
   return {
-    async decadeTitles(_decade, _seen) { return { items: [] }; },
-    genreLink(_genre) { return null; },
+    async decadeTitles(decade, seen) {
+      const start = Number(decade), search = host.search(), items = new Map();
+      if (!Number.isInteger(start) || start % 10) return null;
+      for (let page = 1; page <= PAGES && items.size < ITEMS; page++) {
+        let answer = null;
+        try {
+          answer = await host.catalog().browsePage({ type: "movie", sort: "rated", decades: [start], genres: {} }, page,
+            { kidsAge: search.viewerKidsAge(), isKids: search.isKidsViewer(), limit: PAGE });
+        } catch (error) { host.log("diary: a decade's films:", error?.name); }
+        // (what came before a page that fails is still a list)
+        if (!answer) return items.size ? { items: [...items.values()].slice(0, ITEMS) } : null;
+        for (const row of answer.rows) {
+          const id = row?._imdbId, year = Number(String(row?.release_date || "").slice(0, 4));
+          if (id && row.title && !seen.has(id) && !items.has(id)) items.set(id, { id, type: "movie", name: row.title, ...(year && { year }), ...(row.adult && { adult: true }) });
+        }
+        if (!answer.more) break;
+      }
+      return { items: [...items.values()].slice(0, ITEMS) };
+    },
+    genreLink(genre) {
+      const wanted = plain(genre);
+      if (!wanted) return null;
+      // (without a TMDB key Browse goes by the addons' own names)
+      if (!host.tmdbKey()) return { type: "all", genre: String(genre) };
+      const id = Object.entries(host.genreNames()).find(([, name]) => plain(name) === wanted)?.[0];
+      return id ? { type: TV_ONLY.includes(Number(id)) ? "series" : "all", genre: id } : null;
+    },
   };
 }
 
 /* VERA:SUBMODULE vera/stats/summary.js */
-// The numbers on the Stats tab. Pure: no network, no store, no clock of its own. STUB: Stream C writes it.
+// The numbers on the Stats tab. Pure: no network, no store, no clock of its own.
 //
 // createStatsSummary(host, parts)
 //   build(input) -> model | null        statsV3 in contract.js, without v, the state, story and genres' browse, which
@@ -30432,15 +30933,243 @@ function createStatsLists(_host, _parts) {
 // Labels: the lines of one title can differ (another addon, a lookup that failed). name, year, genres, cast and directors
 // come each from the newest row of the title that has it, in any year: its lines by start, then an import (covered or not),
 // then an old title. Missing, "" and [] are not having it. An opinion's name is only for a title without any of those.
+// What the three builds share.
+//   dayOf(ms) -> "YYYY-MM-DD" on this device's clock
+//   byTitle(a, b)                       equal ones in a list: by name as plain text, then by id
+//   inTime(a, b)                        lines, oldest first (WatchDiarySpec, Line)
+//   labels(input) -> (id) -> { type, name, year?, genres?, cast?, directors? }
+//   newest(opinions) -> opinion | null  of one title. Of one stamp a clear first, then a like
+//   count(input) -> { model, extra }    extra: what the story shows and the Stats tab doesn't:
+//                                       { lines, days: Map day -> seconds, runs: [[day]], binge, byDecade, opinions, title, label }
+const veraStatsCount = (() => {
+  const { GAVE_UP_MS, DROPPED_MS } = veraDiaryContract.NUMBERS, { videoOf } = veraDiaryContract;
+  const DAY = 86400000, HOUR = 3600, STREAK_SECONDS = 60, CHART_DAYS = 30, BINGE_GAP_MS = 30 * 60000, BINGE = 3;
+  const PEOPLE = 3, GENRES = 5;
+
+  const two = (n) => String(n).padStart(2, "0");
+  const dayOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
+  // A day as a number and back, in UTC, where every day has 24 hours
+  const dayNumber = (day) => { const [y, m, d] = day.split("-").map(Number); return Date.UTC(y, m - 1, d) / DAY; };
+  const dayAt = (number) => new Date(number * DAY).toISOString().slice(0, 10);
+  const yearOf = (day) => Number(day.slice(0, 4));
+  const text = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const byTitle = (a, b) => text(a.name, b.name) || text(a.id, b.id);
+  const inTime = (a, b) => a.start - b.start || a.end - b.end || a.seconds - b.seconds || text(a.id, b.id);
+  const latest = (lines) => lines.reduce((a, b) => (inTime(a, b) < 0 ? b : a));
+  const isFilm = (one) => one.type === "movie";
+  const sum = (list, of) => list.reduce((total, one) => total + of(one), 0);
+  const groupBy = (list, keyOf) => {
+    const groups = new Map();
+    for (const one of list) {
+      const key = keyOf(one);
+      if (groups.has(key)) groups.get(key).push(one);
+      else groups.set(key, [one]);
+    }
+    return groups;
+  };
+
+  // ---- Titles and opinions ----
+
+  const LABELS = ["name", "year", "genres", "cast", "directors"];
+  const labels = ({ lines, imports, covered, legacy, opinions }) => {
+    const known = new Map();
+    const has = (value) => (Array.isArray(value) ? value.length > 0 : !!value);
+    const read = (rows, keys) => {
+      for (const row of rows) {
+        const id = row.titleId || row.id;
+        if (!known.has(id)) known.set(id, { type: row.type, name: "" });
+        const label = known.get(id);
+        for (const key of keys) if (!has(label[key]) && has(row[key])) label[key] = row[key];
+      }
+    };
+    const written = (a, b) => b.editedAt - a.editedAt || text(a.id, b.id);
+    read([...lines].sort((a, b) => inTime(b, a)), LABELS);
+    read([...imports, ...covered].sort(written), LABELS);
+    read([...legacy].sort(written), LABELS);
+    read([...opinions].sort((a, b) => b.opinionAt - a.opinionAt || text(a.name, b.name)), ["name"]);
+    return (id) => known.get(id);
+  };
+
+  const RANK = ["", "like", "dislike"];
+  const newest = (opinions) => [...opinions].sort((a, b) => b.opinionAt - a.opinionAt || RANK.indexOf(a.opinion) - RANK.indexOf(b.opinion))[0] || null;
+
+  // ---- Days ----
+
+  /** Days that follow each other: [[day number]], oldest first. */
+  const runsOf = (days) => {
+    const runs = [];
+    for (const day of [...days].filter(([, seconds]) => seconds >= STREAK_SECONDS).map(([key]) => dayNumber(key)).sort((a, b) => a - b)) {
+      if (runs.at(-1)?.at(-1) === day - 1) runs.at(-1).push(day);
+      else runs.push([day]);
+    }
+    return runs;
+  };
+  const chartOf = (everyDay, days, today) => {
+    if (!today) {
+      const months = Array(12).fill(0);
+      for (const [day, seconds] of days) months[Number(day.slice(5, 7)) - 1] += seconds;
+      return { months };
+    }
+    return {
+      days: Array.from({ length: CHART_DAYS }, (_, i) => {
+        const day = dayAt(dayNumber(today) - CHART_DAYS + 1 + i);
+        return { day, seconds: everyDay.get(day) || 0, before: everyDay.get(`${yearOf(day) - 1}${day.slice(4)}`) || 0 };
+      }),
+    };
+  };
+
+  // ---- Habits ----
+
+  /** A line's seconds, each under its hour of the clock, as if it was never paused. */
+  const addHours = (hours, line) => {
+    let at = Math.floor(line.start / 1000) * 1000, left = line.seconds;
+    while (left > 0) {
+      const clock = new Date(at), part = Math.min(left, HOUR - clock.getMinutes() * 60 - clock.getSeconds());
+      hours[clock.getHours()] += part;
+      left -= part;
+      at += part * 1000;
+    }
+  };
+
+  const bingeOf = (lines) => {
+    const all = [];
+    for (const own of groupBy(lines.filter((line) => !isFilm(line)), (line) => JSON.stringify([line.day, line.titleId])).values()) {
+      const runs = [];
+      let end = 0;
+      for (const line of own.sort(inTime)) {
+        const goesOn = runs.length > 0 && line.start - end < BINGE_GAP_MS;
+        if (goesOn) runs.at(-1).push(line);
+        else runs.push([line]);
+        end = goesOn ? Math.max(end, line.end) : line.end;
+      }
+      all.push(...runs);
+    }
+    const binges = all.map((run) => {
+      const videos = run.map(videoOf);
+      return {
+        id: run[0].titleId, day: run[0].day, start: run[0].start, end: Math.max(...run.map((line) => line.end)), seconds: sum(run, (line) => line.seconds),
+        episodes: run.filter((_, i) => videos.indexOf(videos[i]) === i).map(({ season = null, episode = null }) => ({ season, episode })),
+      };
+    });
+    return binges.filter((one) => one.episodes.length >= BINGE)
+      .sort((a, b) => b.episodes.length - a.episodes.length || a.start - b.start || text(a.id, b.id))[0] || null;
+  };
+
+  /** Films and shows that were left, in every year (WatchDiarySpec, filmDropped and showDropped). */
+  const droppedOf = ({ lines, imports, covered, aired, now }, title) => {
+    const before = groupBy([...imports, ...covered], (line) => line.titleId), out = [];
+    for (const [id, own] of groupBy(lines, (line) => line.titleId)) {
+      const last = latest(own), finished = [...own, ...(before.get(id) || [])].filter((line) => line.finished);
+      const drop = (rest) => out.push({ at: last.start, title: { ...title(id), last: last.day, ...rest } });
+      if (isFilm(last)) {
+        if (!finished.length && last.end + GAVE_UP_MS < now) drop({ seconds: last.seconds });
+        continue;
+      }
+      const watched = new Set(finished.filter((line) => line.season !== 0).map(videoOf)).size;
+      if (own.every((line) => line.end + DROPPED_MS <= now) && watched < (aired[id] || 0)) drop({ watched, aired: aired[id] });
+    }
+    return out.sort((a, b) => b.at - a.at || byTitle(a.title, b.title)).map((one) => one.title);
+  };
+
+  // ---- The lists ----
+
+  const topTitles = (lines, imports, legacy, title) => {
+    const titles = new Map();
+    const of = (id) => {
+      if (!titles.has(id)) titles.set(id, { ...title(id), count: 0, seconds: 0 });
+      return titles.get(id);
+    };
+    for (const line of lines) {
+      of(line.titleId).seconds += line.seconds;
+      if (line.finished) of(line.titleId).count++;
+    }
+    let estimated = 0;
+    const [imported, old] = [imports, legacy].map((rows) => groupBy(rows, (row) => row.titleId));
+    for (const id of new Set([...imported.keys(), ...old.keys()])) {
+      const [more, had] = [imported, old].map((rows) => sum(rows.get(id) || [], (row) => row.seconds)), top = of(id);
+      top.seconds += Math.max(more, had);
+      top.count += (imported.get(id) || []).filter((row) => row.finished).length;
+      top.estimated = true;
+      estimated += Math.max(0, more - had); // (all_time_adds_only_what_is_missing)
+    }
+    return { titles: [...titles.values()].sort((a, b) => b.seconds - a.seconds || byTitle(a, b)), estimated };
+  };
+
+  /** The names under one label, each with all the time of its titles. */
+  const named = (titles, label, key) => {
+    const names = groupBy(titles.flatMap((top) => [...new Set(label(top.id)[key] || [])].map((name) => ({ name, top }))), (one) => one.name);
+    return [...names].map(([name, own]) => ({
+      name, seconds: sum(own, ({ top }) => top.seconds), titles: own.map(({ top }) => top.id), ...(own.some(({ top }) => top.estimated) && { estimated: true }),
+    }));
+  };
+  const byTime = (a, b) => b.seconds - a.seconds || text(a.name, b.name);
+
+  const count = (input) => {
+    const { lines, legacyDays, imports, legacy, opinions, now, year, weekStart } = input;
+    const today = dayOf(now), thisYear = yearOf(today), all = year === "all", goesOn = all || year === thisYear;
+    const inYear = (day) => all || yearOf(day) === year;
+    const label = labels(input), title = (id) => ({ id, type: label(id).type, name: label(id).name });
+    const mine = lines.filter((line) => inYear(line.day));
+
+    const everyDay = new Map();
+    for (const [day, seconds] of [...Object.entries(legacyDays), ...lines.map((line) => [line.day, line.seconds])]) {
+      if (seconds > 0) everyDay.set(day, (everyDay.get(day) || 0) + seconds);
+    }
+    const daysKnown = [...new Set([...everyDay.keys(), ...lines.map((line) => line.day)])].sort();
+    const days = new Map([...everyDay].filter(([day]) => inYear(day)).sort(([a], [b]) => text(a, b)));
+    const { titles, estimated } = topTitles(mine, all ? imports : [], all ? legacy : [], title);
+    const [films, shows] = [titles.filter(isFilm), titles.filter((top) => !isFilm(top))];
+
+    const runs = runsOf(days), current = runsOf(everyDay).find((run) => run.includes(dayNumber(today)) || run.at(-1) === dayNumber(today) - 1);
+    const streak = goesOn && current ? current.filter((day) => day <= dayNumber(today)).length : 0;
+    const totals = {
+      seconds: sum([...days.values()], (seconds) => seconds) + estimated, ...(estimated > 0 && { estimatedSeconds: estimated }),
+      films: sum(films, (top) => top.count), episodes: sum(shows, (top) => top.count),
+      ...(goesOn && { streak }), longestStreak: Math.max(streak, ...runs.map((run) => run.length)),
+    };
+
+    const given = groupBy(opinions, (one) => one.id);
+    const liked = [...given.values()].map((own) => newest(own.filter((one) => inYear(dayOf(one.opinionAt))))).filter((one) => one?.opinion === "like")
+      .map((one) => ({ at: one.opinionAt, title: title(one.id) })).sort((a, b) => b.at - a.at || byTitle(a.title, b.title)).map((one) => one.title);
+
+    const peopleOf = (key) => named(titles, label, key).sort((a, b) => b.titles.length - a.titles.length || byTime(a, b)).slice(0, PEOPLE);
+    const decadeOf = (top) => Math.floor((label(top.id).year || 0) / 10) * 10;
+    const byDecade = groupBy(films.filter(decadeOf), decadeOf);
+
+    const hours = Array(24).fill(0), weekdays = Array(7).fill(0), binge = bingeOf(mine);
+    for (const line of mine) {
+      addHours(hours, line);
+      weekdays[(dayNumber(line.day) + 11 - weekStart) % 7] += line.seconds; // (day 0 was a Thursday)
+    }
+    const again = [...groupBy(lines.filter((line) => isFilm(line) && line.finished), (line) => line.titleId)]
+      .filter(([, own]) => own.length > 1 && inYear(latest(own).day)).map(([id, own]) => ({ at: latest(own).start, title: title(id) }))
+      .sort((a, b) => a.at - b.at || byTitle(a.title, b.title)).map((one) => one.title.id);
+
+    return {
+      model: {
+        year, years: [...new Set([thisYear, ...daysKnown.map(yearOf)])].sort((a, b) => b - a), since: daysKnown[0] || "",
+        totals, chart: chartOf(everyDay, days, goesOn && today), topTitles: titles, liked,
+        people: { actors: peopleOf("cast"), directors: peopleOf("directors") },
+        genres: named(titles, label, "genres").sort(byTime).slice(0, GENRES).map(({ name, seconds }) => ({ name, seconds })),
+        decades: [...byDecade].map(([decade, own]) => ({ decade, films: own.length })).sort((a, b) => a.decade - b.decade),
+        habits: { hours, weekdays, ...(binge && { binge: { id: binge.id, day: binge.day, episodes: binge.episodes.length, seconds: binge.seconds } }), again },
+        dropped: droppedOf(input, title).filter((one) => inYear(one.last)),
+      },
+      extra: { lines: mine, days, runs: runs.map((run) => run.map(dayAt)), binge, byDecade, opinions: given, title, label },
+    };
+  };
+  return Object.freeze({ dayOf, byTitle, inTime, groupBy, labels, newest, count });
+})();
+
 function createStatsSummary(_host, _parts) {
   return {
-    build(_input) { return null; },
-    dropped(_input) { return []; },
+    build(input) { return veraStatsCount.count(input).model; },
+    dropped(input) { return veraStatsCount.count({ ...input, year: "all" }).model.dropped; },
   };
 }
 
 /* VERA:SUBMODULE vera/stats/history.js */
-// The History tab: lines grouped by title and day, newest first. Pure. STUB: Stream C writes it.
+// The History tab: lines grouped by title and day, newest first. Pure.
 //
 // createStatsHistory(host, parts)
 //   build(input, { before }) -> { rows, days, next } | null     HISTORY_ROWS at a time; input as in vera/stats/summary.js,
@@ -30451,13 +31180,37 @@ function createStatsSummary(_host, _parts) {
 //     merged show's for a split series, as the input has it), so phone.veraKeep can judge it; each line keeps its own id for
 //     edits.
 function createStatsHistory(_host, _parts) {
+  const { labels, newest, inTime, groupBy } = veraStatsCount, { HISTORY_ROWS } = veraDiaryContract.NUMBERS;
+  // A row's place: newest day first, then the latest start, then its id
+  const inOrder = (a, b) => (a.day !== b.day ? (a.day < b.day ? 1 : -1) : b.latest - a.latest || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const placeOf = (text) => { const [day, latest, id] = JSON.parse(text); return { day, latest, id }; };
+  const lineOf = ({ id, season = null, episode = null, start, end, seconds, finished }) => ({ id, season, episode, start, end, seconds, finished });
+
   return {
-    build(_input, _options) { return null; },
+    build(input, { before } = {}) {
+      const { lines, opinions, ratings = true } = input, label = labels(input), from = before ? placeOf(before) : null;
+      const given = groupBy(opinions, (one) => one.id);
+      const places = [...groupBy(lines, (line) => JSON.stringify([line.day, line.titleId])).values()]
+        .map((own) => ({ day: own[0].day, id: own[0].titleId, latest: Math.max(...own.map((line) => line.start)), own: own.sort(inTime) }))
+        .filter((place) => !from || inOrder(from, place) < 0).sort(inOrder);
+      const page = places.slice(0, HISTORY_ROWS), last = page.at(-1);
+      const rows = page.map(({ day, id, own }) => {
+        const rated = ratings && id.startsWith("tt"), { type, name } = label(id);
+        const opinion = rated && newest(own.filter((line) => line.opinion != null))?.opinion;
+        return {
+          id, type, name, day, seconds: own.reduce((total, line) => total + line.seconds, 0), ...(opinion && { opinion }),
+          rating: rated ? newest(given.get(id) || [])?.opinion || "" : null, lines: own.map(lineOf),
+        };
+      });
+      const days = Object.fromEntries(page.map(({ day }) => [day, 0]));
+      for (const line of lines) if (line.day in days) days[line.day] += line.seconds;
+      return { rows, days, next: places.length > page.length ? JSON.stringify([last.day, last.latest, last.id]) : "" };
+    },
   };
 }
 
 /* VERA:SUBMODULE vera/stats/story.js */
-// The December story. Pure. STUB: Stream C writes it.
+// The December story. Pure.
 //
 // createStatsStory(host, parts)
 //   build(input, year) -> { year, ready, titles, slides } | null     as statsStory in contract.js; input as in summary.js
@@ -30465,8 +31218,63 @@ function createStatsHistory(_host, _parts) {
 //     Its numbers are those of createStatsSummary's build for that year; only its longest streak is never more than the
 //     days within the year.
 function createStatsStory(_host, _parts) {
+  const { dayOf, byTitle, newest, inTime, groupBy, count } = veraStatsCount;
+  const { STORY_MIN_WATCHES, STORY_FROM, STORY_TO } = veraDiaryContract.NUMBERS;
+  const COVER = 16, TOP = 5, DECADE = 8, STREAK_DAYS = 3;
+  const ids = (list, most) => list.slice(0, most).map((one) => one.id);
+
+  /** The last change of one title's opinion in the year, [was, became], or null (WatchDiarySpec, turns). */
+  const changeOf = (own, year) => {
+    const inYear = (one) => dayOf(one.opinionAt).startsWith(`${year}-`);
+    if (newest(own.filter(inYear))?.opinion === "") return null;
+    const turns = own.filter((one) => one.opinion).sort((a, b) => a.opinionAt - b.opinionAt).filter((one, i, list) => !i || list[i - 1].opinion !== one.opinion);
+    return turns.map((one, i) => [turns[i - 1], one]).filter(([was, became]) => was && inYear(became)).at(-1) || null;
+  };
+
+  const changedSlide = (opinions, title, year) => {
+    const [last] = [...opinions].map(([id, own]) => ({ title: title(id), change: changeOf(own, year) })).filter((one) => one.change)
+      .sort((a, b) => b.change[1].opinionAt - a.change[1].opinionAt || byTitle(a.title, b.title));
+    return last && { kind: "changed", id: last.title.id, opinions: last.change.map(({ opinion, opinionAt }) => ({ day: dayOf(opinionAt), opinion })) };
+  };
+  const streakSlide = ({ runs, days, lines }) => {
+    const run = runs.reduce((best, one) => (one.length > best.length ? one : best), []);
+    if (run.length < STREAK_DAYS) return null;
+    const played = lines.filter((line) => run.includes(line.day)).sort(inTime).map((line) => line.titleId);
+    return { kind: "streak", days: run.map((day) => ({ day, seconds: days.get(day) })), titles: [...new Set(played)] };
+  };
+  const likedSlide = (liked, label) => {
+    if (!liked.length) return null;
+    const [genre] = [...groupBy(liked.flatMap(({ id }) => [...new Set(label(id).genres || [])]), (name) => name)]
+      .map(([name, own]) => ({ name, count: own.length })).sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : 1));
+    return { kind: "liked", count: liked.length, titles: ids(liked, COVER), ...(genre && { genre }) };
+  };
+
   return {
-    build(_input, _year) { return null; },
+    build(input, year) {
+      const today = dayOf(input.now), { model, extra } = count({ ...input, year }), { topTitles, totals, liked, decades, people } = model;
+      const ready = extra.lines.length >= STORY_MIN_WATCHES && today >= `${year}-${STORY_FROM}` && today <= `${year + 1}-${STORY_TO}`;
+      if (!ready) return { year, ready, titles: [], slides: [] };
+      const [actor, director] = [people.actors[0], people.directors[0]]
+        .map((one) => one && { name: one.name, seconds: one.seconds, count: one.titles.length, titles: one.titles.slice(0, TOP) });
+      const decade = decades.reduce((best, one) => (best?.films > one.films ? best : one), null), { binge, days } = extra;
+      const slides = [
+        { kind: "cover", titles: ids(topTitles, COVER) },
+        { kind: "total", seconds: totals.seconds, films: totals.films, episodes: totals.episodes, days: Object.fromEntries(days) },
+        { kind: "top", titles: topTitles.slice(0, TOP).map((top) => ({ id: top.id, count: top.count, seconds: top.seconds })) },
+        (actor || director) && { kind: "people", ...(actor && { actor }), ...(director && { director }) },
+        decade && { kind: "decade", ...decade, titles: ids(extra.byDecade.get(decade.decade), DECADE), decades },
+        binge && { kind: "binge", ...binge },
+        streakSlide(extra),
+        likedSlide(liked, extra.label),
+        changedSlide(extra.opinions, extra.title, year),
+        {
+          kind: "closing", seconds: totals.seconds, titles: ids(topTitles, TOP),
+          ...(actor && { actor: actor.name }), ...(director && { director: director.name }), ...(binge && { binge: binge.episodes.length }),
+        },
+      ].filter(Boolean);
+      const named = slides.flatMap((slide) => [slide.id, ...(slide.titles || []), ...[slide.actor, slide.director].flatMap((one) => one?.titles || [])]);
+      return { year, ready, titles: [...new Set(named.map((one) => one?.id || one).filter(Boolean))].map(extra.title), slides };
+    },
   };
 }
 /* VERA:END vera/stats/engine */
@@ -30501,21 +31309,21 @@ function createStatsStory(_host, _parts) {
 //     viewer (MARKERS.OPINIONS), on whichever device comes first. None that a Delete all covers (copied_opinion_respects_delete).
 //     Called once the diary knows whether another device did it: after a sync, or with Cloud sync off at the start and when
 //     something plays.
-//   set({ viewer, id, type, kind }) -> Promise<{ ok, reason? }>
-//     STUB: Stream I writes it, with History.
+//   set({ viewer, id, type, name, kind }) -> Promise<{ ok, reason? }>
 //     A change made in History: through veraSearch.noteForYouSignal, and straight to the diary for an opinion the 60-day
-//     signal has forgotten. Only "tt…" ids can have one.
+//     signal has forgotten. Only "tt…" ids can have one. Also while Watch stats is off: what the page shows can be changed.
 //     id is the merged show's for a split series, and the opinion that History shows is the newest over all of its ids
 //     (veraSeriesMerge.idsOf over the diary's). So it is that one the change is compared with, not the one saved under id. A
 //     like or dislike is written on id's own row and the show's latest line. A clear goes to the signal of every one of its
 //     ids, and in the diary, with one stamp, for every id that has an opinion on the rows that rated clears for it, and on
 //     the show's latest line. On id alone nothing would be written, and a like made on the split would stay, here, on the
 //     split's title page and in For You (WatchDiarySpec, clearShow).
+//     A clear of what the newest opinion isn't changes nothing.
 //   reset() -> void      account switch
 //   idle() -> Promise<void>      once everything told so far is done
 function createStatsOpinions(host, parts) {
   const C = veraDiaryContract, KINDS = ["like", "dislike", "clearLike", "clearDislike"];
-  let era = 0, told = Promise.resolve(), copied = new Set();
+  let era = 0, told = Promise.resolve(), copied = new Set(), own = false; // own: set() tells the signals, and writes it itself
   const on = () => !!host.settings()?.watchStats;
   const then = (body) => {
     const mine = era, alive = () => era === mine;
@@ -30561,12 +31369,49 @@ function createStatsOpinions(host, parts) {
     if (known !== "unknown") await then(async (alive) => { if (await waits() && alive()) await parts.store.reclassify(viewer, raw, known); });
   };
 
+  const change = async ({ viewer, id, type, name, kind }, alive) => {
+    const FAILED = { ok: false, reason: "failed" }, cleared = { clearLike: "like", clearDislike: "dislike" }[kind], rating = cleared ? "" : kind;
+    const [all, skew, ownOne] = [await parts.store.lines(viewer), await parts.store.meta("skew"), await ownRow(viewer, id)];
+    if (!alive()) return FAILED;
+    const rows = all.filter((row) => live(row) && row.titleId), ids = new Set([id, ...veraSeriesMerge.idsOf(rows.map((row) => row.titleId), id, parts.series.known)]);
+    const show = rows.filter((row) => ids.has(row.titleId)), was = newest(show, skew || 0)?.opinion || "";
+    if (cleared ? was !== cleared : was === rating) return { ok: true };
+    // (the split's own like would go on in For You and on its title page)
+    own = true;
+    try {
+      for (const one of cleared ? ids : [id]) if (!host.search().noteForYouSignal(viewer, { kind, type, id: one, name })?.ok) return FAILED;
+    } finally { own = false; }
+    const latest = show.filter((row) => row.source === "vera").reduce((a, b) => (a && a.start >= b.start ? a : b), null);
+    const given = cleared ? [...ids].flatMap((one) => {
+      const its = show.filter((row) => row.titleId === one && row.opinion);
+      return [...its.filter((row) => row.source === "opinion"), newest(its, skew || 0) || []].flat();
+    }) : [];
+    const writes = new Map([latest, ...given].filter(Boolean).map((row) => [row.rawId || row.id, row]));
+    if (!cleared) writes.set(ownOne.raw, ownOne.row || {});
+    if (!writes.size) return { ok: true };
+    const [first, ...others] = writes.values(), stamp = C.nextStamp(first, "opinion", host.now(), others);
+    let kept = true;
+    for (const [raw, row] of writes) {
+      kept = alive() && await parts.store.patchOpinion(viewer, raw, {
+        opinion: rating, opinionAt: stamp, titleId: row.titleId || id, type: row.type || type,
+        name: Array.from(row.name || name || "").slice(0, C.NUMBERS.NAME_CHARS).join(""),
+      }) && kept;
+    }
+    if (alive() && !cleared) classify(viewer, ownOne.raw, { type, titleId: id });
+    return kept ? { ok: true } : FAILED;
+  };
+
   const self = {
     rated({ viewer, title, kind, rating, stamp } = {}) {
-      if (!on() || !KINDS.includes(kind) || !C.OPINIONS.includes(rating) || !viewer || !title?.id) return;
+      if (own || !on() || !KINDS.includes(kind) || !C.OPINIONS.includes(rating) || !viewer || !title?.id) return;
       then((alive) => save({ viewer, title, rating, stamp: Math.max(host.now(), Number(stamp) || 0) }, alive));
     },
-    async set(_change) { return { ok: false, reason: "off" }; },
+    async set({ viewer, id, type, name, kind } = {}) {
+      if (!viewer || !KINDS.includes(kind) || !/^tt\d+$/.test(id || "") || !["movie", "series"].includes(type)) return { ok: false, reason: "off" };
+      let answer = { ok: false, reason: "failed" };
+      await then(async (alive) => { answer = await change({ viewer, id, type, name, kind }, alive); });
+      return answer;
+    },
     copyOnce(viewer) {
       if (!viewer || copied.has(viewer) || !on()) return told;
       copied.add(viewer);
@@ -30611,22 +31456,24 @@ function createStatsOpinions(host, parts) {
 
 /* VERA:SUBMODULE vera/stats/api.js */
 // veraStats: the watch diary's one object, on every target (TV2 and Windows call it directly, the phones through the
-// one-line phone.stats… wrappers in phone-bridge.js). STUB: Stream I writes the answers.
+// one-line phone.stats… wrappers in phone-bridge.js).
 //
 // Every module gets the same (host, parts): host is the plugin's globals (STATS_WIRING in manifest.mjs), parts the other
 // modules, filled in before any of them is called. So a module may use parts.x in a method, never while it is created.
 //
-// Answers are null until they are written, which the pages read as "didn't load". Their shapes are in contract.js.
-// Every method that answers titles filters them for the current viewer itself (restrict.verdict; null is "no" for a
-// Kids viewer), because TV2 and Windows never pass through VERA_LISTS.
+// The answers' shapes are in contract.js. null: it failed, or another viewer or account came while it was made: nothing of
+// one viewer is ever in another one's answer. Every method that answers titles filters them for the current viewer itself
+// (restrict.verdict; null is "no" for a Kids viewer), because TV2 and Windows never pass through VERA_LISTS.
+// An answer never waits for a lookup, but for the ratings of a Kids viewer's titles (gather.js). What it had to do without is
+// looked up after it, for the next one. statsV3 without a year is the page opening: the diary is pulled then, too.
 //
-// What the builds get: lines, imports, covered imports, old titles and opinions each go through
+// What the builds get (gather.js): lines, imports, covered imports, old titles and opinions each go through
 // veraSeriesMerge.shown(rows, parts.series.known, refused) first, once parts.series.load() is done. refused(id, type, row) is
 // true for an id in statsHidden, for one that restrict.verdict refuses, and with 18+ off for a row whose class (adult, which
 // all five kinds of row have) isn't "clean". A missing one isn't.
 // A show that known() says undefined about is its own show in this answer; resolve() looks it up for a later one.
 // statsHistory's hidden goes through the same filter, only without statsHidden. It has names, and phone.veraKeep can't tell an
-// 18+ one: with 18+ off a title is left out when any row of it has another class than "clean". Its name is only ever one that
+// 18+ one: with 18+ off a title is left out when no row says what it is, or any row has another class than "clean". Its name is only ever one that
 // such a row has. After shown a show that was hidden under two ids is one entry.
 // statsHide and statsSetOpinion get the id of an answer, so the merged show's, while statsHidden and the diary have the ids
 // things were saved under: veraSeriesMerge.idsOf finds those.
@@ -30639,35 +31486,176 @@ function createVeraStats(host) {
   parts.queue = createDiaryQueue(host, parts);
   parts.sync = createDiarySync(host, parts);
   parts.series = createSeriesMergeClient(host, parts);
+  parts.gather = createStatsGather(host, parts);
   parts.imports = createStatsImport(host, parts);
   parts.lists = createStatsLists(host, parts);
   parts.summary = createStatsSummary(host, parts);
   parts.history = createStatsHistory(host, parts);
   parts.story = createStatsStory(host, parts);
   parts.opinions = createStatsOpinions(host, parts);
-  const off = () => ({ ok: false, reason: "off" });
+  const C = veraDiaryContract, { HIDDEN_TITLES, STORY_FROM, STORY_TO } = C.NUMBERS, ALL = "all";
+  const OK = Object.freeze({ ok: true }), FAILED = Object.freeze({ ok: false, reason: "failed" }), FULL = Object.freeze({ ok: false, reason: "full" });
+  let era = 0, pulling = false, page = null;
+
+  /** Who asks. still(): it is them that would get the answer. home(): it is still their account. */
+  const asker = () => {
+    const mine = era, { id: viewer, stremioId } = host.viewers().current();
+    return { viewer, home: () => era === mine, still: () => { const now = host.viewers().current(); return era === mine && now?.id === viewer && now.stremioId === stremioId; } };
+  };
+  const answer = async (make, first) => {
+    try {
+      first?.();
+      const { viewer, still } = asker();
+      // (an answer waits once for ratings, however many lists it needs them for)
+      let waited = 0;
+      const judge = async (titles) => {
+        const from = Date.now();
+        await parts.gather.judge(titles, waited);
+        waited += Date.now() - from;
+      };
+      let raw = await parts.gather.read(viewer);
+      if (!raw || !still()) return null;
+      const unknown = parts.gather.unknown(raw);
+      if (unknown.length) {
+        await judge(unknown);
+        if (!still()) return null;
+      }
+      const made = await make({ raw, input: parts.gather.rows(raw), judge });
+      return still() ? made : null;
+    } catch (error) {
+      host.log("diary: an answer:", error?.name, error?.message);
+      return null;
+    }
+  };
+  const edit = async (make) => {
+    try {
+      const who = asker(), done = await make(who);
+      // (after a failed send it waits its turn, unlike the page opening)
+      if (done.ok) parts.sync.run({ why: "edit" });
+      return done;
+    } catch (error) {
+      host.log("diary: a change on the page:", error?.name, error?.message);
+      return FAILED;
+    }
+  };
+  const hasNothing = (raw) => !raw.rows.length && !raw.legacy.length && !Object.keys(raw.legacyDays).length;
+  const stateOf = (raw) => ({
+    ...(!host.settings()?.watchStats && { off: true }), ...(pulling && hasNothing(raw) && { loading: true }), ...(parts.sync.state().quotaFull && { full: true }),
+  });
+  const once = (raw, input) => ({ ...input, lines: veraDiaryMerge.countOnce(input.lines, raw.skew) });
+  const yearOf = (year, now) => (year === ALL || Number.isInteger(year) ? year : Number(veraStatsCount.dayOf(now).slice(0, 4)));
+  /** The year whose story can be out today, or 0. */
+  const storyYear = (now) => {
+    const [year, day] = [Number(veraStatsCount.dayOf(now).slice(0, 4)), veraStatsCount.dayOf(now).slice(5)];
+    return day >= STORY_FROM ? year : day <= STORY_TO ? year - 1 : 0;
+  };
   // Without sync no answer of the server says when to copy a profile's likes
   const copyLikes = () => { if (!parts.sync.state().on) parts.opinions.copyOnce(host.viewers().current().id); };
+  const opened = () => {
+    page?.abort();
+    page = new AbortController();
+    parts.recorder.flush();
+    pulling = true;
+    parts.sync.run({ why: "page" }).finally(() => { pulling = false; });
+    copyLikes();
+    if (!parts.sync.state().on) parts.imports.importTitles();
+  };
 
   return {
     // Answers
-    async statsV3(_options) { return null; },
-    async statsHistory(_options) { return null; },
-    async statsStory(_options) { return null; },
-    async statsDecadeTitles(_options) { return null; },
-    // Edits, all for the current viewer: { ok, reason? }
-    async statsDeleteLine(_lines) { return off(); },
-    async statsSetOpinion(_change) { return off(); },
-    async statsHide(_change) { return off(); },
-    // The diary, and the old stats with it, on every device (PLAN, item 15). What plays goes on in a new line
-    async statsDeleteAll() {
-      const viewer = host.viewers().current().id, family = await parts.store.family(viewer);
-      if (!(await parts.store.deleteAll(viewer))) return { ok: false, reason: "storage" };
-      for (const id of family) host.stats().veraForget(id, { everywhere: true });
-      await parts.recorder.deleted(family);
-      return { ok: true };
+    statsV3({ year: wanted, weekStart = 0 } = {}) {
+      return answer(({ raw, input: rows }) => {
+        const year = yearOf(wanted, rows.now), input = { ...once(raw, rows), year, weekStart }, thisYear = yearOf(undefined, rows.now);
+        const model = parts.summary.build(input), told = storyYear(rows.now), picture = (title) => parts.gather.pictured(raw, title);
+        const story = told && [told, thisYear].includes(year) && parts.story.build(input, told)?.ready;
+        parts.gather.better(raw, input, page?.signal);
+        return {
+          v: 3, ...stateOf(raw), ...model, ...(story && { story: told }),
+          topTitles: model.topTitles.map(picture), liked: model.liked.map(picture), dropped: model.dropped.map(picture),
+          genres: model.genres.map((genre) => { const browse = parts.lists.genreLink(genre.name); return { ...genre, ...(browse && { browse }) }; }),
+        };
+      }, wanted === undefined ? opened : null);
     },
-    async statsRemoveImport() { return off(); },
+    statsHistory({ before } = {}) {
+      return answer(({ raw, input }) => {
+        const picture = (title) => parts.gather.pictured(raw, title);
+        const built = parts.history.build({ ...input, ratings: !host.search().isKidsViewer() }, { before });
+        const out = { ...stateOf(raw), ...built, rows: built.rows.map(picture) };
+        if (before) return out;
+        const label = veraStatsCount.labels(input), days = [...input.lines.map((line) => line.day), ...Object.keys(input.legacyDays).filter((day) => input.legacyDays[day] > 0)];
+        const imported = [...veraStatsCount.groupBy(input.imports, (line) => line.titleId)].map(([id, own]) => ({
+          id, type: label(id).type, name: label(id).name, count: own.filter((line) => line.finished).length, seconds: own.reduce((sum, line) => sum + line.seconds, 0),
+        })).sort((a, b) => b.seconds - a.seconds || veraStatsCount.byTitle(a, b));
+        return {
+          ...out, watches: raw.rows.filter((row) => row.source === "vera" && row.start > 0).length, since: days.sort()[0] || "",
+          imported: imported.map(picture), hidden: parts.gather.hidden(raw).map(picture),
+        };
+      });
+    },
+    statsStory({ year: wanted } = {}) {
+      return answer(({ raw, input }) => {
+        const year = yearOf(wanted === ALL ? undefined : wanted, input.now), story = parts.story.build({ ...once(raw, input), year, weekStart: 0 }, year);
+        return { ...story, titles: story.titles.map((title) => parts.gather.pictured(raw, title)) };
+      });
+    },
+    statsDecadeTitles({ decade } = {}) {
+      return answer(async ({ raw, input, judge }) => {
+        // (also those that are left out here: what someone hides from their stats, they have seen)
+        const seen = new Set([...raw.rows, ...raw.legacy].filter((row) => row.type === "movie").map((row) => row.titleId));
+        const found = await parts.lists.decadeTitles(decade, seen);
+        if (!found) return null;
+        await judge(found.items.filter(({ type, id }) => host.restrict().verdict(type, id) === null));
+        // (what the viewer may see is asked again: that took a while)
+        const { topTitles } = parts.summary.build({ ...once(raw, parts.gather.rows(raw)), year: ALL, weekStart: 0 }), label = veraStatsCount.labels(input);
+        return {
+          items: found.items.filter(parts.gather.allowed).map(({ id, type, name, year }) => ({ id, type, name, ...(year && { year }) })),
+          seen: topTitles.filter(({ id, type }) => type === "movie" && Math.floor((label(id).year || 0) / 10) * 10 === Number(decade))
+            .map(({ id, type, name }) => parts.gather.pictured(raw, { id, type, name })),
+        };
+      });
+    },
+    // Edits, all for the current viewer: { ok, reason? }
+    statsDeleteLine({ ids } = {}) {
+      return edit(async ({ viewer, still }) => {
+        await parts.series.load();
+        const rows = await parts.store.lines(viewer), wanted = new Set(Array.isArray(ids) ? ids : []);
+        const found = rows.filter((row) => wanted.has(row.id));
+        if (!still() || !wanted.size || found.length < wanted.size) return FAILED;
+        const isLine = (row) => row.source === "vera" && row.start > 0 && !C.isTombstone(row), showOf = (row) => parts.series.known(row.titleId)?.parentId || row.titleId;
+        const lines = found.filter(isLine), kept = new Set(rows.filter((row) => isLine(row) && !wanted.has(row.id)).map(showOf));
+        const deletes = await Promise.all(lines.map(async (line) => [...new Set([line.rawId || line.id, ...(await parts.imports.tombsForLine(line, !kept.has(showOf(line))))])]));
+        return still() && await parts.store.remove(viewer, ...deletes) ? OK : FAILED;
+      });
+    },
+    statsSetOpinion(change) {
+      return edit(async ({ viewer }) => (host.search().isKidsViewer() ? { ok: false, reason: "off" } : parts.opinions.set({ ...change, viewer })));
+    },
+    statsHide({ id, hidden } = {}) {
+      return edit(async ({ still }) => {
+        await parts.series.load();
+        if (!still() || !id || typeof id !== "string") return FAILED;
+        const key = host.viewers().key("statsHidden"), list = host.storage().get(key, null) || [];
+        const gone = new Set(hidden ? [] : veraSeriesMerge.idsOf(list, id, parts.series.known));
+        if (hidden ? list.includes(id) : !gone.size) return OK;
+        if (hidden && list.length >= HIDDEN_TITLES) return FULL;
+        host.storage().set(key, hidden ? [...list, id] : list.filter((one) => !gone.has(one)));
+        return OK;
+      });
+    },
+    // The diary, and the old stats with it, on every device (PLAN, item 15). What plays goes on in a new line
+    statsDeleteAll() {
+      return edit(async ({ viewer, still, home }) => {
+        const family = await parts.store.family(viewer);
+        if (!still()) return FAILED;
+        if (!(await parts.store.deleteAll(viewer))) return { ok: false, reason: "storage" };
+        // ("main" is somebody in every account. What the old stats have from before a Delete all counts nowhere anyway)
+        if (!home()) return OK;
+        for (const id of family) host.stats().veraForget(id, { everywhere: true });
+        await parts.recorder.deleted(family);
+        return OK;
+      });
+    },
+    statsRemoveImport() { return edit(async ({ viewer }) => ((await parts.imports.remove(viewer)) ? OK : FAILED)); },
     // What the players tell (window.__dxbi.diaryStart …: vera/bridge/playback/diary.js, and mpv or VLC on Windows), the page's
     // own video on Windows (vera/stats/legacy.js), a like or dislike, and the save stats.flush() starts with
     diaryStart(play) {
@@ -30696,6 +31684,9 @@ function createVeraStats(host) {
     pageLoads(method, work) { parts.metaFetch.pageLoads(method, work); },
     // The account-switch hook: synchronous. What is queued goes before the store closes
     accountSwitched() {
+      era++;
+      page?.abort();
+      page = null;
       parts.queue.clear();
       parts.plays.reset();
       parts.recorder.reset();
@@ -30704,6 +31695,7 @@ function createVeraStats(host) {
       parts.sync.reset();
       parts.imports.reset();
       parts.series.clear();
+      parts.gather.reset();
       parts.store.reset();
     },
   };
@@ -30717,6 +31709,7 @@ const veraStats = createVeraStats({
   storage: () => store,
   viewers: () => viewers,
   restrict: () => restrict,
+  ages: () => ages,
   viewerLibrary: () => viewerLibrary,
   libraryOwner: () => veraLibraryOwner(),
   stremio: () => veraStremio,
@@ -30731,6 +31724,8 @@ const veraStats = createVeraStats({
   pageState: () => (["board", "search"].includes(currentRoute()) ? core().getState?.(currentRoute()) : null),
   creditsAt: (videoId) => (window.__dxbi?.skipSegmentsCached?.(videoId) || []).find((one) => one?.type === "credits")?.start || 0,
   tmdbKey: () => apiKey("tmdbKey"),
+  genreNames: () => veraGenres.TMDB_GENRE_NAMES,
+  genresOf: (meta) => veraAdultGenres(meta),
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),
   streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }),
@@ -30982,6 +31977,14 @@ accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
       d.old = { day, titles: before || {} };
       store.set(key, d);
       this.share(d, true, viewerId);
+    },
+
+    // Vera: a viewer's stats on every device, each by itself: this one's first, then the copies the others shared
+    veraOld(viewerId) {
+      const shared = `statsShare:${viewerId}_`, own = shared + this.device();
+      const others = Object.keys(store.data).filter((k) => k.startsWith(shared) && k !== own && !k.slice(shared.length).includes("_"));
+      const mine = this.viewerId === viewerId && this.data ? this.data : store.get("stats:" + viewerId, null);
+      return [mine, ...others.map((k) => store.get(k, null))].filter((one) => one && one.v === 1);
     },
 
     // Vera: this device's id for its shared copy (never synced: each device has its own)
@@ -58030,14 +59033,12 @@ function createWatch(deps = {}) {
       return true;
     },
 
-    // A title's details from an addon or Stremio's page: its videos in Stremio's own order
-    learn(meta, now = Date.now(), lastWatched = 0) {
-      if (!meta || typeof meta.id !== "string" || !this.episodic(meta) || !Array.isArray(meta.videos) || !meta.videos.length ||
-          meta.videos.length > 5000) return false;
-      if (meta.behaviorHints && meta.behaviorHints.hasScheduledVideos && meta.type === "channel") return false;
+    // A series' videos in Stremio's own order: [{ s, e, t, id }], or null when they aren't all usable
+    videosOf(meta) {
+      if (!Array.isArray(meta?.videos) || !meta.videos.length || meta.videos.length > 5000) return null;
       const v = [], ids = new Set();
       for (const x of meta.videos) {
-        if (!x || typeof x.id !== "string" || !x.id || x.id.length > 200) return false;
+        if (!x || typeof x.id !== "string" || !x.id || x.id.length > 200) return null;
         if (ids.has(x.id)) continue;
         ids.add(x.id);
         const named = /:(\d+):(\d+)$/.exec(x.id) || [];
@@ -58050,10 +59051,27 @@ function createWatch(deps = {}) {
         v.push({ s: season ?? this.number(named[1]), e: episode ?? this.number(named[2]), t: Number.isFinite(out) ? out : null, id: x.id,
           by: [told ? x.season : -Infinity, told ? x.episode : -Infinity, Number.isFinite(released) ? released : -Infinity] });
       }
-      if (!v.length) return false;
+      if (!v.length) return null;
       // (stremio-core, watched_bitfield: season, episode, date; none of one first)
       const before = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
       v.sort((a, b) => before(a.by[0], b.by[0]) || before(a.by[1], b.by[1]) || before(a.by[2], b.by[2]));
+      return v;
+    },
+    // Which of these videos Stremio's bitfield has as watched, or null: none kept, or it can't be laid on them
+    watchedOf(watched, videos) {
+      const field = this.decode(watched), at = field ? videos.findIndex((one) => one.id === field.anchor) : -1;
+      if (at < 0) return null;
+      const offset = field.length - 1 - at, had = (p) => p >= 0 && p < field.length && ((field.values[p >> 3] >> (p & 7)) & 1) === 1;
+      const own = videos.filter((_, i) => had(i + offset));
+      return own.length === field.count ? own : null;
+    },
+
+    // A title's details from an addon or Stremio's page
+    learn(meta, now = Date.now(), lastWatched = 0) {
+      if (!meta || typeof meta.id !== "string" || !this.episodic(meta)) return false;
+      if (meta.behaviorHints && meta.behaviorHints.hasScheduledVideos && meta.type === "channel") return false;
+      const v = this.videosOf(meta);
+      if (!v) return false;
       const status = String(meta.status || "").toLowerCase(), info = String(meta.releaseInfo || meta.year || "");
       const ended = /ended|cancel|completed|finished/.test(status) || (!status && /^\s*\d{4}\s*[-–—]\s*\d{4}\s*$/.test(info));
       const list = { at: now, ended: ended ? 1 : 0, v: v.map((x) => {
