@@ -70,6 +70,17 @@ describe("writes on this device", () => {
     }
   });
 
+  test("several lines go together or not at all, and what one of them shares with a server is told", async () => {
+    const it = await device(), { store } = it, [clean, own, seen] = [RAW, `${RAW}x`, C.rawImport("tt1")];
+    await store.patchSession("main", clean, played());
+    await store.patchSession("main", own, played({ adult: "adult" }));
+    for (const lines of [[[clean], [own, "nope"]], [[own, "nope"], [clean]]]) assert.equal(await store.remove("main", ...lines), false);
+    assert.deepEqual((await it.rows()).map((row) => C.isTombstone(row)), [false, false]);
+    // (what only this device has is deleted here alone; what both cover is not)
+    assert.equal(await store.remove("main", [own, seen], [clean, seen]), true);
+    assert.deepEqual((await it.rows()).filter((row) => row.local).map((row) => row.rawId), [own]);
+  });
+
   test("a line that Delete all took isn't written again, one from after it is", async () => {
     const it = await device(), { store } = it;
     await store.patchSession("main", RAW, played());
