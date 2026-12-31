@@ -191,7 +191,7 @@ test("a pre-launch resume failure invalidates its viewer's route before requesti
 
 // closeHandoff's played/failed decision: the release's play note, veraPlayed's arguments for one close,
 // and (a resumed stream that failed) the fallback the app is asked for
-function closeFlow({ error = null, veraFailed = null, veraResumed = request, rendered = true, playedMs = 0, veraPlayed, release = undefined } = {}) {
+function closeFlow({ error = null, veraFailed = null, veraResumed = request, rendered = true, playedMs = 0, tvMs = 0, veraPlayed, release = undefined, onTv = false } = {}) {
   const calls = [];
   const notes = [];
   const fallbacks = [];
@@ -223,9 +223,9 @@ function closeFlow({ error = null, veraFailed = null, veraResumed = request, ren
     nav: { onLine: true },
     win,
   });
-  const closing = { playbackId: "p1", viewer: request.viewer, veraPlayedMs: playedMs, playingSince: 0, veraRelease: release };
+  const closing = { playbackId: "p1", viewer: request.viewer, veraPlayedMs: playedMs, veraTvMs: tvMs, playingSince: 0, veraRelease: release };
   const { veraWas, outcome } = recordCloseOutcome({
-    closing, error, veraSwitch: false, veraResumed, veraFailed, veraRendered: rendered, retrying: false,
+    closing, error, veraSwitch: false, veraResumed, veraFailed, veraRendered: rendered, retrying: false, onTv,
   });
   handlePostCloseError({
     closing, error, retrying: false, canResumeFallback: !!veraResumed, veraWas, veraResumed, outcome,
@@ -234,6 +234,20 @@ function closeFlow({ error = null, veraFailed = null, veraResumed = request, ren
   return { calls, notes, fallbacks };
 }
 const closeHook = (opts) => closeFlow(opts).calls;
+
+test("what a TV played, or couldn't, isn't noted for this phone's decoders", () => {
+  const failed = { error: "failed", veraFailed: "ERROR_CODE_DECODING_FAILED", release: "Film.2160p.AV1.mkv" };
+  const played = { error: null, playedMs: 130000, release: "Film.2160p.AV1.mkv" };
+  assert.deepEqual(closeFlow({ ...played, tvMs: 125000 }).notes, [], "mostly on the TV, then back on the phone for a moment");
+  assert.deepEqual(closeFlow(failed).notes, [["Film.2160p.AV1.mkv", true]]);
+  assert.deepEqual(closeFlow(played).notes, [["Film.2160p.AV1.mkv", false]]);
+  assert.deepEqual(closeFlow({ ...played, playedMs: 260000, tvMs: 130000, onTv: true }).notes, [["Film.2160p.AV1.mkv", false]], "it played here first, then moved to the TV");
+  for (const end of [failed, { ...played, tvMs: 130000 }]) {
+    assert.deepEqual(closeFlow({ ...end, onTv: true }).notes, []);
+    assert.deepEqual(closeFlow({ ...end, onTv: true }).calls, closeFlow(end).calls, "the link's own record is as ever");
+  }
+  assert.match(readFileSync(new URL("../../bridge/playback/retry-close.js", import.meta.url), "utf8"), /mirrored: mirrorEligible, onTv: isCastClose \}\);/);
+});
 
 test("the close hook tells gone links and decoder failures from transient connection trouble", () => {
   // (kind: how long the link is skipped after it, route-health.js failLimit)

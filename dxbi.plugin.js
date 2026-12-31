@@ -6576,7 +6576,7 @@ function createStreamPicker(deps = {}) {
       const info = this.info();
       return !!(info && info.phone === true);
     },
-    // (REV 229) On only while a list for a cast device is picked (withCasting): what plays there counts then
+    // (REV 229) On only while a list for a cast device is picked (withCasting): what plays there counts then, not here
     casting: false,
     withCasting(on, pick) {
       const was = this.casting;
@@ -6589,7 +6589,13 @@ function createStreamPicker(deps = {}) {
       const s = (d && d.sound) || "";
       return s === "plain" ? 2 : s ? 0 : 1;
     },
-    // Whether this device can play the stream and, while casting, the TV its sound (PickerSpec's playableOn)
+    // (PickerSpec.lean's castShows) A picture to pick for a TV. Google's receiver doesn't say what its TV decodes, so this goes by
+    // Google's list for cast devices (developers.google.com/cast/docs/media): AV1 is there for the Google TV Streamer alone, which
+    // has HEVC too, Dolby Vision for the Chromecast Ultra alone, VC-1 and MPEG-2 for none.
+    castShows(d) {
+      return !d.dv && !["AV1", "VC-1", "MPEG-2"].includes(d.codec);
+    },
+    // Whether the stream's picture and, while casting, its sound play where it's to be watched (PickerSpec's playableOn)
     playable(d) {
       return !(this.casting && d.sound === "dts") && this.decodes(d);
     },
@@ -6604,14 +6610,16 @@ function createStreamPicker(deps = {}) {
     },
     // (PickerSpec.lean's decodesDv) A Dolby Vision stream: a remux (Profile 7) or one that says HDR too (mostly Profile 8) has a
     // plain HDR picture under it, which the Android player shows without Dolby Vision. Dolby Vision alone (mostly Profile 5) hasn't.
-    // Apps from before dv5, dv7 and dv8 can't do that, and a TV isn't sure to: for those, as before.
+    // Apps from before dv5, dv7 and dv8 can't do that: for those, as before.
     decodesDv(d, dev) {
-      if (this.casting || ![dev.dv5, dev.dv7, dev.dv8].every((x) => typeof x === "boolean")) return dev.dv !== false;
+      if (![dev.dv5, dev.dv7, dev.dv8].every((x) => typeof x === "boolean")) return dev.dv !== false;
       if (!d.nameSaysHdr && !d.nameSaysRemux) return dev.dv5;
       return (d.nameSaysRemux ? dev.dv7 : dev.dv8) || !(d.res >= 2160 && dev.hevc4k10 === false);
     },
-    // Whether this device itself can decode it
+    // (PickerSpec.lean's decodesOn) Whether this device itself can decode it; while casting, only what the TV shows counts:
+    // neither this phone's decoders nor what failed on it say anything about that
     decodes(d) {
+      if (this.casting) return this.castShows(d);
       const dev = this.device();
       if (!dev) return true;
       if (this.failsHere(d)) return false;
@@ -14971,7 +14979,7 @@ const partyRules = {
     // (REV 132) replace: the detail page takes the place of the page open now (Play Next's player) in history,
     // so Back from the next episode doesn't open the last one again; popstate as navigate() sends it.
     // mayOpen: asked just before the page opens ([stillWanted] can ask for that page itself, so not yet)
-    async function findStream(media, stillWanted, { replace = false, timeoutMs = 25000, mayOpen = null, nextEpisode = false } = {}) {
+    async function findStream(media, stillWanted, { replace = false, timeoutMs = 25000, mayOpen = null, nextEpisode = false, target = "" } = {}) {
       if (typeof restrict !== "undefined" && restrict && typeof restrict.kidsAge === "function" && restrict.kidsAge() && !restrict.unlocked) {
         const kidsOk = await restrict.decide(media.type, media.metaId).catch(() => false);
         if (!kidsOk || (mayOpen && !mayOpen())) return null; // Vera: (not for the next viewer either)
@@ -15071,7 +15079,7 @@ const partyRules = {
             if (settled || (!metaAwaited && Date.now() - started >= Math.min(12000, timeoutMs * 0.75))) {
               let pickTimer = null;
               const pick = withHints.length ? await Promise.race([
-                findAnother(withHints, s, veraMeta, media),
+                findAnother(withHints, s, veraMeta, media, target === "Cast"),
                 new Promise((resolve) => { pickTimer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now())); }),
               ]).finally(() => clearTimeout(pickTimer)) : null;
               if (!stillWanted()) return null;
@@ -15092,7 +15100,8 @@ const partyRules = {
     // Another release of the same episode or film, read and picked as Play does (another episode's file, a trailer or
     // another film never stands in): the host's release group first, then their quality, among those Play would take.
     // null when none is left.
-    async function findAnother(entries, state, meta, media) {
+    // [onTv]: for a cast, by what the TV shows.
+    async function findAnother(entries, state, meta, media, onTv = false) {
       const { type, metaId, videoId, hints } = media;
       const h = hints || {};
       const film = type === "movie";
@@ -15114,14 +15123,15 @@ const partyRules = {
         torrents: !!(server && server.settings && server.settings.type === "Ready") || (IN_TV && settings.tvTorrents),
         desiredLangs: veraDesiredLangs(ctx && ctx.profile, meta),
       };
-      const pool = veraPick.eligible(veraStreamRules.keep(items), options);
+      const forTarget = (pick) => (onTv ? veraPick.withCasting(true, pick) : pick());
+      const pool = forTarget(() => veraPick.eligible(veraStreamRules.keep(items), options));
       const near = [(x) => h.bingeGroup && x.hint.bingeGroup === h.bingeGroup, (x) => h.quality && x.hint.quality === h.quality, () => true]
         .map((same) => pool.filter(same)).find((list) => list.length);
       // (the language heard in the episode before is weighed as Play weighs it, not first of all: vera/playback/up-next.js.
       // From the whole list: [pool] has only the viewer's own languages left when a copy has one)
-      const choice = h.heard
+      const choice = forTarget(() => (h.heard
         ? veraPick.choose(items, { bingeGroup: h.bingeGroup, res: parseInt(h.quality, 10) || 0, langs: [h.heard] }, options)
-        : near ? veraPick.choose(near, null, options) : null;
+        : near ? veraPick.choose(near, null, options) : null));
       return choice && choice.item;
     }
 
@@ -80927,10 +80937,10 @@ function createMoods(deps = {}) {
             const pick = () => {
               const pool = veraSparePool(list);
               if (!veraTapped) return veraPick.spares(pool, picked, opts);
-              // (castStandIns in PickerSpec.lean: the quality tapped first, when that costs neither the language nor a wait)
+              // (castStandIns in PickerSpec.lean: the quality tapped first, when that costs neither the picture, the language nor a wait)
               const memory = veraMetaPath && veraMetaPath.type !== "movie" ? quickPlay.memory(veraMetaPath.id) : null;
               const langOf = (x) => veraPick.castLang(x, memory, opts);
-              const good = (x) => x.d.res === veraTapped && langOf(x) >= langOf(item) && (x.d.instant || !item.d.instant);
+              const good = (x) => x.d.res === veraTapped && veraPick.playable(x.d) && langOf(x) >= langOf(item) && (x.d.instant || !item.d.instant);
               return [...veraPick.spares(pool.filter(good), picked, opts), ...veraPick.spares(pool.filter((x) => !good(x)), picked, opts)].slice(0, 2);
             };
             return veraUseCastRules ? veraPick.withCasting(true, pick) : pick();
@@ -81926,6 +81936,8 @@ function createMoods(deps = {}) {
       veraTv2Back: () => (typeof VERA_TV2 !== "undefined" && VERA_TV2 && typeof VERA_TV2.handleBack === "function" ? VERA_TV2.handleBack() : false),
       veraTv2HasModal: () => (typeof VERA_TV2 !== "undefined" && VERA_TV2 && typeof VERA_TV2.hasModal === "function" ? VERA_TV2.hasModal() : false),
     } : {}),
+    // Vera: the same rows for a TV: by what it shows, not this phone, and only links it can open
+    veraTvStreamChoices: (videoId, playing) => veraPick.withCasting(true, () => window.__dxbi.veraStreamChoices(videoId, playing)),
     veraQuickPlayNext: async (videoId, expectedHash, { current: stillWanted, replaceWith, target } = {}) => {
       const castOnly = target === "Cast";
       const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
@@ -81934,7 +81946,18 @@ function createMoods(deps = {}) {
       if ((isTvOnly || replaceWith) && (!videoId || quickPlay.veraSparesVideoId !== videoId)) return "";
       if (isTvOnly && expectedHash && location.hash !== expectedHash) return "";
       if (castOnly && quickPlay.spares.length) {
-        quickPlay.spares = quickPlay.spares.filter(castOk);
+        // (kept by this phone's rules when the video began here: chosen again when a TV shows none of them)
+        const shown = (x) => castOk(x) && veraPick.withCasting(true, () => veraPick.playable(x.d));
+        const kept = quickPlay.spares.filter(castOk);
+        const ps = phoneStreams;
+        const at = (link) => String(link || "").replace(/^#/, "").split("?")[0];
+        const here = !kept.some(shown) && ps && videoId && ps.state?.selected?.streamPath?.id === videoId ? ps.items : [];
+        const failed = here.find((x) => at(x.st.deepLinks.player) === at(expectedHash));
+        const options = failed && { ...(ps.veraCastOptions || ps.options), torrents: false };
+        const others = failed ? here.filter((x) => shown(x) && !(failed.d.res > 0 && x.d.res > failed.d.res) && !veraLast.isFailedRoute?.(videoId, x.st.deepLinks.player)
+          && veraItemAdultVerdict(x, veraReadyMeta(ps.state), { videoId }) === "allow") : [];
+        const again = others.length ? veraPick.withCasting(true, () => veraPick.spares(others, failed, options)).slice(0, 1) : [];
+        quickPlay.spares = again.length ? again : kept;
       }
       if (typeof veraLink !== "undefined" && quickPlay.spares.length) {
         // (those spares only: another Play meanwhile replaces them, and then this one is over)
@@ -81978,13 +82001,15 @@ function createMoods(deps = {}) {
       const torrents = !!ps.options.torrents;
       // (P0-A #12: only streams the viewer may play now; the 18+ switch may have changed since the list was made)
       const veraMeta = veraReadyMeta(ps.state);
-      const usable = ps.items.filter((x) => (!x.torrent || torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow");
-      const now = usable.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
+      const all = ps.items.filter((x) => (!x.torrent || torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow");
+      const now = all.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
+      const usable = veraPick.casting ? all.filter((x) => x === now || isCastableStream(x)) : all; // (veraTvStreamChoices)
       // one row per quality: the stream playing for its own, else the one Play would pick at it
       const tiers = [...new Set(usable.map((x) => x.d.res))].filter((r) => r > 0).sort((a, b) => b - a);
       return tiers.map((r) => {
         const pick = now && now.d.res === r ? now : (veraPick.choose(usable.filter((x) => x.d.res === r), null, { torrents, desiredLangs: ps.options.desiredLangs }) || {}).item;
-        if (!pick || (pick !== now && !veraPick.playable(pick.d))) return null;
+        // (a TV keeps its only copy: it may play)
+        if (!pick || (pick !== now && !veraPick.casting && !veraPick.playable(pick.d))) return null;
         return {
           link: hash(pick.st.deepLinks.player),
           label: quickPlay.label(pick.d),

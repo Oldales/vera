@@ -248,6 +248,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
   ]),
   streams: Object.freeze([
     "veraStreamChoices",
+    "veraTvStreamChoices",
     "veraStreamOrder",
     "veraLighterStreams",
     "veraStreamMirrors",

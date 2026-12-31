@@ -643,7 +643,7 @@ export function createStreamPicker(deps = {}) {
       const info = this.info();
       return !!(info && info.phone === true);
     },
-    // (REV 229) On only while a list for a cast device is picked (withCasting): what plays there counts then
+    // (REV 229) On only while a list for a cast device is picked (withCasting): what plays there counts then, not here
     casting: false,
     withCasting(on, pick) {
       const was = this.casting;
@@ -656,7 +656,13 @@ export function createStreamPicker(deps = {}) {
       const s = (d && d.sound) || "";
       return s === "plain" ? 2 : s ? 0 : 1;
     },
-    // Whether this device can play the stream and, while casting, the TV its sound (PickerSpec's playableOn)
+    // (PickerSpec.lean's castShows) A picture to pick for a TV. Google's receiver doesn't say what its TV decodes, so this goes by
+    // Google's list for cast devices (developers.google.com/cast/docs/media): AV1 is there for the Google TV Streamer alone, which
+    // has HEVC too, Dolby Vision for the Chromecast Ultra alone, VC-1 and MPEG-2 for none.
+    castShows(d) {
+      return !d.dv && !["AV1", "VC-1", "MPEG-2"].includes(d.codec);
+    },
+    // Whether the stream's picture and, while casting, its sound play where it's to be watched (PickerSpec's playableOn)
     playable(d) {
       return !(this.casting && d.sound === "dts") && this.decodes(d);
     },
@@ -671,14 +677,16 @@ export function createStreamPicker(deps = {}) {
     },
     // (PickerSpec.lean's decodesDv) A Dolby Vision stream: a remux (Profile 7) or one that says HDR too (mostly Profile 8) has a
     // plain HDR picture under it, which the Android player shows without Dolby Vision. Dolby Vision alone (mostly Profile 5) hasn't.
-    // Apps from before dv5, dv7 and dv8 can't do that, and a TV isn't sure to: for those, as before.
+    // Apps from before dv5, dv7 and dv8 can't do that: for those, as before.
     decodesDv(d, dev) {
-      if (this.casting || ![dev.dv5, dev.dv7, dev.dv8].every((x) => typeof x === "boolean")) return dev.dv !== false;
+      if (![dev.dv5, dev.dv7, dev.dv8].every((x) => typeof x === "boolean")) return dev.dv !== false;
       if (!d.nameSaysHdr && !d.nameSaysRemux) return dev.dv5;
       return (d.nameSaysRemux ? dev.dv7 : dev.dv8) || !(d.res >= 2160 && dev.hevc4k10 === false);
     },
-    // Whether this device itself can decode it
+    // (PickerSpec.lean's decodesOn) Whether this device itself can decode it; while casting, only what the TV shows counts:
+    // neither this phone's decoders nor what failed on it say anything about that
     decodes(d) {
+      if (this.casting) return this.castShows(d);
       const dev = this.device();
       if (!dev) return true;
       if (this.failsHere(d)) return false;

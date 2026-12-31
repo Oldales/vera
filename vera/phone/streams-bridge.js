@@ -457,10 +457,10 @@
             const pick = () => {
               const pool = veraSparePool(list);
               if (!veraTapped) return veraPick.spares(pool, picked, opts);
-              // (castStandIns in PickerSpec.lean: the quality tapped first, when that costs neither the language nor a wait)
+              // (castStandIns in PickerSpec.lean: the quality tapped first, when that costs neither the picture, the language nor a wait)
               const memory = veraMetaPath && veraMetaPath.type !== "movie" ? quickPlay.memory(veraMetaPath.id) : null;
               const langOf = (x) => veraPick.castLang(x, memory, opts);
-              const good = (x) => x.d.res === veraTapped && langOf(x) >= langOf(item) && (x.d.instant || !item.d.instant);
+              const good = (x) => x.d.res === veraTapped && veraPick.playable(x.d) && langOf(x) >= langOf(item) && (x.d.instant || !item.d.instant);
               return [...veraPick.spares(pool.filter(good), picked, opts), ...veraPick.spares(pool.filter((x) => !good(x)), picked, opts)].slice(0, 2);
             };
             return veraUseCastRules ? veraPick.withCasting(true, pick) : pick();

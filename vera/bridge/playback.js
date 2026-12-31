@@ -686,6 +686,7 @@ export function createPlaybackHandoff({
     if (!paused && playingSince && now - playingSince < 15000) {
       api.diagnostics.statsPlayed((now - playingSince) / 1000);
       active.veraPlayedMs = (active.veraPlayedMs || 0) + (now - playingSince);
+      if (active.veraTarget === "Cast") active.veraTvMs = (active.veraTvMs || 0) + (now - playingSince);
     }
     active.playingSince = paused ? 0 : now;
     diary.progress(active, timeMs, durationMs, paused);
