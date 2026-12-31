@@ -303,6 +303,83 @@ class ScreenTests : ScreenCase() {
     }
 
     @Test
+    fun statsYears() {
+        openTab("Profile, Sam", "Your stats")
+        tap("Your stats")
+        waitFor("Last 30 days")
+        tap("2025")
+        waitFor("Month by month")
+        shot("stats-last-year")
+        tap("All time")
+        waitFor("See all")
+        shot("stats-all-time")
+        scrollTo("See all")
+        tap("See all")
+        gone("All time")
+        shot("stats-list")
+        back()
+        waitFor("See all")
+        scrollTo("1990s")
+        tap("1990s")
+        waitFor("Not seen yet")
+        shot("stats-decade")
+    }
+
+    @Test
+    fun statsHistory() {
+        openHistory()
+        pages("history", most = 2)
+        drag(-0.6f)
+        tap("Cold Harbour")
+        waitFor("Your rating")
+        shot("history-film")
+        tap("Hide from stats")
+        waitFor("Undo")
+        keep("history-undo")
+        tap("S4 E4")
+        waitFor("Delete Episode 4")
+        shot("history-episodes")
+        back()
+        gone("Your rating")
+        tap("More")
+        waitFor("Hidden from stats")
+        shot("history-more")
+        tap("Hidden from stats")
+        waitFor("Show again")
+        shot("stats-hidden")
+    }
+
+    @Test
+    fun statsHistoryAsks() {
+        openHistory()
+        tap("Remove")
+        waitFor("Keep them")
+        shot("history-remove-import")
+        tap("Keep them")
+        gone("Keep them")
+        tap("More")
+        tap("Delete all history")
+        waitFor("Delete all history?")
+        SystemClock.sleep(700)
+        shot("history-delete-all")
+    }
+
+    /** Your stats when there's nothing to count, nothing yet, no answer, nothing counted any more, and no room on the server */
+    @Test
+    fun statsStates() {
+        openTab("Profile, Sam", "Your stats")
+        for ((state, words) in listOf("empty" to "Nothing here yet", "loading" to "Stats", "off" to "Watch stats are off", "full" to "Your sync space is full", "failed" to "Your stats didn't load")) {
+            Lab.fixture = "stats-$state"
+            tap("Your stats")
+            waitFor("History")
+            waitFor(words)
+            shot("stats-$state")
+            back()
+            waitFor("Edit profile")
+        }
+    }
+
+    @Test
     fun downloads() {
         openTab("Profile, Sam", "Downloads")
         tap("Downloads")
@@ -871,6 +948,14 @@ class ScreenTests : ScreenCase() {
         waitForHome()
         tap(tab)
         waitFor(has)
+    }
+
+    private fun openHistory() {
+        openTab("Profile, Sam", "Your stats")
+        tap("Your stats")
+        waitFor("Last 30 days")
+        tap("History")
+        waitFor("Yesterday")
     }
 
     private fun openSettings() {

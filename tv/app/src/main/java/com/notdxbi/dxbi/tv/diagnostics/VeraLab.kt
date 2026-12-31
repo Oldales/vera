@@ -14,6 +14,9 @@ object VeraLab {
     /** Answers every request of the app's own */
     @Volatile var web: Interceptor? = null
 
+    /** The time Your stats goes by */
+    @Volatile var now: () -> Long = System::currentTimeMillis
+
     /** What the hidden page loads: nothing */
     fun blank(): WebResourceResponse? =
         if (page == null) null else WebResourceResponse("text/html", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))

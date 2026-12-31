@@ -13,6 +13,7 @@ class LabPage(private val data: () -> LabData) {
     private val turn = Executors.newSingleThreadScheduledExecutor()
     private var started = false
     private var chosen: String? = null
+    private val stats = LabStats()
 
     fun ask(script: String) {
         turn.execute {
@@ -59,6 +60,7 @@ class LabPage(private val data: () -> LabData) {
 
     private fun dx(method: String, args: JSONArray): Any? {
         val data = data()
+        stats.answer(data, method, args.optJSONObject(0) ?: JSONObject())?.let { return it.takeUnless { it == JSONObject.NULL } }
         // (an answer for one first argument goes over the method's own: "phone.veraSearchConfig movie")
         val key = "$method ${args.opt(0)}".takeIf(data.dx::has) ?: method
         if (!data.dx.has(key)) return found(data, method, args) ?: none("$method $args")

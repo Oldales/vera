@@ -34,6 +34,9 @@ phone/ui/ShortRuntime.kt
 phone/ui/VeraDetailWords.kt
 phone/ui/VeraGridPoster.kt
 phone/ui/VeraLazyKeys.kt
+phone/ui/VeraStatsAnswer.kt
+phone/ui/VeraStatsHeld.kt
+phone/ui/VeraStatsLines.kt
 phone/ui/VeraStatsWords.kt
 phone/ui/VeraStreamSort.kt
 phone/ui/detail/VeraDetailAnswer.kt
