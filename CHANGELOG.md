@@ -13,6 +13,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   a row to rate it, open its page, delete it or one of its episodes, or hide the title from your stats, with Undo. What came from
   your Stremio library says so, counts only in All time and can be removed. *Hidden from stats* and *Delete all history* are in its
   menu (`mobile/.../phone/ui/stats/`, `VeraStatsAnswer.kt`, `VeraStatsLines.kt`, `VeraStatsHeld.kt`, `StatsHeldSpec.lean`).
+- **Subtitles that sync themselves (iPhone and iPad):** the player moves an addon's subtitles to where the voices are, takes another
+  file in the same language when that fits better, and says so when they seem to belong to another video, as on Android. The switch
+  *Auto-sync* is in the player's *Subtitles → Size and timing*, on for each profile until it's switched off. − and + still work: the timing is then
+  yours until *Reset*. The phone reads the video's sound a second time for this, in small parts and only on a connection that
+  doesn't count data. Not for torrents and streams in parts (HLS, DASH). Android's own listener runs in both apps now
+  (`SyncDirector.kt` and the files next to it moved to `main`, `front/Sync.kt`, `SubtitleAutoSync.swift`, `SoundEars.swift`,
+  `SoundBytes.swift`, `SubtitleSyncSpec.lean`).
 - **Vera remembers what you watched, for the new stats page (all apps):** with *Watch stats* on, each time you play something for five
   minutes or more is kept as a line of its own: the title and episode, when, how long it really played and whether you finished
   it, with your like or dislike. It syncs with your other devices, waits on the device while there's no internet, and counts a video

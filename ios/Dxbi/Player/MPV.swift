@@ -451,7 +451,16 @@ final class MPV {
     /** Fit the screen, fill it (cropping the edges) or stretch to it */
     func gravity(_ g: AVLayerVideoGravity) { layer.videoGravity = g }
     func subtitleScale(_ scale: Double) { property("sub-scale", String(format: "%.2f", scale)) }
-    func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.2f", seconds)) }
+    func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.3f", seconds)) }
+    /** How fast the file's own times go by: for one made for a faster or a slower video */
+    func subtitleSpeed(_ rate: Double) { property("sub-speed", String(format: "%.6f", rate)) }
+    /** How many seconds are loaded ahead of what plays */
+    func loadedAhead(_ completion: @escaping @MainActor (Double) -> Void) {
+        control.async { [weak self] in
+            let seconds = Double(self?.string("demuxer-cache-duration") ?? "") ?? 0
+            Task { @MainActor in completion(seconds) }
+        }
+    }
     func subtitleMarginY(_ margin: Int) { property("sub-margin-y", String(max(0, margin))) }
     func audioFilter(_ filter: String) { property("af", filter) }
 

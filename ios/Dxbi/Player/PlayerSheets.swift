@@ -297,7 +297,7 @@ struct PlayerSettingsSheet: View {
         let found = subtitleLanguages
         if found.all.isEmpty { emptyNote("No subtitles found") }
         languageRows(found.all, found.menu, more: more, to: .subtitlesMore, plays: \.selected) { choice in
-            playback.pickSubtitle(choice.trackId, isAuto: choice.trackId == firstSubtitle)
+            playback.pickSubtitle(choice.trackId, isAuto: choice.trackId == firstSubtitle, tapped: true)
         }
     }
 
@@ -326,10 +326,11 @@ struct PlayerSettingsSheet: View {
             sizeSegmentControl
         }
         if playback.subtitlesOn {
+            if playback.autoSyncPossible { autoSyncRow }
             settingRow(name: "Timing") {
                 HStack(spacing: VeraSpace.sm) {
                     timingStepper
-                    if playback.subtitleDelayMs != 0 {
+                    if playback.autoSyncOn && playback.autoSyncPossible ? playback.autoSyncHeld : playback.subtitleDelayMs != 0 {
                         Button("Reset") {
                             VeraHaptics.tick()
                             playback.resetSubtitleDelay()
@@ -510,6 +511,29 @@ struct PlayerSettingsSheet: View {
             .foregroundStyle(Dx.secondary)
             .padding(.horizontal, VeraSpace.lg + VeraSpace.hair)
             .padding(.vertical, VeraSpace.sm)
+    }
+
+    /** Whether subtitles sync themselves, and how that goes */
+    private var autoSyncRow: some View {
+        Toggle(isOn: Binding(get: { playback.autoSyncOn }, set: { on in
+            VeraHaptics.tick()
+            playback.setAutoSync(on)
+        })) {
+            VStack(alignment: .leading, spacing: VeraSpace.hair) {
+                Text("Auto-sync")
+                    .veraFont(.small)
+                    .foregroundStyle(Dx.text)
+                Text(playback.autoSyncWords)
+                    .veraFont(.meta)
+                    .foregroundStyle(Dx.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(Dx.accent)
+        .padding(.leading, VeraSpace.lg + VeraSpace.hair)
+        .padding(.trailing, VeraSpace.lg + VeraSpace.hair)
+        .padding(.vertical, VeraSpace.xs)
+        .frame(minHeight: VeraSize.touch)
     }
 
     private var sizeSegmentControl: some View {

@@ -157,6 +157,7 @@ More Like This, reviews, moods and the rest. Its functions are listed by part of
 | `SharedTitle.swift` | The title page and the stream list |
 | `SharedSearch.swift` | Search and Browse |
 | `SharedMore.swift` | A Kids profile's rules for a list, the player's skip times, profile pictures, Library categories |
+| `SharedSync.swift` | The listener for one video's subtitles, an object of its own (below) |
 | `VeraShared.swift` | How a function is asked, and what answers |
 | `SharedPage.swift` | What the hidden page tells the engine: addons, rules, account, settings |
 | `SharedEngine.swift`, `SharedWire.swift` | The Kotlin engine behind it, and its requests (`URLSession`). No other file sees Kotlin |
@@ -177,6 +178,28 @@ More Like This, reviews, moods and the rest. Its functions are listed by part of
   come from the Keychain.
 - A Browse ends when another viewer opens Vera: make a new `BrowseSession`. Its `more` ends after three empty pages in a row.
 - `nil` is "couldn't be found out", an empty list is "nothing there". Every function works off the main thread.
+
+### Subtitles that sync themselves (`Player/`)
+
+An addon's subtitle, or one next to the stream, moves to where the voices are, as on Android ([tv/README.md](../tv/README.md): how it
+decides and how well it does). The listener and its rules are Android's own files; the iPhone's part is getting the sound and
+showing the timing.
+
+- **`SubtitleAutoSync.swift`** joins them: which file should show, at which timing, and in which words. `Playback` tells it what
+  shows, calls `look` once a second and has mpv show what it says. `close()` ends its request, its second player and its files.
+- **The timing** is mpv's own `sub-delay` and `sub-speed`, so a change needs no seek (`mpv_shows_the_timing` in
+  `SubtitleSyncSpec.lean`). `subtitleDelayMs` is only what the viewer added with − and +. After − or + nothing Vera finds is shown
+  until *Reset*.
+- **`SoundEars.swift`** decodes the sound. mpv doesn't give away what it plays, so a second mpv without a picture opens the video and
+  writes 20 seconds at a time as 16 kHz mono. Which pieces is up to `SyncHearing`, as for Android's casts.
+- **`SoundBytes.swift`** reads the stream for it: one request at a time, at least 0.3 s apart (TorBox locks an address out that asks too
+  much), with `NetGuard`'s rules at every redirect and the player's own check of each address and file name (`MediaDestination`).
+  A download is read from the phone.
+- **It stays off** on a connection that counts data, while the video is paused, waiting or has under 10 seconds loaded, and for the rest of the
+  video once that waited for the network twice while the sound was read. Streams in parts (HLS, DASH), torrents and servers that can't
+  send a part of a file aren't heard at all: the switch then says so.
+- A made-up account has no listener: a fixture says what the switch shows with `_veraAutoSync`.
+- Everything but the switch runs on Linux too: `SoundBytes`, `SoundEars` and `SubtitleAutoSync` need only Foundation and libmpv.
 
 A screen that isn't built yet already has its file and its `Route`, and says `ComingScreen`. Nothing in the app may open one
 until it's built.

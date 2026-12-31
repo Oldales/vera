@@ -277,6 +277,8 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var limit: Int
         var blockPrivate = false
         var seconds: Double = 15
+        /** Never over mobile data, a hotspot or with Low Data Mode on, not even for the moment it takes to notice the change */
+        var freeOnly = false
     }
 
     struct Answer {
@@ -288,6 +290,8 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var disposition: String?
         /** Empty unless the status is a good one (200-299) */
         var data = Data()
+        /** Which part of the whole this is, as the server says it (`Content-Range`) */
+        var range: String?
     }
 
     private let rules: Rules
@@ -326,6 +330,10 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = rules.seconds
         config.timeoutIntervalForResource = rules.seconds
+        #if canImport(Darwin)
+        config.allowsExpensiveNetworkAccess = !rules.freeOnly
+        config.allowsConstrainedNetworkAccess = !rules.freeOnly
+        #endif
         // (what mpv calls itself: MPV.swift)
         config.httpAdditionalHeaders = ["User-Agent": "Mozilla/5.0 dx.bi"]
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
@@ -394,7 +402,10 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             completionHandler(.cancel)
             return finish(.failure(NetGuard.Stop.notWeb))
         }
-        let head = Answer(status: http.statusCode, url: url, disposition: http.value(forHTTPHeaderField: "Content-Disposition"))
+        let head = Answer(
+            status: http.statusCode, url: url, disposition: http.value(forHTTPHeaderField: "Content-Disposition"),
+            range: http.value(forHTTPHeaderField: "Content-Range")
+        )
         guard rules.limit > 0, (200..<300).contains(http.statusCode) else {
             completionHandler(.cancel)
             return finish(.success(head))

@@ -23,6 +23,7 @@ class Random(seed: Long) {
     }
 
     fun nextInt(): Int = next(32)
+    fun nextDouble(): Double = ((next(26).toLong() shl 27) + next(27)) / (1L shl 53).toDouble()
     fun nextBoolean(): Boolean = next(1) != 0
 
     private companion object { const val MASK = (1L shl 48) - 1 }

@@ -24,6 +24,10 @@ class SyncHearing(
     /** The timing is sure enough to skip some */
     val settled get() = sure >= SETTLED
 
+    /** Where what [next] looked at ends: the pieces from the one it gave up to here are wanted too, as far as they aren't done */
+    var until = 0
+        private set
+
     /** Another file shows, so what's known of the timing is of no use */
     fun again() { from = -1; closed = -1 }
 
@@ -39,12 +43,14 @@ class SyncHearing(
         }
         while (closed < pieces) {
             if (!settled) {
+                until = minOf(now + NEAR + 1, pieces)
                 if (closed > now + NEAR) return null
                 if (!done(closed)) return closed
                 close(closed + 1)
                 continue
             }
             val end = minOf(closed + every, pieces)
+            until = end
             if (end > now + ahead) return null
             (maxOf(closed, end - window) until end).firstOrNull { !done(it) }?.let { return it }
             val before = last!!
