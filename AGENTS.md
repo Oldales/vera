@@ -66,6 +66,9 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   (`VeraSettingsState`, `VeraTitleActions`, `VeraLibraryCategories`, `VeraStreamSort`, …). A page that takes the arrows for
   itself (a row picked up to move) uses `TvPlace(steer = …)`; a logo that must stay readable is a `TvReadableLogo`. TV Settings has
   its own list, `TV_SETTINGS_SECTIONS`: a row the phone adds by hand (`go.…`) has to be added there too.
+- **Native TV screens on the made-up account:** `./gradlew assembleTvLab -PveraNativeTv=true -PveraTvLab=true` builds
+  `com.oldales.vera.tvlab`, the phone lab's page and answers (`src/lab`) under the TV screens. For looking at a screen beside its
+  mockup; nothing builds or releases it. `adb shell setprop debug.vera.lab stats-empty` opens another of its accounts (`src/lab/assets`).
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
@@ -79,7 +82,7 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   plugin loads. Only a line whose title and stream are known not to be 18+ leaves the device. `import.js` makes estimated lines
   from the Stremio library, once per viewer (its markers are on the server too); `summary.js`, `history.js` and `story.js` only count
   what they're given, with no clock or network of their own. The old numbers (`legacy.js`) go on
-  beside it, and *Your stats* still shows those.
+  beside it: *Your stats* on Windows, the web TV app and the iPhone still shows those (`statsPanel`, `phone.stats`).
 - **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
   (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
   it, after the last `await`. That answer is there at once: the write is dropped only when the core is known to be on
@@ -184,7 +187,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `BorrowPiecesSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvStatsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, `StatsHeldSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -216,6 +219,15 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 ## Android notes
 
+- **Your stats and History** (phone: `mobile/.../phone/ui/stats/`, routes in `StatsRoutes.kt`): one `StatsModel` (`main`), kept with Your stats on
+  the back stack, asks the page (`phone.statsV3`, `phone.statsHistory`, …: shapes in `vera/stats/contract.js`). Reading an answer and
+  every sentence are plain functions in `main/` that the iPhone runs too (`VeraStatsAnswer.kt`, `VeraStatsLines.kt`). A delete or Hide
+  is off the page at once and sent only when its Undo has gone, or the page is left (`VeraStatsHeld.kt`, `StatsHeldSpec.lean`,
+  `VeraNotice.offer(onGone = …)`): the server never takes a delete back. The pages take the time from `VeraLab.now`, so the lab's
+  pictures stay the same every day; its made-up numbers are the approved sample (`tools/android-lab-stats.mjs`).
+  On native TV the page is `tvui/stats/` with the same model, sentences and answers; which month the list is at, where the ring lands
+  and what Back does is `TvStatsRules.kt` (`TvStatsSpec.lean`). A TV says things without an Undo button, so what's deleted or hidden
+  there turns into *Undo* in the menu it was done from, and is sent when that menu closes.
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
   merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
   the typed words through `Title.searchName`. The watch diary has the same rule in
@@ -315,8 +327,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   other videos never pay for it. Dialogue never goes to libass: it keeps the
   viewer's look. The emulator is too slow to judge a sign's timing by; the ARM build there also can't see the font settings.
 - **Subtitles that sync themselves** (the phone's player and its casts, `SubtitleSyncSpec.lean`, how it works and its results in
-  [tv/README.md](tv/README.md)): `SyncSpeech`, `SyncEar`, `SyncMatch`, `SyncRules` and `SyncDirector` have nothing of Android in
-  them, `SubtitleSync.kt` joins them to the player. `VeraSubtitleLead` shows a file at Vera's timing: the renderer goes on
+  [tv/README.md](tv/README.md)): `SyncSpeech`, `SyncEar`, `SyncMatch`, `SyncRules`, `SyncDirector` and `SyncHearing` are in `main` and the
+  iPhone app runs them too (`front/Sync.kt`, [ios/README.md](ios/README.md)), `SubtitleSync.kt` joins them to Android's player. `VeraSubtitleLead` shows a file at Vera's timing: the renderer goes on
   reading its own track and what it draws is dropped, so a change needs no seek. What the viewer adds with − and + stays the
   player's own delay, on top. The numbers in `SyncMatch` were set by tests on real episodes: don't tune them on one video.
   It starts from `PhonePlayer`'s `listener`; the TV app has none, so nothing of it runs there.

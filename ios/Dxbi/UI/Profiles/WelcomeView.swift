@@ -150,8 +150,10 @@ struct WelcomeView: View {
         problem = nil
         let typedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
         let typedPassword = password
+        SetupStore.shared.noteEnteredFromSignIn()
         Task {
             let err = await stremio.signIn(email: typedEmail, password: typedPassword)
+            if err != nil { SetupStore.shared.clearJustEntered() }
             busy = false
             problem = err
             if err == nil {
@@ -166,8 +168,10 @@ struct WelcomeView: View {
     private func continueAsGuest() {
         busy = true
         problem = nil
+        SetupStore.shared.noteEnteredFromSignIn()
         Task {
             problem = await stremio.continueAsGuest()
+            if problem != nil { SetupStore.shared.clearJustEntered() }
             busy = false
         }
     }

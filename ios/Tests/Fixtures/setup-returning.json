@@ -1,0 +1,25 @@
+{
+  "from": "setup-new.json",
+  "dx": {
+    "vera.setupJustEntered": true,
+    "phone.viewers": {"list": [{"id": "main", "name": "Sam", "colour": "#3f7a68", "kids": false}, {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "kids": false}]},
+    "phone.veraWho": {"pinSet": true},
+    "phone.veraProfiles": {
+      "current": "main",
+      "show": false,
+      "mustChoose": false,
+      "instantHomeSafe": false,
+      "backdrop": "",
+      "stremio": false,
+      "canManage": true,
+      "avatars": [],
+      "pinSet": true,
+      "canAdd": true,
+      "editNeedsPin": false,
+      "list": [
+        {"id": "main", "name": "Sam", "colour": "#3f7a68", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true},
+        {"id": "two", "name": "Alexandria", "colour": "#7a4a3f", "icon": null, "image": null, "kids": 0, "accent": "", "pinToOpen": false, "autoplay": true, "admin": false, "stremioPin": false, "manageAddons": true}
+      ]
+    }
+  }
+}

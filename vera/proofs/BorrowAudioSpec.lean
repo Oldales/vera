@@ -1831,4 +1831,131 @@ theorem switch_language_or_missing_spare_falls_back (spareHasSub : Bool) :
     playTextAction true false spareHasSub = .fallbackSameLang ∧
     playTextAction true true false = .fallbackSameLang := ⟨rfl, rfl⟩
 
+/-! ## 11. The iPhone app (`BorrowRules.swift`)
+
+It has no stream that stays open: `whole` there is one bounded stretch of the file (4 MB at most), and what is read next is
+asked again after each. `left` is the host's bucket, `filmBufMs` how much of the video itself is loaded. -/
+
+namespace Phone
+
+inductive Read | whole | round | widen | rest deriving DecidableEq
+
+def wholeBelow (left filmBufMs : Nat) : Nat :=
+  if filmBufMs < filmLowMs then readyMs else if left < reserve then frontMs else readyMarginMs
+
+/-- `none`: the film has so much loaded that the sound never has to give way. -/
+def restAt (filmBufMs : Nat) : Option Nat :=
+  if filmBufMs < filmEmptyMs then some readyMarginMs else if filmBufMs < filmLowMs then some frontMs else none
+
+def givesWay (ahead filmBufMs : Nat) : Bool :=
+  match restAt filmBufMs with
+  | some most => decide (most ≤ ahead)
+  | none => false
+
+def next (ahead low left open_ : Nat) (more : Bool) (filmBufMs : Nat) : Read :=
+  if ahead < wholeBelow left filmBufMs then
+    if 0 < open_ then .whole else if more then .widen else .rest
+  else if 0 < open_ then
+    if left < reserve ∨ givesWay ahead filmBufMs = true then .rest else .round
+  else if more = true ∧ ahead < low then .widen
+  else .rest
+
+/-- Whole stretches are for the start, and for a host that is nearly out of requests. -/
+theorem whole_only_when_short (ahead low left open_ : Nat) (more : Bool) (filmBufMs : Nat)
+    (h : next ahead low left open_ more filmBufMs = .whole) :
+    ahead < readyMarginMs ∨ (left < reserve ∧ ahead < frontMs) := by
+  unfold next at h
+  split at h
+  · next hw =>
+    unfold wholeBelow at hw
+    split at hw
+    · left; simp only [readyMs, readyMarginMs] at *; omega
+    · split at hw
+      · next hl => exact Or.inr ⟨hl, hw⟩
+      · exact Or.inl hw
+  · split at h
+    · split at h <;> simp at h
+    · split at h <;> simp at h
+
+/-- With little of the film loaded the sound takes the whole line only until it can be heard. -/
+theorem thin_film_whole_until_ready (ahead low left open_ : Nat) (more : Bool) (filmBufMs : Nat)
+    (hf : filmBufMs < filmLowMs) (ha : readyMs ≤ ahead) : next ahead low left open_ more filmBufMs ≠ .whole := by
+  have hw : ¬ ahead < wholeBelow left filmBufMs := by simp only [wholeBelow, hf, ite_true]; omega
+  unfold next
+  rw [ite_eq_right hw]
+  split
+  · split <;> simp
+  · split <;> simp
+
+/-- A film about to stop has the line to itself as soon as the sound has its margin, however much there is to finish. -/
+theorem empty_film_first (ahead low left open_ : Nat) (more : Bool) (filmBufMs : Nat)
+    (hf : filmBufMs < filmEmptyMs) (ha : readyMarginMs ≤ ahead) (ho : 0 < open_) :
+    next ahead low left open_ more filmBufMs = .rest := by
+  have hlow : filmBufMs < filmLowMs := by simp only [filmEmptyMs, filmLowMs] at *; omega
+  have hw : ¬ ahead < wholeBelow left filmBufMs := by
+    simp only [wholeBelow, hlow, ite_true, readyMs, readyMarginMs] at *; omega
+  have hg : givesWay ahead filmBufMs = true := by simp [givesWay, restAt, hf, ha]
+  unfold next
+  rw [ite_eq_right hw, ite_eq_left ho, ite_eq_left (Or.inr hg)]
+
+/-- A round of small requests never goes to a host that is nearly out of them. -/
+theorem round_keeps_the_reserve (ahead low left open_ : Nat) (more : Bool) (filmBufMs : Nat)
+    (h : next ahead low left open_ more filmBufMs = .round) : reserve ≤ left := by
+  unfold next at h
+  split at h
+  · split at h
+    · simp at h
+    · split at h <;> simp at h
+  · split at h
+    · split at h
+      · simp at h
+      · next hn => exact Nat.le_of_not_lt fun hl => hn (Or.inl hl)
+    · split at h <;> simp at h
+
+/-- It never rests before the sound can be heard while there is something left to read. -/
+theorem never_rests_before_ready (ahead low left open_ : Nat) (more : Bool) (filmBufMs : Nat)
+    (ha : ahead < readyMs) (hm : 0 < open_ ∨ more = true) : next ahead low left open_ more filmBufMs ≠ .rest := by
+  have hw : ahead < wholeBelow left filmBufMs := by
+    unfold wholeBelow
+    split
+    · exact ha
+    · split <;> (simp only [readyMs, frontMs, readyMarginMs] at *; omega)
+  unfold next
+  rw [ite_eq_left hw]
+  split
+  · simp
+  · next ho =>
+    have : more = true := hm.resolve_left ho
+    simp [this]
+
+/-- After a jump the player can still say where it was before. For five seconds a place more than five seconds from where it
+    jumped to says nothing (microseconds, and milliseconds since the jump). -/
+def staleAfterJump (place sought sinceMs : Nat) : Bool :=
+  decide (sinceMs < 5000) && decide (5000000 < (place - sought) + (sought - place))
+
+/-- Where it jumped to always counts, and so does whatever it says once the five seconds are over. -/
+theorem jump_place_counts (sought sinceMs : Nat) : staleAfterJump sought sought sinceMs = false := by
+  simp [staleAfterJump]
+
+theorem place_counts_in_the_end (place sought sinceMs : Nat) (h : 5000 ≤ sinceMs) :
+    staleAfterJump place sought sinceMs = false := by
+  have : ¬ sinceMs < 5000 := by omega
+  simp [staleAfterJump, this]
+
+/-- The old place after a jump back says nothing: what was loaded for the new one isn't "long played". -/
+theorem old_place_says_nothing (place sought sinceMs : Nat) (h : sinceMs < 5000) (hp : sought + 5000000 < place) :
+    staleAfterJump place sought sinceMs = true := by
+  have : 5000000 < (place - sought) + (sought - place) := by omega
+  simp [staleAfterJump, h, this]
+
+/-- A block that says it holds `count` sounds in `bytes` bytes, none of them empty, holds no more sounds than bytes. -/
+theorem no_sound_of_nothing : ∀ lengths : List Nat, (∀ n ∈ lengths, 0 < n) → lengths.length ≤ lengths.sum
+  | [], _ => by simp
+  | n :: rest, h => by
+    have hn : 0 < n := h n (by simp)
+    have := no_sound_of_nothing rest fun m hm => h m (by simp [hm])
+    simp only [List.length_cons, List.sum_cons]; omega
+
+end Phone
+
 end BorrowAudio

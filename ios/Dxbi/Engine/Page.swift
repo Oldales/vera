@@ -37,6 +37,8 @@ final class Page: NSObject {
     var onReady: (() -> Void)?
     var onGone: (() -> Void)?
     var onState: ((String, JSON?) -> Void)?
+    /** Settled addon descriptors snapshot (`type: "addons"` side channel) */
+    var onAddons: ((JSON?) -> Void)?
     /** Permanent listener for page events (set once by `Stremio`; never cleared by temporary listeners like `signIn`). */
     var onPageEvent: ((String, JSON?) -> Void)?
     /** Temporary single-slot event listener (e.g. `signIn`); clearing it leaves `onPageEvent` intact. */
@@ -225,7 +227,12 @@ final class Page: NSObject {
 
     private func engineMessage(_ text: String) {
         // The shared engine's own, read there and not on the main thread (an account's addons can be a long list)
-        if text.hasPrefix(#"{"type":"addons""#) || text.hasPrefix(#"{"type":"rules""#) { return VeraShared.shared.pageSaid(text) }
+        if text.hasPrefix(#"{"type":"addons""#) || text.hasPrefix(#"{"type":"rules""#) {
+            if text.hasPrefix(#"{"type":"addons""#), let message = Json.decode(text) as? JSON {
+                onAddons?(message.object("data"))
+            }
+            return VeraShared.shared.pageSaid(text)
+        }
         guard let message = Json.decode(text) as? JSON else { return }
         switch message.string("type") {
         case "reply":

@@ -70,9 +70,10 @@ enum class SyncSays(val words: String) {
     WRONG("These don't seem to match this video. Try others"),
     FEW("Too few lines in this file to go by"),
     SILENT("Can't hear this stream's sound"),
-    // (these three only while casting: the phone gets the sound just for this)
+    // (these two while casting and on the iPhone, where the sound is got just for this)
     COUNTED("Off on a connection that counts your data"),
     BUSY("Off for now, so the video gets the whole connection"),
+    // (only while casting)
     REFUSED("The TV couldn't change the timing"),
     ;
 
@@ -92,11 +93,14 @@ enum class SyncSays(val words: String) {
     }
 }
 
-/** The same language, and the same kind of it where a tag says which: Brazil's subtitles aren't swapped for Portugal's */
-fun sameTongue(a: String?, b: String?): Boolean {
+/**
+ * The same language, and the same kind of it where a tag says which: Brazil's subtitles aren't swapped for Portugal's.
+ * [same]: whether two plain tags name one language, as the app that asks tells them apart
+ */
+fun sameTongue(a: String?, b: String?, same: (String, String) -> Boolean): Boolean {
     if (a.isNullOrBlank() || b.isNullOrBlank()) return false
     fun plain(tag: String) = tag.none { it == '-' || it == '_' } && tag.lowercase() !in KINDS
-    return a.equals(b, ignoreCase = true) || plain(a) && plain(b) && VeraSubtitles.sameLanguage(a, b)
+    return a.equals(b, ignoreCase = true) || plain(a) && plain(b) && same(a, b)
 }
 
 /** Subtitle sites' own tags: Brazilian Portuguese, Chinese in the older or the simpler script or with English, Latin America's Spanish */

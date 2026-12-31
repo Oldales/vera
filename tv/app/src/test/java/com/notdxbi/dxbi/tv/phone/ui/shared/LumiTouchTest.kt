@@ -13,8 +13,10 @@ import org.junit.Test
 class LumiTouchTest {
     private val styles = listOf("lumi", "lumi_flare", "lumi_spiral")
 
-    private fun stage(style: String, at: Float? = null): LumiStagePhysics {
+    /** Lumi's glances are random, and move the star a little: two stages with one [seed] glance the same way. */
+    private fun stage(style: String, at: Float? = null, seed: Long? = null): LumiStagePhysics {
         val stage = LumiStagePhysics.forStyle(style)
+        if (seed != null) LumiStagePhysics::class.java.getDeclaredField("rngState").apply { isAccessible = true }.setLong(stage, seed)
         // Entrance over, star home, the look up at it over too. For the Spiral, that is the quiet end of its cycle.
         val ready = at ?: when (style) { "lumi" -> 3.6f; "lumi_flare" -> 5.6f; else -> 3.3f }
         while (stage.introElapsed < ready) stage.step(DT)
@@ -137,12 +139,14 @@ class LumiTouchTest {
 
     @Test
     fun aTapOnAStarThatCannotFlyIsStillATapOnTheStar() {
-        val s = stage("lumi_spiral", 4.4f)
+        val s = stage("lumi_spiral", 4.4f, seed = 7L)
+        val untouched = stage("lumi_spiral", 4.4f, seed = 7L)
         assertTrue("the finger finds the star, not the space that starts the scene over", s.starThere)
         s.tapStar(1f)
         s.run(0.1f)
+        untouched.run(0.1f)
         assertFalse(s.star.thrown)
-        assertTrue("it sways", abs(s.star.swing) > 2f)
+        assertTrue("it sways, from ${untouched.star.swing} to ${s.star.swing}", s.star.swing - untouched.star.swing > 2f)
         assertFalse(stage("lumi_spiral", 1.5f).starThere)
         for ((style, at) in listOf("lumi" to 1.2f, "lumi_flare" to 3f)) {
             val early = stage(style, at)

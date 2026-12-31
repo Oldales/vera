@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const FOLDERS = {
   Home: ["home"], Library: ["library"], Lumi: ["lumi"], Notices: ["notices"], Party: ["notices"], Profiles: ["profiles"], Search: ["search"],
-  Settings: ["settings"], Stats: ["profiles"], Streams: ["title", "player"], Title: ["title"],
+  Settings: ["settings"], Setup: ["setup"], Stats: ["profiles"], Streams: ["title", "player"], Title: ["title"],
 };
 const ENGINE = { Play: ["player"], Updates: ["notices"], WhatsNew: ["notices"] };
 
@@ -45,7 +45,7 @@ export function partsOf(path, uses = () => []) {
 
 /** [tests]: each screen test's part. [words]: one for each part's files, and `app` for all of the app. */
 export function parts(root) {
-  const listed = execFileSync("git", ["ls-files", "-s", "--", "ios", ".github/workflows/ios.yml", "tv/app/src/main/res/font"], { cwd: root, maxBuffer: 1 << 26, encoding: "utf8" })
+  const listed = execFileSync("git", ["ls-files", "-s", "--", "ios", ".github/workflows/ios.yml", "tv/app/src/main/res/font", "tv/app/src/mobile/assets/speech.bin"], { cwd: root, maxBuffer: 1 << 26, encoding: "utf8" })
     .split("\n").filter(Boolean).map((line) => ({ line, path: line.slice(line.indexOf("\t") + 1) }));
   const read = (path) => readFileSync(join(root, path), "utf8");
   const tests = {};

@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv.phone.ui.settings
 
+import com.notdxbi.dxbi.tv.phone.ui.deleteHistoryError
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue

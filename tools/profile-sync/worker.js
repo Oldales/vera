@@ -2386,8 +2386,9 @@ async function keepLogs(request, env, account) {
 // BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone). Frozen with the approved mockups; the expected
 // answers for their sample diary are vera/test/fixtures/stats-answers.json, and what that can't show is in
 // vera/test/stats/answers-rules.test.mjs. null: it failed, and the page offers Try again.
-//   title    { id, type, name }: the title's id, the merged show's for a split series, and then its name, seasons and
-//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id
+//   title    { id, type, name, poster? }: the title's id, the merged show's for a split series, and then its name, seasons and
+//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id; poster is its address when the
+//            id isn't "tt…" and it is known by now (gather.js)
 //   day      "YYYY-MM-DD" on this device's clock, as a line's day. Times are ms, durations whole seconds
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
@@ -2455,8 +2456,8 @@ async function keepLogs(request, env, account) {
 //     hidden       [title], the ids in statsHidden, by name, but none that another filter leaves out (api.js): an 18+ title's name
 //                  isn't here with 18+ off. One for each show, also when two of its ids are stored.
 //                  Only the id is stored: one that nothing here knows has name "" and type "movie",
-//                  because phone.veraKeep drops a title without a type and then it could never be shown again. A Kids viewer
-//                  doesn't get such a one: nothing can judge it
+//                  because phone.veraKeep drops a title without a type and then it could never be shown again. With 18+ off,
+//                  and for a Kids viewer, such a one isn't here: nothing can judge it, and its id leads to a picture
 //   statsStory({ year })
 //     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from STORY_FROM
 //                  of that year to STORY_TO of the next, both days too.

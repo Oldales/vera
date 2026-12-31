@@ -83,10 +83,11 @@ class SubtitleSyncTest {
 
     @Test
     fun brazilsSubtitlesArentSwappedForPortugals() {
+        fun sameTongue(a: String?, b: String?) = sameTongue(a, b) { x, y -> x.take(2) == y.take(2) }
         assertTrue(sameTongue("eng", "en"))
         assertTrue(sameTongue("pob", "POB"))
         assertTrue(sameTongue("fre", "fra"))
-        for ((a, b) in listOf("pob" to "por", "pt-br" to "pt", "zht" to "zho", "eng" to "fre", null to "eng", "" to "")) assertFalse("$a $b", sameTongue(a, b))
+        for ((a, b) in listOf("pob" to "por", "pt-br" to "pt", "zht" to "zhx", "eng" to "fre", null to "eng", "" to "")) assertFalse("$a $b", sameTongue(a, b))
     }
 
     // ---- Finding the timing
@@ -168,6 +169,16 @@ class SubtitleSyncTest {
         // music and adverts aren't talk
         assertFalse(SyncFile(talk.lines.map { SyncLine(it.from, it.to, "♪ la ♪") }).usable)
         assertFalse(SyncFile(talk.lines.map { SyncLine(it.from, it.to, "[door closes]") }).usable)
+    }
+
+    /** One wrong time in a file must not cost all the memory there is */
+    @Test
+    fun aTimeNoVideoHasIsLeftOut() {
+        val size = SyncFile(talk.lines).states.map { it.size }
+        for (at in listOf(24 * 3600.0, 1e7, 3.6e12, Double.MAX_VALUE, Double.POSITIVE_INFINITY)) {
+            assertEquals(size, SyncFile(talk.lines + SyncLine(at, at + 2, "Hello")).states.map { it.size })
+        }
+        assertEquals(size, SyncFile(listOf(SyncLine(-5.0, -3.0, "Hello"), SyncLine(Double.NaN, Double.NaN, "Hello")) + talk.lines).states.map { it.size })
     }
 
     // ---- The whole of it

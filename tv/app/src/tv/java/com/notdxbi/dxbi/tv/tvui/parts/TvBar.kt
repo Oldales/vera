@@ -48,8 +48,8 @@ internal fun tvBarId(screen: TvScreen): String? = when (screen) {
     else -> Tabs.firstOrNull { it.screen == screen }?.id
 }
 
-/** The pages under the top bar: all but the first screens, a title's own, Your stats and finding a stream */
-internal fun tvHasBar(screen: TvScreen): Boolean = tvBarId(screen) != null
+/** The pages under the top bar: all but the first screens, a title's own and finding a stream */
+internal fun tvHasBar(screen: TvScreen): Boolean = tvBarId(screen) != null || screen == TvScreen.STATS
 
 /** The top bar. [clear]: the page under it shows through, with only a fade between them. */
 @Composable
@@ -79,7 +79,7 @@ internal fun TvBar(on: TvScreen, viewer: Viewer?, clear: Boolean, me: () -> Unit
                     BarIcon("nav-party", "Watch party", TvIcons.Party, on == TvScreen.PARTY) { host.update(host.nav.go(TvRoute(TvScreen.PARTY))) }
                     BarIcon("nav-set", "Settings", TvIcons.Settings, on == TvScreen.SETTINGS) { host.update(host.nav.go(TvRoute(TvScreen.SETTINGS))) }
                 }
-                TvFace("nav-me", viewer?.name.orEmpty(), viewer?.colour, viewer?.icon, viewer?.image, 52, me)
+                TvFace("nav-me", viewer?.name.orEmpty(), viewer?.colour, viewer?.icon, viewer?.image, 52, me, selected = on == TvScreen.STATS)
             }
         }
     }

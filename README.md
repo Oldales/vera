@@ -15,7 +15,7 @@
 
 **Forty streams, all called something like `2160p.WEB-DL.DV.HEVC`.** Press Play. Vera takes the best one your device can handle, in your language. If the link is dead, it goes to the next. The list is still there if you like lists.
 
-**Subtitles that are two seconds late.** Vera listens to the voices and moves the subtitles to match. We tried it on seven episodes: 15% of the lines were on time before, 88% after. [Here's the test.](tv/README.md#subtitles-that-sync-themselves-phone-player-and-casts) *(Android phone)*
+**Subtitles that are two seconds late.** Vera listens to the voices and moves the subtitles to match. We tried it on seven episodes: 15% of the lines were on time before, 88% after. [Here's the test.](tv/README.md#subtitles-that-sync-themselves-phone-player-and-casts) *(Android phone, iPhone and iPad)*
 
 **You change the subtitles and the film starts loading again.** Pick another one and it just shows up, while the film plays on. *(Android phone and TV)*
 
@@ -23,7 +23,7 @@
 
 **It gets to the good part and starts buffering.** When your connection can't keep up, Vera finds a lighter copy and puts a button on the screen, even before the film has started. One tap and you're back where you were. *(Android phone)*
 
-**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. On Android phones it listens to both first, so you don't get another episode's sound or lips that move seconds too early, then fades it in while the film runs on. When it can't tell, it says so, and you choose. A short hiccup in the connection doesn't flip the language, and if only a different stream will do, Vera asks first. A little early or late? Nudge it while it plays, and Vera remembers. Subtitles too, fonts and all. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone; sound also on the native TV beta, without the listening and the nudging)*
+**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. On Android phones it listens to both first, so you don't get another episode's sound or lips that move seconds too early, then fades it in while the film runs on. When it can't tell, it says so, and you choose. A short hiccup in the connection doesn't flip the language, and if only a different stream will do, Vera asks first. A little early or late? Nudge it while it plays, and Vera remembers. Subtitles too, fonts and all. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone; sound also on iPhone, iPad and the native TV beta, without the listening and the nudging)*
 
 **Your Continue Watching is full of someone else's cartoons.** Up to eight profiles, each with their own history and Home. Kids profiles get an age limit, and you get a PIN.
 
@@ -48,7 +48,7 @@
 - **Share your setup:** give a friend your addons with an 8-character code. Nothing leaves until you say yes.
 - **Lumi**, up there, who keeps you company while things load and owns several hats.
 
-And what you'd hope for: downloads by the episode or the season, skip intro and credits, watch parties, and watch stats you may not want to see.
+And what you'd hope for: downloads by the episode or the season, skip intro and credits, watch parties, and a history of everything you watched, with stats you may not want to see.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="./.github/readme-images/in-motion-still.webp" />
@@ -67,8 +67,8 @@ New things come to Android phones and tablets first.
 | Profiles, Kids, PINs | ✓ | ✓ | ✓ | ✓ |
 | Moods and watch parties | ✓ | ✓ | ✓ | ✓ |
 | Downloads | ✓ | | ✓ | ✓ |
-| Subtitles that sync themselves | ✓ | | | |
-| Sound from another copy | ✓ | ✓ (beta) | | |
+| Subtitles that sync themselves | ✓ | | | ✓ |
+| Sound from another copy | ✓ | ✓ (beta) | | ✓ |
 | Subtitles from another copy | ✓ | | | |
 | Pictures while you drag the seek bar | ✓ | | | |
 | Casting | ✓ | | | |

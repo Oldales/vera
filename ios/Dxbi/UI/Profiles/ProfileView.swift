@@ -58,6 +58,10 @@ struct ProfileView: View {
                 }
 
                 SettingsGroupHeading(title: "Help")
+                NavigationLink(value: Route.setupWizard) {
+                    ProfileRow(icon: "slider.horizontal.3", title: "Setup guide", note: "Addons, profiles, database keys and Lumi")
+                }
+                .buttonStyle(VeraPressStyle(scale: 0.982))
                 if let signing = RefreshReminder.shared.signing, stremio.viewer?.kids != true {
                     Button {
                         VeraHaptics.tick()

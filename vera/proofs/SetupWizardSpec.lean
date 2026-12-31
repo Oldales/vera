@@ -248,4 +248,40 @@ theorem firstStepBackStaysBounded (signedIn canManage : Bool) :
     prevStep .addons signedIn canManage = none ∧ prevStep .returning signedIn canManage = none := by
   simp [prevStep]
 
+-- ---------------------------------------------------------------------------
+-- The check at the start (iPhone: `SetupGateView`)
+-- ---------------------------------------------------------------------------
+
+/-- Whether a start has anything to check. Only then does "Checking your setup" stand before the tabs. -/
+def checksAtStart (completed justEntered pending : Bool) : Bool := !completed && (justEntered || pending)
+
+inductive Gate where
+  | tabs
+  | checking
+  | ask
+  deriving DecidableEq, Repr
+
+/-- `waited`: the page had its few seconds and still isn't there. -/
+def gate (checks ready waited : Bool) : Gate :=
+  if !checks then .tabs else if ready then .ask else if waited then .tabs else .checking
+
+/-- Offline, or with a page that doesn't start, nobody is kept from Vera. -/
+theorem gateOpensWithoutPage (checks ready : Bool) : gate checks ready true ≠ .checking := by
+  cases checks <;> cases ready <;> decide
+
+/-- What stays after a Kids profile was found, or its lock left: `(justEntered, pending)`. -/
+def afterKids (_justEntered _pending : Bool) : Bool × Bool := (false, false)
+
+/-- A Kids profile isn't checked again at every start. -/
+theorem kidsNotCheckedEveryStart (completed justEntered pending : Bool) :
+    checksAtStart completed (afterKids justEntered pending).1 (afterKids justEntered pending).2 = false := by
+  cases completed <;> rfl
+
+/-- An answer that was asked for one viewer says nothing about the next. -/
+def useAnswer (askedFor now : Nat) (answer : EntryMode) : Option EntryMode :=
+  if askedFor = now then some answer else none
+
+theorem answerOfAnotherViewerUnused (askedFor now : Nat) (answer : EntryMode) (h : askedFor ≠ now) :
+    useAnswer askedFor now answer = none := by simp [useAnswer, h]
+
 end SetupWizard

@@ -1,5 +1,5 @@
 /-!
-# Subtitles that sync themselves (the phone's player, and a TV it casts to)
+# Subtitles that sync themselves (the phones' players, and a TV Android casts to)
 
 `SyncRules.kt` follows these rules. Vera listens for speech in the sound the player has loaded and works out where in an
 addon's subtitle file that sound belongs (`SyncMatch.kt`). What it hears is never certain, so this says what may happen with it:
@@ -332,5 +332,129 @@ theorem goes_back_for_the_rest (p : Plan) (heard : Nat → Bool) (now closed pie
   · refine .inl fun h => ?_
     have := left_out_only_between_the_same p heard now closed _ piece settled false h a b out
     simp at this
+
+/-! ### Several pieces in one go (the iPhone)
+
+Reading a piece means opening the video there, so the iPhone gets those that are next anyway together: from the piece it was told
+to get, as long as they weren't heard either and `next` could ask for them too. -/
+
+/-- The first piece that isn't wanted any more by the same look -/
+def Plan.stop (p : Plan) (now closed : Nat) (settled : Bool) : Nat :=
+  if settled then closed + p.every else now + p.near + 1
+
+/-- How many pieces from `start` on are read in one go, `most` at the most -/
+def together (heard : Nat → Bool) (start stop : Nat) : Nat → Nat
+  | 0 => 0
+  | most + 1 => if start < stop && !heard start then together heard (start + 1) stop most + 1 else 0
+
+theorem together_unheard (heard : Nat → Bool) (start stop most k : Nat) (h : k < together heard start stop most) :
+    heard (start + k) = false ∧ start + k < stop := by
+  induction most generalizing start k with
+  | zero => simp [together] at h
+  | succ most ih =>
+    simp only [together] at h
+    split at h
+    · next c =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at c
+      cases k with
+      | zero => exact ⟨c.2, c.1⟩
+      | succ k =>
+        have := ih (start + 1) k (by omega)
+        rw [show start + (k + 1) = start + 1 + k by omega]
+        exact this
+    · omega
+
+/-- It never reads what was heard already, nor further ahead than one piece after the other would. -/
+theorem together_is_what_it_needs (p : Plan) (heard : Nat → Bool) (now closed piece most k : Nat) (settled same : Bool)
+    (h : p.next heard now closed settled same = .hear piece)
+    (r : k < together heard piece (p.stop now closed settled) most) :
+    heard (piece + k) = false ∧ piece + k ≤ now + max p.ahead p.near := by
+  have ⟨unheard, before⟩ := together_unheard _ _ _ _ _ r
+  refine ⟨unheard, ?_⟩
+  cases settled
+  · simp only [Plan.stop, Bool.false_eq_true, ite_false] at before; omega
+  · simp only [Plan.stop, ite_true] at before
+    simp only [Plan.next, ite_true] at h
+    split at h
+    · simp at h
+    · omega
+
+/-! ## The iPhone's player
+
+mpv has two settings for subtitles, a speed and a delay, and shows at `video` what is at `(video - delay) / speed` in the file.
+`SubtitleAutoSync.swift` gives it Vera's timing and what the viewer added with − and + as those two (`SubtitleTiming`). -/
+
+/-- mpv's `sub-delay`, for a timing and the viewer's own milliseconds -/
+def mpvDelay (t : Timing) (viewer : Int) : Int := viewer - t.shift
+
+/-- What mpv shows with `sub-speed` at `den / num` -/
+def mpvAt (t : Timing) (delay video : Int) : Int := t.num * (video - delay) / t.den
+
+/-- The lines are where the timing has them, as much later as the viewer asked for. -/
+theorem mpv_shows_the_timing (t : Timing) (viewer video : Int) : mpvAt t (mpvDelay t viewer) video = t.at (video - viewer) := by
+  unfold mpvAt mpvDelay Timing.at
+  rw [show video - (viewer - t.shift) = video - viewer + t.shift by omega]
+
+/-- + moves every line just that much later, whatever Vera's timing is. -/
+theorem mpv_press_moves (t : Timing) (viewer d video : Int) :
+    mpvAt t (mpvDelay t (viewer + d)) (video + d) = mpvAt t (mpvDelay t viewer) video := by
+  rw [mpv_shows_the_timing, mpv_shows_the_timing, show video + d - (viewer + d) = video - viewer by omega]
+
+/-! ### Which file its list says is on
+
+mpv says a moment later which subtitle is on, so its list can still be of before the last choice: the viewer tapped two files
+quickly, or the stream was opened again and what was on is being put back. Such a list is left alone (`Asked.isOn`), but never
+for long: a choice mpv couldn't follow mustn't stop everything. -/
+
+/-- mpv was asked for a track (`none`: no subtitles) and has until then to say it's on -/
+structure Asked where
+  id : Option Nat
+  til : Nat
+
+/-- The list, with `on` selected, is about what was asked for last -/
+def Asked.isOn (a : Asked) (on : Option Nat) (now : Nat) : Bool := on == a.id || a.til ≤ now
+
+inductive Report where
+  | early | picked | new | same
+  deriving DecidableEq
+
+/-- `on`: the selected track, `file`: the added file it is. `tapped`: the file the viewer tapped; `asked`, `shown`: what is synced -/
+def report (a : Option Asked) (on : Option Nat) (now file : Nat) (tapped asked shown : Option Nat) : Report :=
+  if a.any (!·.isOn on now) then .early
+  else if tapped = some file then .picked
+  else if asked = some file ∨ shown = some file then .same else .new
+
+/-- A tap is forgotten with the first list that isn't early, and by no other -/
+def tapLeft (r : Report) (tapped : Option Nat) : Option Nat := if r = .early then tapped else none
+
+/-- While another track than the one asked for is on, nothing changes: not the file, its timing, nor what was tapped. -/
+theorem another_track_waits (id on : Option Nat) (til now file : Nat) (tapped asked shown : Option Nat) (o : on ≠ id) (t : now < til) :
+    report (some ⟨id, til⟩) on now file tapped asked shown = .early := by
+  simp [report, Asked.isOn, o, Nat.not_le.mpr t]
+
+/-- Whatever was still on its way, the tapped file counts as the viewer's own once its track is on. -/
+theorem tap_survives (id : Option Nat) (til t : Nat) (before : List (Option Nat × Nat × Nat)) (now : Nat) (asked shown : Option Nat)
+    (h : ∀ l ∈ before, l.1 ≠ id ∧ l.2.1 < til) :
+    let tapped := before.foldl (fun tapped l => tapLeft (report (some ⟨id, til⟩) l.1 l.2.1 l.2.2 tapped asked shown) tapped) (some t)
+    report (some ⟨id, til⟩) id now t tapped asked shown = .picked := by
+  suffices s : before.foldl (fun tapped l => tapLeft (report (some ⟨id, til⟩) l.1 l.2.1 l.2.2 tapped asked shown) tapped) (some t) = some t by
+    simp only [s]; simp [report, Asked.isOn]
+  induction before with
+  | nil => rfl
+  | cons l rest ih =>
+    have ⟨o, u⟩ := h l (by simp)
+    simp only [List.foldl_cons, another_track_waits _ _ _ _ _ _ _ _ o u, tapLeft, ite_true]
+    exact ih fun n m => h n (by simp [m])
+
+/-- It never waits for ever, whatever mpv does. -/
+theorem never_stuck (id on : Option Nat) (til now file : Nat) (tapped asked shown : Option Nat) (t : til ≤ now) :
+    report (some ⟨id, til⟩) on now file tapped asked shown ≠ .early := by
+  have on' : (⟨id, til⟩ : Asked).isOn on now = true := by simp [Asked.isOn, t]
+  simp only [report, Option.any_some, on', Bool.not_true, Bool.false_eq_true, ite_false]
+  split <;> (try split) <;> simp
+
+/-- What was on before the stream was opened again goes on as it was, with its timing and − and +. -/
+theorem put_back_goes_on (id : Option Nat) (til now file : Nat) (shown : Option Nat) :
+    report (some ⟨id, til⟩) id now file none (some file) shown = .same := by simp [report, Asked.isOn]
 
 end SubtitleSync

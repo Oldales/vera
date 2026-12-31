@@ -219,6 +219,19 @@ extension ScreenTests {
             waitFor("North Station")
             shot("player-portrait")
 
+            // An addon's subtitle that syncs itself, with the viewer's own timing on it.
+            try openFixturePlayer("player-autosync", text: size)
+            waitFor("North Station")
+            app.buttons["Settings"].firstMatch.tap()
+            onMainPage()
+            openPage("Subtitles", shows: "Size and timing")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Size and timing")).firstMatch.tap()
+            waitForButton("Back to Subtitles")
+            waitInSheet("Auto-sync")
+            waitInSheet("You set the timing")
+            waitInSheet("Reset")
+            shot("player-subtitles-autosync")
+
             // 2. Skip intro capsule.
             try openFixturePlayer("player-skip", text: size)
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -237,6 +250,58 @@ extension ScreenTests {
             waitFor("Gestures in the player")
             shot("player-gestures")
             app.buttons["Got it"].firstMatch.tap()
+
+            XCUIDevice.shared.orientation = .portrait
+        }
+    }
+
+    /** Audio with another copy's languages: one that plays, one on its way, one that couldn't be had. */
+    func testPlayerBorrowAudio() throws {
+        func moveSheet() {
+            let sheet = app.scrollViews.firstMatch
+            guard sheet.waitForExistence(timeout: 5) else { return }
+            sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+                .press(forDuration: 0.05, thenDragTo: sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        }
+        func waitInSheet(_ word: String) {
+            for _ in 0..<14 where !element(word).waitForExistence(timeout: 2) { moveSheet() }
+            waitFor(word)
+        }
+        for size in sizes {
+            XCUIDevice.shared.orientation = .portrait
+            try open("player-borrow", title: "movie/tt99999902", text: size)
+            waitFor("The Long Orbit")
+            app.buttons["Play"].firstMatch.tap()
+            waitFor("Play the Best Stream")
+            app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Play the Best Stream")).firstMatch.tap()
+            XCUIDevice.shared.orientation = .landscapeLeft
+            waitFor("North Station")
+
+            app.buttons["Settings"].firstMatch.tap()
+            let audioRow = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Audio")).firstMatch
+            XCTAssertTrue(audioRow.waitForExistence(timeout: 10), "Audio row never showed")
+            audioRow.tap()
+            XCTAssertTrue(app.buttons["Back to Settings"].firstMatch.waitForExistence(timeout: 10))
+            func row(_ name: String, says value: String) -> XCUIElement {
+                let row = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", name, value)).firstMatch
+                for _ in 0..<14 where !row.waitForExistence(timeout: 2) { moveSheet() }
+                XCTAssertTrue(row.exists, "\(name) never said \"\(value)\"")
+                return row
+            }
+            let german = row("German", says: "Getting it")
+            _ = row("Japanese", says: "Couldn't get it")
+            shot("player-audio-elsewhere")
+            // (a tap on what plays keeps it: the one on its way is called off. Then another opens its versions)
+            let spanish = app.buttons.matching(NSPredicate(format: "label == %@", "Spanish")).firstMatch
+            // (a list that still moves takes the first tap as its stop, so it may need another)
+            for _ in 0..<14 where german.exists {
+                if spanish.exists && spanish.isHittable { spanish.tap() } else { moveSheet() }
+                _ = german.waitForNonExistence(timeout: 5)
+            }
+            XCTAssertFalse(german.exists, "a tap on what plays didn't call off the one on its way")
+            row("Spanish", says: "2 versions").tap()
+            waitInSheet("From another copy")
+            shot("player-audio-elsewhere-versions")
 
             XCUIDevice.shared.orientation = .portrait
         }

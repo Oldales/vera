@@ -271,6 +271,9 @@ class TvHost(private val scope: CoroutineScope) {
     /** Coming back to the group of [id] goes to it (the field being typed in, when the keyboard's own key went on to it). */
     fun keep(id: String) = update(nav.focused(nav.current.kept(page(), id)))
 
+    /** The page under what's open shows other things from now on (another year): each of its groups starts anew, only [but] goes on. */
+    fun forget(but: String) = update(nav.copy(focus = nav.focus + (nav.page to (nav.focus[nav.page] ?: TvFocus()).forgot(but))))
+
     // ---- the remote ----
 
     /** True when the key was this app's to use. Back isn't: Android sends it round as Back (TvApp). */

@@ -169,6 +169,8 @@ extension ScreenTests {
         try open("profile-guest", text: .normal)
         waitFor("Continue Without an Account")
         app.buttons["Continue Without an Account"].firstMatch.tap()
+        waitFor("Your addons")
+        app.buttons["Skip"].firstMatch.tap()
         waitFor("Nothing to show yet")
         tab("Profile")
         waitFor("Sign in")

@@ -8,7 +8,7 @@ import org.junit.Test
 
 /** What the phone listens to while a TV plays the video: `SubtitleSyncSpec.lean`, "What is listened to" */
 class SyncHearingTest {
-    private val heard = sortedSetOf<Int>()
+    private val heard = HashSet<Int>()
     private val sure = 0.99
     /** Where the lines belong at each piece, and how sure that is */
     private var truth: (Int) -> SyncGuess = { SyncGuess(SyncTiming.OWN, sure) }
@@ -32,7 +32,7 @@ class SyncHearingTest {
         truth = { SyncGuess(SyncTiming.OWN, 0.5) }
         for (now in 0..100) getAll(now)
         assertFalse(hearing.settled)
-        assertEquals((0..100 + SyncHearing.NEAR).toList(), heard.toList())
+        assertEquals((0..100 + SyncHearing.NEAR).toList(), heard.sorted())
     }
 
     @Test
@@ -76,8 +76,26 @@ class SyncHearingTest {
     fun atTheEndOfTheVideoItStops() {
         for (now in 0..99) getAll(now, pieces = 100)
         assertTrue(99 in heard)
-        assertEquals(99, heard.last())
+        assertEquals(99, heard.max())
         assertNull(hearing.next(99, 100) { it in heard })
+    }
+
+    /** together_is_what_it_needs: the iPhone gets a few in one go, from the one asked for up to here */
+    @Test
+    fun untilWhereMoreIsWanted() {
+        for (now in 0..500) while (true) {
+            val piece = hearing.next(now, 510) { it in heard } ?: break
+            assertTrue("$piece at $now", hearing.until in piece + 1..510 && hearing.until <= now + SyncHearing.AHEAD)
+            val run = (piece until hearing.until).takeWhile { it !in heard }.take(4)
+            val settled = hearing.settled
+            for (next in run) {
+                // (once it's sure enough to skip, the rest of what it was getting is only a little too much)
+                if (hearing.settled == settled) assertEquals(next, hearing.next(now, 510) { it in heard })
+                heard += next
+            }
+        }
+        assertTrue(hearing.settled)
+        assertTrue((0..500).count { it !in heard } > 250)
     }
 
     /** A piece without anything to hear is done with, or it would be asked for without end */

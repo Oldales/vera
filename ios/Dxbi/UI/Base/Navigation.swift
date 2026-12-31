@@ -34,6 +34,7 @@ enum Route: Hashable {
     case syncServer
     case syncVault
     case deleteData
+    case setupWizard
     // Lane 5, Library and downloads
     case library
     case downloads
@@ -59,7 +60,7 @@ enum Route: Hashable {
         case .report: ReportView()
         case .stats: StatsView()
         case .moods, .mood, .genres: searchScreen
-        case .settings, .settingsPage, .apiKeys, .editProfile, .shareSetup, .addons, .playback, .syncServer, .syncVault, .deleteData: settingsScreen
+        case .settings, .settingsPage, .apiKeys, .editProfile, .shareSetup, .addons, .playback, .syncServer, .syncVault, .deleteData, .setupWizard: settingsScreen
         case .customiseLumi: CustomiseLumiView()
         case .appIcon: AppIconView()
         }
@@ -86,6 +87,7 @@ enum Route: Hashable {
         case .syncServer: VeraSyncServerView()
         case .syncVault: VeraSyncVaultView()
         case .deleteData: VeraDeleteDataView()
+        case .setupWizard: SetupWizardView(initialStep: .addons, explicitReopen: true)
         default: DxbiSettingsView()
         }
     }
