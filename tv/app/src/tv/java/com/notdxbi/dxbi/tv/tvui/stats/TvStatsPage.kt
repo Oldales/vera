@@ -237,12 +237,17 @@ private val Said = Modifier.fillMaxWidth().height(720.px)
 @Composable
 internal fun TvHistoryMessage(model: StatsModel) {
     val history = model.history
+    // (nothing saved here and no internet: other devices may well have something)
+    val unasked = history != null && !history.flags.off && !history.flags.loading && !statsOnline(LocalContext.current)
     Box(Modifier.fillMaxSize()) {
         when {
-            history == null && model.historyFailed -> TvMessage("said", LumiMood.Error, "Your history didn't load", "Check your connection. Nothing you watched is lost.", Said) {
+            unasked || history == null && model.historyFailed -> TvMessage("said", LumiMood.Error, "Your history didn't load", "Check your connection. Nothing you watched is lost.", Said) {
                 TvButton("st-do", "Try again", model::retry, primary = true)
             }
             history == null || history.flags.loading -> Column(Modifier.padding(start = 480.px, top = 72.px), Arrangement.spacedBy(48.px)) { repeat(5) { TvComing(1, 1320.px, 100.px) } }
+            history.flags.off -> TvMessage("said", LumiMood.Empty, "Watch stats are off", "Turn them on and what you watch from now on is counted here.", Said) {
+                TvButton("st-do", "Turn on", model::turnOn, primary = true)
+            }
             else -> TvMessage("said", LumiMood.Empty, "Nothing here yet", "Watch something for at least 5 minutes and it shows up here.", Said)
         }
     }

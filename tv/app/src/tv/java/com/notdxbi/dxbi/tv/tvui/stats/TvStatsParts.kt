@@ -130,7 +130,7 @@ internal fun TvColumnScope.statsParts(
             }
         }
     }
-    val top = TvRowOf("tt", page.top.withIndex().toList()) { it.value.title.id }
+    val top = TvRowOf("tt", page.top.take(10).withIndex().toList()) { it.value.title.id }
     if (top.items.isNotEmpty()) part("tt", top.group) {
         TvSection("Top titles") {
             TvRow(top, gap = 24.px, start = 72.px, end = 72.px, state = rowOf(page)) { _, (i, t), id ->
@@ -138,7 +138,7 @@ internal fun TvColumnScope.statsParts(
             }
         }
     }
-    val liked = TvRowOf("lk", page.liked) { it.id }
+    val liked = TvRowOf("lk", page.liked.take(12)) { it.id }
     if (liked.items.isNotEmpty()) part("lk", liked.group) {
         TvSection("You liked") {
             TvRow(liked, gap = 24.px, start = 72.px, end = 72.px, state = rowOf(page)) { _, t, id ->

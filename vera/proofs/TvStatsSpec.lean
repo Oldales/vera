@@ -1,7 +1,8 @@
 /-!
-# The TV's Your stats: History's months, where a day opens, and Back
+# The TV's Your stats: History's months, where a day opens, Back, and Undo in the hold menu
 
-The pure rules of `tv/app/src/tv/java/com/notdxbi/dxbi/tv/tvui/stats/TvStatsRules.kt`, tested by `TvStatsRulesTest`.
+1 to 3 are the pure rules of `tv/app/src/tv/java/com/notdxbi/dxbi/tv/tvui/stats/TvStatsRules.kt`, tested by `TvStatsRulesTest`;
+4 is `TvStatsMenu` in `TvStatsLayers.kt`. When a change is sent is `StatsHeldSpec.lean`.
 
 1. **Months** (`months`): History's days come newest first. The list at the left has each of their months once, in the
    same order, so every row can be reached from it and none of its lines is empty.
@@ -10,6 +11,8 @@ The pure rules of `tv/app/src/tv/java/com/notdxbi/dxbi/tv/tvui/stats/TvStatsRule
    anything in History at all, it's always on a row.
 3. **Back** (`here`): from a day opened by a bar, to that bar; from below the top, to the top; there it leaves. So Back
    always gets out, in two presses at most.
+4. **Undo** (`Menu`): the menu only offers it while the change still waits, so Undo always takes it back. Leaving the app
+   sends what waits, and closes a menu that has done something: it isn't there with a dead Undo when the viewer returns.
 
 A day is `month * 100 + its number`: the app writes it "2026-12-18" and its month "2026-12", which compare the same way.
 -/
@@ -142,5 +145,45 @@ theorem chosen_leaves (p : Page) (t : Tab) : step (choose p t) = .leave := by
 theorem back_gets_out (p : Page) : step p = .leave ∨ step (after p) = .leave := by
   obtain ⟨tab, ring, fromDay⟩ := p
   cases tab <;> cases fromDay <;> cases ring <;> simp [step, after, below] <;> split <;> simp_all
+
+/-! ## 4. Undo in the hold menu -/
+
+/-- The menu, and whether its change still waits in `StatsHeld`. `lost`: Undo was pressed and took nothing back. -/
+structure Menu where
+  up : Bool := true
+  done : Bool := false
+  waits : Bool := false
+  lost : Bool := false
+
+inductive Event where
+  /-- OK on Remove or Hide, or on the Undo it became -/
+  | press
+  /-- Back, or More info -/
+  | close
+  /-- The app was left: the page sends what waits -/
+  | pause
+
+def Menu.on (m : Menu) : Event → Menu
+  | .press =>
+    if !m.up then m
+    else if m.done then { m with done := false, waits := false, lost := m.lost || !m.waits }
+    else { m with done := true, waits := true }
+  | .close => if m.up then { m with up := false, waits := false } else m
+  | .pause => { m with waits := false, up := m.up && !m.done }
+
+def Menu.after (m : Menu) (events : List Event) : Menu := events.foldl Menu.on m
+
+def Menu.sound (m : Menu) : Prop := m.lost = false ∧ (m.up → m.done → m.waits)
+
+theorem stays_sound {m : Menu} (h : m.sound) (e : Event) : (m.on e).sound := by
+  obtain ⟨up, done, waits, lost⟩ := m
+  cases e <;> cases up <;> cases done <;> cases waits <;> cases lost <;> simp_all [Menu.sound, Menu.on]
+
+/-- Whatever is pressed, closed or left, in whatever order: no Undo that does nothing. -/
+theorem undo_works (events : List Event) : (Menu.after {} events).lost = false := by
+  suffices ∀ (m : Menu), m.sound → (m.after events).sound from (this {} (by simp [Menu.sound])).1
+  induction events with
+  | nil => exact fun _ h => h
+  | cons e rest ih => exact fun m h => ih (m.on e) (stays_sound h e)
 
 end TvStats

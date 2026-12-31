@@ -11,9 +11,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.notdxbi.dxbi.tv.phone.ui.StatsEdit
 import com.notdxbi.dxbi.tv.phone.ui.StatsRow
 import com.notdxbi.dxbi.tv.phone.ui.StatsTitle
@@ -39,7 +40,6 @@ import com.notdxbi.dxbi.tv.tvui.parts.TvLine
 import com.notdxbi.dxbi.tv.tvui.parts.TvLineIn
 import com.notdxbi.dxbi.tv.tvui.parts.TvMenu
 import com.notdxbi.dxbi.tv.tvui.px
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** Under the year: this one, the ones before, All time. [at]: where the button is */
@@ -54,6 +54,8 @@ internal class TvStatsYears(private val model: StatsModel, private val at: TvBox
                     years.forEachIndexed { i, (year, name) ->
                         val on = year == model.year
                         TvLine("yr-$i", name, {
+                            // (another year's rows start at their first)
+                            if (!on) host.forget(but = "stabs")
                             model.choose(year)
                             host.close()
                         }, mark = TvIcons.Check.takeIf { on }, place = TvLineIn.MENU, selected = on)
@@ -70,7 +72,8 @@ internal class TvStatsYears(private val model: StatsModel, private val at: TvBox
 
 /**
  * OK held on a title of Your stats. [row]: the one of History it was held on. What's taken off can be put back while the
- * menu is open; it's sent once that has closed (StatsHeldSpec.lean).
+ * menu is open; it's sent once that has closed, or the app is left: the menu goes too then, there is nothing left to undo
+ * (TvStatsSpec.lean, `undo_works`).
  */
 internal class TvStatsMenu(private val held: TvHeld, private val at: TvBox?, private val model: StatsModel, private val title: StatsTitle, private val line: String, private val row: StatsRow? = null) : TvOver {
     @Composable
@@ -85,6 +88,7 @@ internal class TvStatsMenu(private val held: TvHeld, private val at: TvBox?, pri
                 shell.say(if (edit is StatsEdit.Hide) StatsWords.hidden(title) else "Removed from history")
             }
         }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (done != null && host.nav.top?.key == key) host.close() }
         fun press(edit: StatsEdit) {
             // (closing: what was done is already on its way)
             if (leaving) return
@@ -115,8 +119,8 @@ internal class TvStatsMenu(private val held: TvHeld, private val at: TvBox?, pri
 internal class TvStatsHidden(private val model: StatsModel) : TvOver {
     @Composable
     override fun Layer(key: Int, leaving: Boolean) {
-        val host = LocalTvShell.current.host
-        val scope = rememberCoroutineScope()
+        val shell = LocalTvShell.current
+        val host = shell.host
         val titles = model.history?.hidden.orEmpty()
         var busy by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(titles.isEmpty()) { if (titles.isEmpty() && !leaving) host.close() }
@@ -126,7 +130,8 @@ internal class TvStatsHidden(private val model: StatsModel) : TvOver {
                     for (title in titles) TvLine("hid-${title.id}", StatsWords.name(title), {
                         if (busy == null) {
                             busy = title.id
-                            scope.launch {
+                            // (also when the drawer is closed first: the page still has to hear of it)
+                            shell.finish {
                                 model.showAgain(title)
                                 busy = null
                             }
@@ -154,7 +159,7 @@ internal class TvDeleteHistory(private val who: String?) : TvOver {
                 if (error.isNotEmpty()) TvText(error, TvType.Body, TvColour.Bad, Modifier.padding(bottom = 26.px))
                 TvCluster("del", TvAxis.X) {
                     Row(horizontalArrangement = Arrangement.spacedBy(20.px)) {
-                        TvButton("del-no", "Keep it", host::close, primary = true)
+                        TvButton("del-no", "Keep it", { if (!busy) host.close() }, primary = true)
                         TvButton("del-yes", if (busy) "Deleting…" else "Delete all history", {
                             if (!busy) {
                                 busy = true
@@ -162,9 +167,12 @@ internal class TvDeleteHistory(private val who: String?) : TvOver {
                                 shell.finish {
                                     error = deleteHistoryError(shell.stremio.veraStatsDeleteAll("{}", who))
                                     busy = false
-                                    if (error.isNotEmpty()) return@finish
-                                    if (host.nav.top?.key == key) host.close()
-                                    shell.say("History deleted")
+                                    // (Back closes it while it runs: what came of it is said all the same)
+                                    val here = host.nav.top?.key == key
+                                    if (error.isEmpty()) {
+                                        if (here) host.close()
+                                        shell.say("History deleted")
+                                    } else if (!here) shell.say(error)
                                 }
                             }
                         })

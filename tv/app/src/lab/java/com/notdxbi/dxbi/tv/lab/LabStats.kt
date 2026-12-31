@@ -7,7 +7,7 @@ import org.json.JSONObject
 /**
  * Your stats and History, made up (tools/android-lab-stats.mjs): the file's `stats`. What's deleted, hidden or rated stays so
  * until the app is closed. In a fixture `state` ("off", "full", "loading") goes on every answer, `empty` leaves nothing
- * to show, and `silent` never answers.
+ * to show, `silent` never answers, and `slow` takes that many ms over a change and then refuses it (`refuses`) or not.
  */
 class LabStats {
     private val deleted = mutableSetOf<String>()
@@ -28,6 +28,8 @@ class LabStats {
             "phone.statsHistory" -> state(stats, history(stats.optJSONObject("history") ?: JSONObject(), args.optString("before").toIntOrNull() ?: 0, gone))
             "phone.statsDecadeTitles" -> stats.optJSONObject("decade")
             else -> {
+                Thread.sleep(stats.optLong("slow"))
+                if (stats.optBoolean("refuses")) return JSONObject().put("ok", false).put("reason", "storage")
                 edit(method, args)
                 JSONObject().put("ok", true)
             }
