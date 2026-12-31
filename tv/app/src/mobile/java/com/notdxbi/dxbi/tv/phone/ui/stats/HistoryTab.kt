@@ -61,7 +61,8 @@ internal fun HistoryTab(
     }
     // (a screen's worth before the end; also when what was deleted here left too little to scroll)
     LaunchedEffect(list, history) {
-        snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - NEAR_END }
+        // (nothing is drawn yet at first: no end either)
+        snapshotFlow { list.layoutInfo.run { totalItemsCount > 0 && (visibleItemsInfo.lastOrNull()?.index ?: 0) >= totalItemsCount - NEAR_END } }
             .collect { near -> if (near) model.more() }
     }
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = VeraSpace.xxxl)) {
@@ -69,7 +70,8 @@ internal fun HistoryTab(
         if (history.imported.isNotEmpty()) item("before") {
             StatsCard("Before Vera", StatsWords.beforeVera(history)) {
                 StatsAction("See them") { goes.list(StatsList.BEFORE) }
-                StatsAction("Remove", quiet = true, onClick = onRemoveImport)
+                // (for good, on every device: not for a child, as Delete all history isn't)
+                if (!kids) StatsAction("Remove", quiet = true, onClick = onRemoveImport)
             }
         }
         if (days.isEmpty() && history.next.isEmpty()) item("empty") {

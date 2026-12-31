@@ -1,6 +1,8 @@
 package com.notdxbi.dxbi.tv.phone.ui.stats
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavBackStackEntry
@@ -35,7 +37,9 @@ internal fun NavGraphBuilder.statsScreens(stremio: Stremio, nav: NavController, 
     fun model(e: NavBackStackEntry): StatsModel {
         val context = LocalContext.current
         val owner = remember(e) { nav.getBackStackEntry(STATS_ROUTE) }
-        return remember(owner) { StatsModel.of(owner, context, stremio) }
+        // (after Android closed the app the profile isn't known at once: until then it's nobody's, and has nothing kept)
+        val viewer by stremio.viewer.collectAsState()
+        return remember(owner, viewer?.id) { StatsModel.of(owner, context, stremio, viewer?.id) }
     }
 
     composable(STATS_ROUTE) { e ->

@@ -77,7 +77,7 @@ internal fun StatsScreen(stremio: Stremio, model: StatsModel, goes: StatsGoes, o
         OVER_IMPORT -> RemoveImportDialog(model) { over = "" }
         OVER_ALL -> {
             // (what waits for its Undo goes first: nothing comes back after it)
-            LaunchedEffect(model) { model.leave() }
+            LaunchedEffect(model) { model.sendHeld() }
             DeleteAllHistory(model) { over = "" }
         }
         else -> {

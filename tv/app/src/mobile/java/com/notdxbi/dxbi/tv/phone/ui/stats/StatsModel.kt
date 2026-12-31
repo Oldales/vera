@@ -5,10 +5,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
+import com.notdxbi.dxbi.tv.diagnostics.VeraLab
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.ui.StatsAnswers
 import com.notdxbi.dxbi.tv.phone.ui.StatsDecadeTitles
@@ -28,8 +32,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,12 +41,19 @@ import java.util.Calendar
  * What Your stats and its lists show, kept while the page is on the back stack: a title, a person or a list opened from it
  * leaves it where it was. Its changes are sent from here, also when the page is left first (StatsHeld).
  */
-internal class StatsModel(private val app: Context, private val stremio: Stremio, private val viewer: String?) : ViewModel() {
+internal class StatsModel(
+    private val app: Context, private val stremio: Stremio, private val viewer: String?, private val kept: SavedStateHandle,
+) : ViewModel() {
     private val weekStart = Calendar.getInstance().firstDayOfWeek - Calendar.SUNDAY // (0 Sunday … 6)
 
-    /** The chosen chip: [NOW], [ALL] or a finished year */
-    var year by mutableStateOf(NOW)
-        private set
+    private var chosen by mutableStateOf(kept[YEAR] ?: NOW)
+    /** The chosen chip: [NOW], [ALL] or a finished year. Kept when Android closes the app meanwhile */
+    var year: String
+        get() = chosen
+        private set(to) {
+            chosen = to
+            kept[YEAR] = to
+        }
     private val pages = mutableStateMapOf<String, StatsPage>()
 
     /** The year shown; null while there is nothing of it yet */
@@ -54,10 +63,9 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
     /** The last answer for the year shown never came */
     var failed by mutableStateOf(false)
         private set
-    var history by mutableStateOf<StatsHistory?>(null)
-        private set
-    var historyFailed by mutableStateOf(false)
-        private set
+    private val lines = StatsPages(viewModelScope, ::historyFrom)
+    val history: StatsHistory? get() = lines.all
+    val historyFailed: Boolean get() = lines.failed
     var held by mutableStateOf(StatsHeld())
         private set
 
@@ -68,7 +76,6 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
     private var visiting: Job? = null
     private var choosing: Job? = null
     private var notice: VeraNotice.Notice? = null
-    private val asking = Mutex()
 
     /** The page is on screen (again): what it has is asked again, and once more when the server and the lookups have had their time */
     fun visit() {
@@ -94,6 +101,11 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
     /** Off the screen, or the app is: nothing asks on, and what waits for its Undo goes out now */
     fun leave() {
         visiting?.cancel()
+        sendHeld()
+    }
+
+    /** What waits for its Undo goes out now, and the page stays as it is */
+    fun sendHeld() {
         send(held.push())
         notice?.close()
         notice = null
@@ -111,7 +123,7 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
 
     fun retry() {
         failed = false
-        historyFailed = false
+        lines.tryAgain()
         visit()
     }
 
@@ -127,8 +139,9 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
         val args = JSONObject().put("v", 3).put("weekStart", weekStart)
         when (of) {
             ALL -> args.put("year", ALL)
-            // (without a year it's the page being opened: the server is asked too)
-            NOW -> if (!opening) thisYear?.year?.let { args.put("year", it) }
+            // (without a year it's the page being opened: the server is asked too. Today's own year, not the last answer's: that
+            // one can be from before midnight)
+            NOW -> if (!opening) args.put("year", Calendar.getInstance().apply { timeInMillis = VeraLab.now() }.get(Calendar.YEAR))
             else -> args.put("year", of.toInt())
         }
         val answer = stremio.veraStatsV3(args.toString(), viewer)
@@ -137,32 +150,16 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
         if (of == year) failed = page == null
     }
 
-    /** History from its start, as far as it was there already */
-    private suspend fun askHistory() = asking.withLock {
-        val had = history?.rows?.size ?: 0
+    private suspend fun askHistory() {
         val saved = held.saved()
-        var all = historyFrom("") ?: run { historyFailed = true; return@withLock }
-        while (all.next.isNotEmpty() && all.rows.size < had.coerceAtLeast(1)) all = all.plus(historyFrom(all.next) ?: break)
-        history = all
-        historyFailed = false
+        if (!lines.again()) return
         held = held.rows(saved)
-        val now = all.rows.associate { it.title.id to it.rating }
+        val now = history?.rows.orEmpty().associate { it.title.id to it.rating }
         rated.toMap().forEach { (id, kind) -> if (now[id] == kind) rated.remove(id) }
     }
 
     /** The end of the list is near */
-    fun more() {
-        if (asking.isLocked || history?.next.isNullOrEmpty()) return
-        viewModelScope.launch {
-            asking.withLock {
-                var all = history ?: return@withLock
-                val had = all.rows.size
-                // (an answer can have no rows and still say there are more)
-                while (all.next.isNotEmpty() && all.rows.size == had) all = all.plus(historyFrom(all.next) ?: break)
-                history = all
-            }
-        }
-    }
+    fun more() = lines.more()
 
     private suspend fun historyFrom(before: String): StatsHistory? {
         val args = JSONObject().apply { if (before.isNotEmpty()) put("before", before) }
@@ -237,7 +234,7 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
     /** Hidden from stats › Show again: true when it worked */
     suspend fun showAgain(title: StatsTitle): Boolean {
         val done = StatsAnswers.refusal(stremio.veraStatsHide(title(title).put("hidden", false).toString(), viewer)) == null
-        if (done) history = history?.let { all -> all.copy(hidden = all.hidden.filterNot { it.id == title.id }) }.also { changed() }
+        if (done) lines.change { all -> all.copy(hidden = all.hidden.filterNot { it.id == title.id }) }.also { changed() }
         else say("Vera couldn't bring it back. Try again in a moment.")
         return done
     }
@@ -253,7 +250,7 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
     suspend fun removeImport(): Boolean {
         val done = StatsAnswers.refusal(stremio.veraStatsRemoveImport("{}", viewer)) == null
         // (off the page at once: the answer without them is a moment away)
-        if (done) history = history?.copy(imported = emptyList()).also { changed() }
+        if (done) lines.change { it.copy(imported = emptyList()) }.also { changed() }
         else say("Vera couldn't remove them. Try again in a moment.")
         return done
     }
@@ -288,17 +285,18 @@ internal class StatsModel(private val app: Context, private val stremio: Stremio
     companion object {
         const val NOW = ""
         const val ALL = "all"
+        private const val YEAR = "year"
         private const val LOOK_AGAIN_MS = 1500L
         private const val FIRST_LOOK_MS = 20_000L
         private val LATER_MS = listOf(4_000L, 10_000L)
         private val sender = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
         /** The one of [owner], Your stats' place on the back stack. Another profile gets its own */
-        fun of(owner: ViewModelStoreOwner, context: Context, stremio: Stremio): StatsModel {
-            val viewer = stremio.viewer.value?.id
+        fun of(owner: ViewModelStoreOwner, context: Context, stremio: Stremio, viewer: String?): StatsModel {
             val factory = object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T = StatsModel(context.applicationContext, stremio, viewer) as T
+                override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
+                    StatsModel(context.applicationContext, stremio, viewer, extras.createSavedStateHandle()) as T
             }
             return ViewModelProvider(owner, factory)["stats $viewer", StatsModel::class.java]
         }
