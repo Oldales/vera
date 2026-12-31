@@ -300,10 +300,6 @@ class ScreenTests : ScreenCase() {
         tap("Your stats")
         waitFor("Last 30 days")
         pages("stats")
-        scrollTo("1990s")
-        tap("1990s")
-        waitFor("Not seen yet")
-        shot("stats-decade")
     }
 
     @Test
@@ -321,6 +317,12 @@ class ScreenTests : ScreenCase() {
         tap("See all")
         gone("All time")
         shot("stats-list")
+        back()
+        waitFor("See all")
+        scrollTo("1990s")
+        tap("1990s")
+        waitFor("Not seen yet")
+        shot("stats-decade")
     }
 
     @Test

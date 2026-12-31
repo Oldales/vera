@@ -33,7 +33,7 @@ const PAGES = {
   "setup": "setupWizard",
   "STATS_ROUTE": "stats",
   "statsList/{list}": "statsYears",
-  "statsDecade/{decade}": "stats",
+  "statsDecade/{decade}": "statsYears",
   "statsHidden": "statsHistory",
   "story": null,
 };
