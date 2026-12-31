@@ -253,7 +253,7 @@ object PlaybackBus {
             }
             .put("veraFailed", veraFailed ?: JSONObject.NULL)
             .put("veraRendered", veraRendered)
-            .apply { if (!BuildConfig.PHONE_UI) put("veraNativePlayedMs", playedMs) }
+            .put("veraNativePlayedMs", playedMs)
             .put("veraLogCode", veraLogCode ?: JSONObject.NULL)
             // (Vera: the player's own credits start, seconds: the page's finished rule, when it has none of its own)
             .put("creditsAt", if (creditsAt > 0.0 && creditsAt.isFinite()) creditsAt else 0.0)
@@ -309,6 +309,8 @@ object PlaybackBus {
         val stream = JSONObject(activePlayback ?: return)
         if (veraTarget == null) stream.remove("veraTarget") else stream.put("veraTarget", veraTarget)
         activePlayback = stream.toString()
+        // (what the TV plays isn't the phone's own played time)
+        if (veraTarget != null) playing(false)
         listener?.onMoved(playbackId, veraTarget.orEmpty())
     }
 

@@ -54,6 +54,13 @@ export function veraAdultOptIn() {
   }
 }
 
+// Whether one of these addon addresses is an 18+ addon's. null: one of them isn't among the addons, so nobody can say.
+export function veraAdultAddons(addons, urls) {
+  const found = urls.map((url) => (Array.isArray(addons) ? addons.find((one) => one?.transportUrl === url) : null));
+  if (found.some((one) => one && veraAdultTitleMarked(one.manifest))) return true;
+  return found.every(Boolean) ? false : null;
+}
+
 // (AdultSafetySpec Section 12) A link allowed with 18+ off is a clean title's: that yes stands for a moment, whoever watches.
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");

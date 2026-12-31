@@ -83,9 +83,11 @@ const HOST_METHODS = Object.freeze({
  * Fields of a close (takePendingClose) that only some hosts send: the page must work without them.
  * veraHeard: the language of the sound that played at the end when it came from another copy, by the name streams go by
  * ("French", "Portuguese (Brazil)"). Left out when it was the video's own, or isn't known.
+ * veraNativePlayedMs: how long the player itself played, for a page that slept or restarted meanwhile.
  */
 const CLOSE_OPTIONAL_FIELDS = Object.freeze({
   veraHeard: Object.freeze({ android: true, ios: false }),
+  veraNativePlayedMs: Object.freeze({ android: true, ios: true }),
 });
 
 /**
@@ -917,6 +919,13 @@ function veraAdultOptIn() {
   } catch (_) {
     return false;
   }
+}
+
+// Whether one of these addon addresses is an 18+ addon's. null: one of them isn't among the addons, so nobody can say.
+function veraAdultAddons(addons, urls) {
+  const found = urls.map((url) => (Array.isArray(addons) ? addons.find((one) => one?.transportUrl === url) : null));
+  if (found.some((one) => one && veraAdultTitleMarked(one.manifest))) return true;
+  return found.every(Boolean) ? false : null;
 }
 
 // (AdultSafetySpec Section 12) A link allowed with 18+ off is a clean title's: that yes stands for a moment, whoever watches.
@@ -1899,7 +1908,9 @@ function createEngineRpc({
       if (viewer != null && !(await veraProfileSettled())) throw new Error("Profile changed");
       checkViewer();
       if (viewer != null && account !== window.__dxbi.veraResumeGeneration?.()) throw new Error("Profile changed");
-      const result = await fn.apply(owner, args || []);
+      const work = fn.apply(owner, args || []);
+      window.__dxbi.veraPageLoads?.(method, work);
+      const result = await work;
       checkViewer();
       veraRulesChanged();
       const phone = veraPhone();

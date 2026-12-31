@@ -219,6 +219,7 @@ final class Playback: Identifiable, PlayLaneActive {
     var otherAppOffer: OtherAppOffer?
 
     @ObservationIgnored var closeContext = StreamRetry.CloseContext()
+    @ObservationIgnored private var playedSeconds = 0
     @ObservationIgnored var suppressProgressOnClose = false
     /** Its first picture has been on screen: until then the player shows its curtain (UI/Lumi/PlayerCurtain.swift) */
     private(set) var hasEverRendered = false
@@ -572,7 +573,7 @@ final class Playback: Identifiable, PlayLaneActive {
         mpv.onSeekSettled = { [weak self] position in
             guard let self, !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
             self.savedOfflineSeekTarget = nil
-            keepPlace(position, duration: mpv.duration, paused: mpv.paused, seek: true)
+            keepPlace(position, duration: mpv.duration, paused: mpv.paused || buffering, seek: true)
         }
         mpv.onLoaded = { [weak self] in self?.loaded() }
         mpv.onEndDetail = { [weak self] ended, code, error, logs in
@@ -1211,6 +1212,7 @@ final class Playback: Identifiable, PlayLaneActive {
         // (while the video waits for the network mpv has nothing to say, and the window's own count would go on)
         pip.refresh()
         if !paused { claimSound() }
+        if !paused, !buffering, mpv.started { playedSeconds += 1 }
         let sleepOutcome = PlayerControlsModel.tickSleepTimer(sleepTimer, playing: !paused && !buffering, elapsedSeconds: 1)
         if sleepOutcome.next != sleepTimer { sleepTimer = sleepOutcome.next }
         if sleepOutcome.shouldPause {
@@ -1239,7 +1241,8 @@ final class Playback: Identifiable, PlayLaneActive {
         stremio?.partyTick(position: position, duration: duration, paused: paused, buffering: buffering, rate: speed)
         // Stremio's watch progress, every few seconds (defer while an async seek target is still settling)
         if mpv.pendingSeekTarget == nil, Date().timeIntervalSince(lastReport) > 5, mpv.started {
-            keepPlace(position, duration: duration, paused: paused, seek: false)
+            // (waiting for the network isn't watching)
+            keepPlace(position, duration: duration, paused: paused || buffering, seek: false)
         }
         nowPlaying()
         // (mpv couldn't show the one it was asked for: what it shows instead counts)
@@ -1258,7 +1261,7 @@ final class Playback: Identifiable, PlayLaneActive {
     func flushProgress() {
         guard !closing, mpv.started, stremio?.ownsActive(self) == true else { return }
         let at = mpv.pendingSeekTarget ?? position
-        keepPlace(at, duration: duration, paused: paused, seek: true)
+        keepPlace(at, duration: duration, paused: paused || buffering, seek: true)
     }
 
     // MARK: - Skip intro, up next
@@ -2124,7 +2127,8 @@ final class Playback: Identifiable, PlayLaneActive {
             online: online,
             guestInParty: isGuestInParty,
             nextTitle: nextTitle,
-            suppressProgress: suppressProgressOnClose
+            suppressProgress: suppressProgressOnClose,
+            playedMs: playedSeconds * 1000
         )
         if seekTarget != nil && mpv.started && error == nil && !ended && !suppressProgressOnClose, stremio?.ownsActive(self) == true {
             stremio?.progress(position: at, duration: length, paused: true, creditsAt: creditsAt, seek: true)

@@ -69,6 +69,21 @@ class VeraSeriesMergeTest {
         assertEquals(v.map.size, v.map.values.toSet().size)
     }
 
+    /** `vera/stats/series-merge.js` has the same rule for the watch diary, and its test reads the same answers. */
+    @Test
+    fun answersWhatThePluginAnswers() {
+        val both = JSONObject(File(fixturesDir(), "series-merge/verdicts.json").readText(Charsets.UTF_8))
+        fun rows(key: String) = both.getJSONArray(key).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+        fun words(o: JSONObject, key: String) = if (o.isNull(key)) null else o.getJSONArray(key).let { a -> (0 until a.length()).map { a.getString(it) } }
+        val ids = both.getJSONArray("shows").let { a -> (0 until a.length()).map { a.getString(it) } }
+        val shows = ids.map { show(it) }
+        val found = shows.flatMap { split -> shows.mapNotNull { VeraSeriesMerge.judge(split, it) } }
+        assertEquals(rows("verdicts").map { VeraSeriesMerge.Verdict.fromJson(it) }, found)
+        for (o in rows("titles")) assertEquals(o.getString("raw"), words(o, "words"), VeraSeriesMerge.normTitle(o.getString("raw")))
+        for (o in rows("queries")) assertEquals(o.getString("name"), words(o, "short"), VeraSeriesMerge.shortQueries(o.getString("name")))
+        for (o in rows("days")) assertEquals(o.getString("raw"), if (o.isNull("day")) null else o.getLong("day"), VeraSeriesMerge.dayOf(o.getString("raw")))
+    }
+
     @Test
     fun unrelatedShowsAreNotSplits() {
         // two franchises that aired in the same years
