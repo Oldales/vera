@@ -413,7 +413,7 @@ describe("the diary's stubs", () => {
       now: () => 1000, viewers: () => ({ current: () => ({ id: "main" }) }), cloudSync: () => null, search: () => ({ isKidsViewer: () => true }),
       adultTitleClass: () => "clean", streamAdultMarked: () => false,
     }), forgot = [];
-    device.host.stats = () => ({ device: () => "phone", veraForget: (id, how) => forgot.push([id, how]) });
+    device.host.stats = () => ({ device: () => "phone", veraBefore: () => null, veraForget: (id, how) => forgot.push([id, how]) });
     const stats = createVeraStats(device.host);
     stats.viewersMerged({ kid: "main" });
     await new Promise((r) => setTimeout(r, 20));

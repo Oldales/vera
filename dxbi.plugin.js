@@ -27966,6 +27966,7 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
 //                                           no alias whose rekeyViewer still is. Without the Delete alls the new server
 //                                           would take deleted lines from a device that never heard of them
 //   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
+//   account() -> string                     whose diary this is, "" for the guest's
 //   sessions() -> Promise<[playbackId, entry][]>    every open:<playbackId>
 //   saveSession(playbackId, entry, instead?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
 //                                           playbackId whose entry goes in the same transaction
@@ -28330,6 +28331,7 @@ function createDiaryStore(host, parts) {
     async setMeta(key, value, current) {
       return (await change((rows) => { rows.set(key, value); return true; }, { current })) === true;
     },
+    account() { return accountId(); },
     sessions() {
       return look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").getAll(IDBKeyRange.bound(OPEN, `${OPEN}\uffff`))))
         .map(({ key, value }) => [key.slice(OPEN.length), value]), []);
@@ -28660,7 +28662,7 @@ function createStatsMetaFetch(host, parts) {
 // createDiaryRecorder(host, parts). The second and third are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics);
 // what window.__dxbi.diaryStart is told comes through plays.js.
 //   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub,
-//               streamStubCut, fromAdult })
+//               streamStubCut, from })
 //     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
 //     build the line. viewer is the one it started for, never the current one later on. streamMarked is
 //     veraStreamAdultMarked's answer, when it is the same whatever the title turns out to be or the title's meta was ready;
@@ -28668,8 +28670,8 @@ function createStatsMetaFetch(host, parts) {
 //     what was kept has no marker in it, the line stays "legacy". The stub is added to the line's streamStubs, never put
 //     over an earlier one: each stream a line was played from is checked, and one marked stream marks the line. More than
 //     STUBS of them: the last one kept is marked cut. veraAdult is only ever told as true, and the line waits as
-//     classPending until the title's details are there. fromAdult: a promise, whether an 18+ addon gave the stream or the
-//     title. true marks the line. No answer in ANSWER_MS: it stays "legacy".
+//     classPending until the title's details are there. from: the addresses of the addons that gave the stream and the title.
+//     An 18+ one marks the line. When nobody can say in ANSWER_MS, or there is no address, it stays "legacy".
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
 //     playedMs: what this playback has really played so far. When it is less than before, its counter started again.
 //     Ignored after that playbackId was closed.
@@ -28699,6 +28701,10 @@ function createStatsMetaFetch(host, parts) {
 //     (store.js, Class), so the recorder calls store.reclassify after it, with "adult". The next save is "over" then. The
 //     entry keeps that the line was marked, so an app killed in between does it at the next flush or closeStale.
 //     Accepted: that viewing is then two lines on this device, with the time split between them, and counts as two.
+//   A page behind the player goes to sleep: after five minutes Android's WebView still runs what the player tells it, but the
+//     database and the timers stand still until the page is seen again, so nothing told is saved. Once the first of it has
+//     waited for BEHIND_MS, all that waits is noted in localStorage, which does answer. A page that finds such a note at its
+//     start (the app was closed meanwhile) does what it says before anything else (WatchDiarySpec, last_is_enough).
 //   deleted(viewers, until = now) -> Promise<void>
 //                  Delete all, here or on another device: what is kept of sessions from before it goes too, with its titles.
 //                  What plays goes on in a new line.
@@ -28713,17 +28719,77 @@ function createStatsMetaFetch(host, parts) {
 // Answers are always undefined: nothing in playback may wait for the diary.
 function createDiaryRecorder(host, parts) {
   const C = veraDiaryContract, { MIN_WATCH_SECONDS, JOIN_MS, GAVE_UP_MS, STUBS, STUB_CHARS, NAME_CHARS } = C.NUMBERS;
-  const DAY = 86400000, MISSED_MS = 30000, SAVE_MS = 30000, ANSWER_MS = 5000;
+  const DAY = 86400000, MISSED_MS = 30000, SAVE_MS = 30000, ANSWER_MS = 5000, BEHIND_MS = 10000, NOTE = "dxbi.diaryTold";
   const open = new Map(); // playbackId → what open:<playbackId> keeps (fresh, below)
   let changed = new Set(), over = new Set(), missed = new Map(), asked = new WeakMap();
   let era = 0, told = Promise.resolve(), savedAt = 0;
+  let waiting = [], notedAt = null; // what was told and isn't done yet
+  let left = null; // … to the page before this one; null: not looked at yet
 
   const on = () => !!host.settings()?.watchStats;
   // One after the other, each with the time it was told at
   const then = (body) => {
     const mine = era, at = host.now(), alive = () => era === mine;
+    if (!left) {
+      const kept = noteOf();
+      left = Array.isArray(kept?.told) && kept.account === parts.store.account() ? kept.told : [];
+      if (left.length) then((_at, still) => catchUp(still));
+    }
     told = told.then(() => (alive() ? body(at, alive) : null)).catch((error) => host.log("diary: the recorder:", error?.name, error?.message));
     return told;
+  };
+
+  const noteOf = (value) => {
+    try {
+      const storage = host.localStorage();
+      if (value === undefined) return JSON.parse(storage?.getItem(NOTE) ?? "null");
+      if (value) storage?.setItem(NOTE, JSON.stringify(value));
+      else storage?.removeItem(NOTE);
+    } catch (error) { host.log("diary: what waits isn't noted:", error?.name); }
+    return null;
+  };
+  const note = (at) => {
+    notedAt = at;
+    // Of a playback's ticks only the last one: each has the whole count
+    const later = new Set(), list = waiting.filter(Boolean).reverse().filter(({ what, about: { playbackId } }) => {
+      if (what === "progress" && later.has(playbackId)) return false;
+      if (what === "start") later.delete(playbackId);
+      else later.add(playbackId);
+      return true;
+    });
+    noteOf({ account: parts.store.account(), told: [...left || [], ...list.reverse()] });
+  };
+  const tell = (what, about) => {
+    const mine = era, one = { what, about, counts: on(), at: host.now() }, body = doing[what](about, one.counts);
+    waiting.push(one);
+    if (Math.abs(one.at - waiting[0].at) >= BEHIND_MS && (what !== "progress" || notedAt === null || Math.abs(one.at - notedAt) >= SAVE_MS)) note(one.at);
+    then(body).then(() => {
+      if (era !== mine) return;
+      waiting.shift();
+      if (waiting.length || notedAt === null) return;
+      notedAt = null;
+      if (!left.length) noteOf(null);
+    });
+  };
+  /** What an earlier page was told and never got to. Done twice it changes nothing: the same line, with the same count. */
+  const catchUp = async (alive) => {
+    const list = left.filter((one) => Object.hasOwn(doing, one?.what) && one.about?.playbackId && Number.isFinite(one.at));
+    const ids = new Set(list.map((one) => one.about.playbackId));
+    // (as they were saved: the count is the one of that page)
+    for (const [id, one] of await parts.store.sessions()) if (ids.has(id) && !one.closed && !one.retry) open.set(id, one);
+    for (const { what, about, counts, at } of list) {
+      if (!alive()) return;
+      await doing[what](about, counts)(at, alive);
+    }
+    await saveOpen(alive);
+    if (!alive()) return;
+    for (const id of ids) { open.delete(id); over.delete(id); }
+    missed.clear();
+    const failed = [...ids].some((id) => changed.has(id)); // (then the next page tries again)
+    changed = new Set([...changed].filter((id) => !ids.has(id)));
+    if (failed) return;
+    left = [];
+    if (notedAt === null) noteOf(null);
   };
 
   // ---- What is known of a line ----
@@ -28790,8 +28856,9 @@ function createDiaryRecorder(host, parts) {
     if (answer !== "saved" || !alive()) return answer;
     const first = !one.saved;
     one.saved = true;
-    // (the old stats counted all of it too: from here on they only say what was before the diary)
-    host.stats().veraCutover(one.viewer, one.day, one.titleId, secondsOf(one));
+    // (the old stats go on counting it too: next to the diary only what they had before it says something)
+    host.stats().veraCutover(one.viewer, one.day, one.before);
+    one.before = null;
     // A save never makes a row's class cleaner, and "adult" is reclassify's to write
     if (adult === "adult" || one.unsure || (!first && one.said !== adult)) {
       // (not saved: this line isn't done, or an 18+ one would stay on the server)
@@ -28806,7 +28873,7 @@ function createDiaryRecorder(host, parts) {
     if (!alive()) return;
     if (again?.adult === "adult") one.title = "adult";
     const start = Math.max(host.now(), after + 1);
-    Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false });
+    Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false, before: null });
     await parts.store.saveSession(id, one);
   };
   const forget = (id) => { open.delete(id); changed.delete(id); return parts.store.saveSession(id, null); };
@@ -28862,11 +28929,12 @@ function createDiaryRecorder(host, parts) {
   // ---- What is told ----
 
   /** Whether an 18+ addon gave it; null when nobody could say. What is told after it waits, with the time it was told at. */
-  const inTime = async (asked) => {
-    if (asked === undefined) return false;
+  const adultOf = async (from) => {
+    if (from === undefined) return false;
+    if (!from.length) return null;
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(resolve, ANSWER_MS, null); });
-    const said = await Promise.race([Promise.resolve(asked).catch(() => null), late]);
+    const said = await Promise.race([(async () => host.adultAddons(from))().catch(() => null), late]);
     clearTimeout(timer);
     return typeof said === "boolean" ? said : null;
   };
@@ -28916,17 +28984,17 @@ function createDiaryRecorder(host, parts) {
       timeMs: 0, durationMs: 0, finished: false,
       title: "unknown", marked: false, unsure: false, stubs: [], facts: null,
       saved: false, said: null, // whether the line is in the store, and as what class
+      before: session.before ?? null, // the old stats' titles when it began (legacy.js, veraBefore)
       at,
     };
   };
 
-  const self = {
-    diaryStart(session) {
-      const id = session?.playbackId;
-      if (!on() || !id || !session.metaId || !session.type || !session.viewer) return;
-      const fromAdult = inTime(session.fromAdult);
-      then(async (at, alive) => {
-        const adult = await fromAdult, there = await find(id, at);
+  // What each of the three does, in its turn. at: when it was told
+  const doing = {
+    start(session) {
+      const answer = adultOf(session.from);
+      return async (at, alive) => {
+        const id = session.playbackId, adult = await answer, there = await find(id, at);
         if (over.has(id) || !alive()) return;
         if (there) { heard(there, id, session, adult); changed.add(id); return; }
         const next = fresh(session, at);
@@ -28948,23 +29016,21 @@ function createDiaryRecorder(host, parts) {
         }
         open.set(id, one);
         await parts.store.saveSession(id, one, before);
-      });
+      };
     },
-    diaryProgress(now) {
-      const id = now?.playbackId, counts = on();
-      if (!id) return;
-      then(async (at, alive) => {
+    progress(now, counts) {
+      const id = now.playbackId;
+      return async (at, alive) => {
         const one = await find(id, at);
         if (!one) return;
         tick(id, one, at, now, counts);
         ask(id, one);
         if (Math.abs(at - savedAt) >= SAVE_MS) await saveOpen(alive);
-      });
+      };
     },
-    diaryClose(end) {
-      const id = end?.playbackId, counts = on();
-      if (!id) return;
-      then(async (at, alive) => {
+    close(end, counts) {
+      const id = end.playbackId;
+      return async (at, alive) => {
         const one = await find(id, at);
         over.add(id);
         if (!one || !alive()) return;
@@ -28976,10 +29042,19 @@ function createDiaryRecorder(host, parts) {
           await saveOpen(alive);
         } else await finish(id, one, alive);
         ask(id, one);
-      });
+      };
     },
+  };
+
+  const self = {
+    diaryStart(session) {
+      if (!on() || !session?.playbackId || !session.metaId || !session.type || !session.viewer) return;
+      tell("start", { ...session, before: host.stats().veraBefore(session.viewer) });
+    },
+    diaryProgress(now) { if (now?.playbackId) tell("progress", now); },
+    diaryClose(end) { if (end?.playbackId) tell("close", end); },
     flush() {
-      then((_at, alive) => saveOpen(alive));
+      if (changed.size || waiting.length) then((_at, alive) => saveOpen(alive));
     },
     closeStale() {
       return then(async (at, alive) => {
@@ -29021,7 +29096,8 @@ function createDiaryRecorder(host, parts) {
     reset() {
       era++;
       open.clear();
-      [changed, over, missed, asked] = [new Set(), new Set(), new Map(), new WeakMap()];
+      [changed, over, missed, asked, waiting, notedAt, left] = [new Set(), new Set(), new Map(), new WeakMap(), [], null, []];
+      noteOf(null);
     },
   };
 
@@ -29069,7 +29145,7 @@ function createDiaryRecorder(host, parts) {
 //     clean comes from the addon's own answer (recorder.js, learn), and until then the line waits (classPending).
 //     A stream without a marker needs nothing kept (WatchDiarySpec.lean, unmarked_for_every_title). Of one that has some while
 //     the title isn't known, the markers themselves go along: they can be words of the title's own.
-//     An 18+ addon marks all it gives, whatever the names say (fromAdult).
+//     An 18+ addon marks all it gives, whatever the names say (from: recorder.js asks). Without an addon's address nobody can say.
 //   The page's own video, Windows only (stats in vera/stats/legacy.js tells). mpv inside the app has a stand-in <video>
 //     that mirrors it, so this is every video that plays in the window:
 //   opens()                              a video at a new address. What is known of it comes later
@@ -29095,14 +29171,12 @@ function createDiaryPlays(host, parts) {
     const found = host.adultMarkers(stream);
     return { streamStub: found.join("\n"), streamStubCut: !found.length };
   };
-  // (a promise nobody waits for while Watch stats is off)
-  const asked = (urls) => Promise.resolve(host.adultAddons(urls)).catch(() => null);
   const sessionOf = ({ playbackId, viewer, selected, meta }) => {
     const [path, title] = [selected?.streamRequest?.path || {}, selected?.metaRequest?.path || {}];
     const videoId = String(path.id || ""), metaId = String(title.id || meta?.id || ""), type = title.type || path.type || meta?.type || "";
     const own = meta && (!meta.id || meta.id === metaId) ? meta : null;
     const from = [selected?.streamRequest?.base, selected?.metaRequest?.base].filter(Boolean);
-    const about = { ...(host.adultTitleClass(own) === "adult" && { veraAdult: true }), ...(from.length && { fromAdult: asked(from) }), ...judged(selected?.stream || {}, own, videoId) };
+    const about = { ...(host.adultTitleClass(own) === "adult" && { veraAdult: true }), from, ...judged(selected?.stream || {}, own, videoId) };
     return {
       playbackId, viewer, metaId, type, name: String(own?.name || ""), videoId,
       ...numbersOf((Array.isArray(own?.videos) ? own.videos : []).find((one) => one?.id === videoId), videoId), ...about,
@@ -30587,14 +30661,19 @@ accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
     },
 
     // Vera: the watch diary has its first line of this viewer on this device. From that line's day on the lines count, so the
-    // titles' old totals are kept as they were before it, once, without its own seconds (WatchDiarySpec.lean section 11)
-    veraCutover(viewerId, day, titleId, seconds) {
+    // titles' old totals are kept as they were before it, once (WatchDiarySpec.lean section 11): before, what veraBefore said
+    // when that line began. The first save can come hours later, when more has been played (recorder.js, a page that sleeps)
+    veraBefore(viewerId) {
+      const d = this.viewerId === viewerId && this.data ? this.data : store.get("stats:" + viewerId, null);
+      if (d && d.old) return null;
+      const titles = Object.entries((d && d.v === 1 && d.titles) || {}).map(([id, t]) => [id, { n: t.n, type: t.type, s: Math.round(t.s) }]);
+      return Object.fromEntries(titles.filter(([, t]) => t.s > 0));
+    },
+    veraCutover(viewerId, day, before) {
       const key = "stats:" + viewerId, saved = this.viewerId === viewerId && this.data ? this.data : store.get(key, null);
       const d = saved && saved.v === 1 ? saved : this.empty();
       if (d.old) return;
-      const before = Object.entries(d.titles).map(([id, t]) => [id, { n: t.n, type: t.type, s: Math.round(t.s - (id === titleId ? seconds : 0)) }]);
-      // (the two count a little differently: seconds that are left over say nothing)
-      d.old = { day, titles: Object.fromEntries(before.filter(([, t]) => t.s >= 60)) };
+      d.old = { day, titles: before || {} };
       store.set(key, d);
       this.share(d, true, viewerId);
     },
@@ -30635,14 +30714,17 @@ accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
       // (the most watched titles that fit in 40 KB with the rest, in UTF-8 bytes as the sync service counts them:
       // a title in Japanese takes three bytes a letter)
       const size = (o) => new TextEncoder().encode(JSON.stringify(o)).length;
-      let n = Math.min(Math.max(titles.length, old.length), 200);
-      for (;;) {
-        out.titles = Object.fromEntries(titles.slice(0, n));
-        if (out.old) out.old.titles = Object.fromEntries(old.slice(0, n));
-        if (size(out) <= 40000 || n === 0) break;
-        n = Math.floor(n * 0.7);
-      }
+      const fill = (into, list) => {
+        for (let n = Math.min(list.length, 200); ; n = Math.floor(n * 0.7)) {
+          into.titles = Object.fromEntries(list.slice(0, n));
+          if (size(out) <= 40000 || n === 0) return;
+        }
+      };
+      fill(out, titles);
       if (size(out) > 40000) return;
+      // (then what was before the diary, in the room that is left: the page of today adds up the others' titles. One with the
+      // same name there has only its seconds here)
+      if (out.old) fill(out.old, old.map(([id, t]) => [id, out.titles[id] && out.titles[id].n === t.n && out.titles[id].type === t.type ? { s: t.s } : t]));
       store.set(key, out);
       this.veraUnshared = false;
     },

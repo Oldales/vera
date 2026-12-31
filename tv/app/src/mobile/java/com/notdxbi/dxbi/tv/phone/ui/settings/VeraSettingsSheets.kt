@@ -53,10 +53,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -103,7 +105,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean? = null, content: @Composable ColumnScope.() -> Unit) {
     // (busy: a swipe, a tap beside it and Back leave it where it is. null: a sheet that never is)
     val busyNow by rememberUpdatedState(busy == true)
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busyNow })
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busyNow || it != SheetValue.Hidden })
     val scope = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -114,6 +116,8 @@ internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean? = null, content:
         containerColor = Dx.Surface,
         dragHandle = { VeraSheetHandle() },
     ) {
+        // (its button can still be tapped while the sheet goes away: then it comes back, or nobody sees how that went)
+        LaunchedEffect(busy) { if (busy == true) sheet.show() }
         if (busy != null) BackHandler { if (!busy) scope.launch { sheet.hide() }.invokeOnCompletion { if (!sheet.isVisible) onDismiss() } }
         Column(Modifier.fillMaxWidth().imePadding().padding(bottom = VeraSpace.md), content = content)
     }

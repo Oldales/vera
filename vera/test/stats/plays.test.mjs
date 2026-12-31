@@ -55,6 +55,10 @@ describe("18+: never clean before it is known", () => {
     return [line.adult, (await app.store.waiting(10)).length];
   };
 
+  test("nobody knows which addon gave it: the line stays here", async (t) => {
+    assert.deepEqual([await play(t), await play(t, { base: null })], [["clean", 1], ["legacy", 0]]);
+  });
+
   test("a marker anywhere in the stream, and its title's details came later", async (t) => {
     for (const stream of [
       { name: "1080p", description: "Quiet Harbour", title: "Quiet.Harbour.XXX.1080p" },
@@ -253,19 +257,22 @@ describe("the first line of the diary: the old stats keep what was before it", (
   const title = (s, n = "Film") => ({ n, type: "movie", s, y: { 2026: s }, last: 5 });
   const before = () => ({ v: 1, since: 5, days: { "2026-12-01": 9000 }, hours: {}, titles: { tt1: title(4000), tt2: title(500) }, genres: {} });
 
-  test("frozen once, without the line's own seconds, and shared", (t) => {
+  test("frozen once, as it was when the line began, and shared", (t) => {
     const w = windowsApp(t), { stats, data } = w;
     data["stats:v1"] = { t: 5, v: before() };
     stats.load();
-    stats.data.titles.tt1.s += 300;
     stats.data.titles.tt3 = title(302, "New");
-    stats.veraCutover("v1", "2026-12-20", "tt1", 300);
+    const then = stats.veraBefore("v1");
+    stats.data.titles.tt1.s += 300;
+    stats.data.titles.tt4 = title(900, "Played before the first save");
+    stats.veraCutover("v1", "2026-12-20", then);
     const old = { day: "2026-12-20", titles: { tt1: { n: "Film", type: "movie", s: 4000 }, tt2: { n: "Film", type: "movie", s: 500 }, tt3: { n: "New", type: "movie", s: 302 } } };
+    assert.equal(stats.veraBefore("v1"), null, "nobody asks again");
     const plain = (value) => JSON.parse(JSON.stringify(value));
     assert.deepEqual(plain(data["stats:v1"].v.old), old);
-    assert.deepEqual(plain(data[`statsShare:v1_${DEVICE}`].v.old), old);
+    assert.deepEqual(plain(data[`statsShare:v1_${DEVICE}`].v.old), { ...old, titles: { tt1: { s: 4000 }, tt2: { s: 500 }, tt3: { s: 302 } } }, "their names are in the list next to it");
     stats.data.titles.tt1.s += 5000;
-    stats.veraCutover("v1", "2026-12-25", "tt1", 5000);
+    stats.veraCutover("v1", "2026-12-25", { tt1: { n: "Film", type: "movie", s: 9000 } });
     stats.unsaved = 5000;
     stats.flush();
     assert.deepEqual([plain(data["stats:v1"].v.old), data["stats:v1"].v.titles.tt1.s], [old, 9300], "it never moves, and today's page counts on");
@@ -275,14 +282,14 @@ describe("the first line of the diary: the old stats keep what was before it", (
     const w = windowsApp(t), { stats, data } = w;
     data["stats:v2"] = { t: 5, v: before() };
     stats.load();
-    stats.veraCutover("v2", "2026-12-20", "tt2", 490);
-    assert.deepEqual(Object.keys(data["stats:v2"].v.old.titles), ["tt1"], "ten seconds are only the two counting differently");
+    stats.veraCutover("v2", "2026-12-20", stats.veraBefore("v2"));
+    assert.deepEqual(Object.keys(data["stats:v2"].v.old.titles), ["tt1", "tt2"]);
     assert.equal(data["stats:v2"].v.titles.tt2.s, 500);
-    stats.veraCutover("v1", "2026-12-20", "tt9", 300);
+    stats.veraCutover("v1", "2026-12-20", stats.veraBefore("v1"));
     assert.deepEqual([JSON.stringify(stats.data.old), !!data[`statsShare:v1_${DEVICE}`]], ['{"day":"2026-12-20","titles":{}}', false], "nothing to share yet");
     stats.veraForget("v1", { everywhere: true });
     assert.equal(stats.data.old, undefined);
-    stats.veraCutover("v1", "2026-12-22", "tt9", 300);
+    stats.veraCutover("v1", "2026-12-22", null);
     assert.equal(stats.data.old.day, "2026-12-22");
   });
 
@@ -291,8 +298,11 @@ describe("the first line of the diary: the old stats keep what was before it", (
     for (let i = 0; i < 400; i++) many.titles[`tt${1000 + i}`] = { ...title(1000 + i, "\u6620".repeat(80)), p: "p".repeat(300) };
     data["stats:v1"] = { t: 5, v: many };
     stats.load();
-    stats.veraCutover("v1", "2026-12-20", "tt1", 300);
+    stats.share(stats.data, true, "v1");
+    const others = Object.keys(data[`statsShare:v1_${DEVICE}`].v.titles).length;
+    stats.veraCutover("v1", "2026-12-20", stats.veraBefore("v1"));
     const shared = data[`statsShare:v1_${DEVICE}`].v;
+    assert.equal(Object.keys(shared.titles).length, others, "today's page on the other devices has as many titles as before");
     assert.ok(new TextEncoder().encode(JSON.stringify(shared)).length <= 40000);
     assert.ok(Object.keys(shared.old.titles).length > 10 && shared.old.titles.tt1, "the most watched ones first");
   });
