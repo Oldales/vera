@@ -1,11 +1,16 @@
 package com.notdxbi.dxbi.tv.phone.ui.stats
 
-import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.text.format.DateFormat
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.notdxbi.dxbi.tv.diagnostics.VeraLab
 import com.notdxbi.dxbi.tv.phone.ui.StatsClock
@@ -28,7 +33,25 @@ internal fun rememberStatsClock(): StatsClock {
     }
 }
 
-internal fun statsOnline(context: Context): Boolean = runCatching {
-    val network = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    network.getNetworkCapabilities(network.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-}.getOrDefault(true)
+/** Whether there is internet. [back]: it was gone and is there again, so what the other devices have can be asked for */
+@Composable
+internal fun rememberStatsOnline(back: () -> Unit): Boolean {
+    val network = LocalContext.current.getSystemService(ConnectivityManager::class.java) ?: return true
+    fun there(it: NetworkCapabilities?) = it?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    var online by remember(network) { mutableStateOf(runCatching { there(network.getNetworkCapabilities(network.activeNetwork)) }.getOrDefault(true)) }
+    DisposableEffect(network) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(on: Network, can: NetworkCapabilities) { online = there(can) }
+            override fun onLost(on: Network) { online = false }
+            override fun onBlockedStatusChanged(on: Network, blocked: Boolean) { online = !blocked }
+        }
+        val registered = runCatching { network.registerDefaultNetworkCallback(callback) }.isSuccess
+        onDispose { if (registered) runCatching { network.unregisterNetworkCallback(callback) } }
+    }
+    var was by remember(network) { mutableStateOf(online) }
+    LaunchedEffect(online) {
+        if (online && !was) back()
+        was = online
+    }
+    return online
+}

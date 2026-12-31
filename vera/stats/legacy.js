@@ -328,17 +328,15 @@
       return s;
     },
 
-    // What Your stats shows (the panel here, and the phone app's own screen). [opts.weekStart]: the day the
-    // week starts on where the viewer lives (0 Sunday … 6 Saturday; Monday when not given)
-    summary(opts) {
+    // What Your stats shows on Windows and the web TV app (the panel here) and on the iPhone. A week starts on Monday
+    summary() {
       this.veraSyncViewer();
       const d = this.all(); // Vera: every device's (17b)
       const now = new Date();
       const thisYear = String(now.getFullYear());
       const today = dayKey(now);
       const weekStart = new Date(now);
-      const firstDay = opts && Number.isInteger(opts.weekStart) && opts.weekStart >= 0 && opts.weekStart <= 6 ? opts.weekStart : 1;
-      weekStart.setDate(now.getDate() - ((now.getDay() - firstDay + 7) % 7));
+      weekStart.setDate(now.getDate() - ((now.getDay() + 6) % 7));
       // Vera: the year Most watched, Top genres, Busiest day and the titles watched cover (`year`). A new year
       // starts out empty, so until January 15 it's last year's while that has titles in it
       const lastYear = String(now.getFullYear() - 1);

@@ -39,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -102,7 +101,7 @@ internal fun StatsTab(model: StatsModel, list: LazyListState, clock: StatsClock,
         if (!page.empty) statsParts(page, clock, goes)
         else item("empty") {
             // (nothing saved here and no internet: other devices may well have something)
-            if (!chips && !statsOnline(LocalContext.current)) StatsFailed(model::retry)
+            if (!rememberStatsOnline(model::retry) && !chips) StatsFailed(model::retry)
             else StatsEmpty("Nothing here yet", "Watch something for at least 5 minutes and it shows up here.")
         }
     }

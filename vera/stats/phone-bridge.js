@@ -1,11 +1,8 @@
-      // Your stats, for the app's own screen (null when Watch stats is off). Vera: [opts] from the Android app
-      // ({ v: 2, weekStart: 0 Sunday … 6 }): Watch stats off is { off: true }, so the screen can tell it from a
-      // call that failed (the iPhone app, which passes nothing, still gets null)
-      stats(opts) {
-        const v2 = !!(opts && opts.v >= 2);
-        if (!settings.watchStats) return v2 ? { off: true } : null;
+      // Your stats as the iPhone app still shows them (null when Watch stats is off). Android asks for statsV3
+      stats() {
+        if (!settings.watchStats) return null;
         stats.flush();
-        const x = stats.summary(v2 ? { weekStart: opts.weekStart } : undefined);
+        const x = stats.summary();
         return {
           year: x.year,
           since: stats.all().since || Date.now(),
