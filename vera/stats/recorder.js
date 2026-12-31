@@ -45,6 +45,9 @@ import { veraFinished } from "./finished.js";
 //     (store.js, Class), so the recorder calls store.reclassify after it, with "adult". The next save is "over" then. The
 //     entry keeps that the line was marked, so an app killed in between does it at the next flush or closeStale.
 //     Accepted: that viewing is then two lines on this device, with the time split between them, and counts as two.
+//   deleted(viewers, until = now) -> Promise<void>
+//                  Delete all, here or on another device: what is kept of sessions from before it goes too, with its titles.
+//                  What plays goes on in a new line.
 //   closeStale() -> Promise<void>
 //     At startup: closes open sessions older than JOIN_MS, by their last saved tick. Their entry stays for a day: Android can
 //     close Vera while a paused video waits in the background, and what is played after that goes on in the same line. Then it
@@ -141,11 +144,11 @@ export function createDiaryRecorder(host, parts) {
     return answer;
   };
   /** The line is over and playback isn't: a new one from here on. */
-  const startOver = async (id, one, alive) => {
+  const startOver = async (id, one, alive, after = one.start) => {
     const again = await parts.store.get(one.viewer, C.rawAgain(rawOf(one)));
     if (!alive()) return;
     if (again?.adult === "adult") one.title = "adult";
-    const start = Math.max(host.now(), one.start + 1);
+    const start = Math.max(host.now(), after + 1);
     Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false });
     await parts.store.saveSession(id, one);
   };
@@ -329,6 +332,18 @@ export function createDiaryRecorder(host, parts) {
           } else if (age > DAY) await parts.store.saveSession(id, null);
         }
         if (alive()) checkPending(alive).catch((error) => host.log("diary: the lines without a class:", error?.name));
+      });
+    },
+    deleted(viewers, until = host.now()) {
+      return then(async (_at, alive) => {
+        const kept = new Map(await parts.store.sessions());
+        for (const [id, one] of open) kept.set(id, one);
+        for (const [id, one] of kept) {
+          if (!alive()) return;
+          if (!viewers.includes(one.viewer) || one.start > until) continue;
+          if (open.has(id) && !one.closed && !one.retry) await startOver(id, one, alive, until);
+          else await forget(id);
+        }
       });
     },
     idle() { return told; },

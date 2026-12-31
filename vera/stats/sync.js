@@ -171,7 +171,10 @@ export function createDiarySync(host, parts) {
       }
       // (Delete all on another device takes this one's old stats along: legacy.js, only what they counted before it)
       const skew = await meta("skew", 0);
-      if (isCurrent(snapshot)) for (const { viewer, deletedAt } of viewers) if (deletedAt) host.stats().veraForget(viewer, { until: deletedAt - skew });
+      if (isCurrent(snapshot)) for (const { viewer, deletedAt } of viewers) if (deletedAt) {
+        host.stats().veraForget(viewer, { until: deletedAt - skew });
+        parts.recorder.deleted([viewer], deletedAt - skew);
+      }
       return done;
     }
     return broken();

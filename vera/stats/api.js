@@ -64,6 +64,7 @@ export function createVeraStats(host) {
       const viewer = host.viewers().current().id, family = await parts.store.family(viewer);
       if (!(await parts.store.deleteAll(viewer))) return { ok: false, reason: "storage" };
       for (const id of family) host.stats().veraForget(id, { everywhere: true });
+      await parts.recorder.deleted(family);
       return { ok: true };
     },
     async statsRemoveImport() { return off(); },
