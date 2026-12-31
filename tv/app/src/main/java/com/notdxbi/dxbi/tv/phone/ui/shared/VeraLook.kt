@@ -169,6 +169,8 @@ object VeraTokens {
     /** Over the screen while the bar's profile capsule is open */
     val BarDim = Color.Black.copy(alpha = .35f)
     val Destructive = Color(0xFFF05252)
+    /** The button that deletes for good, filled: white words on it */
+    val DestructiveFill = Color(0xFFC93A3A)
     val DestructiveSurface = Color(0x24F05252)
     val DestructiveSoft = Color(0xFFFCA5A5)
     val DestructiveBadge = Color(0xFF8C1D24)

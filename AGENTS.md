@@ -71,6 +71,15 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
 - `vera/bridge/contract.js` is checked against Android `Bridge.kt` and iOS `Page.swift`. Playback handoff runs over the
   single `vera/bridge/playback-session.js` state machine.
+- **The watch diary** (`vera/stats/`, `WatchDiarySpec.lean`) keeps a line for every playback of five minutes or more, on the
+  device first (`store.js`: IndexedDB, one per account) and along with `/sync` (`sync.js`, never a timer of its own). A player only
+  tells `vera/bridge/playback/diary.js`: started, progress, closed, with the time it really played (`veraNativePlayedMs`).
+  Every other rule (`contract.js` has them) sits in `rows.js`, `recorder.js` and `plays.js`. Each file gets `(host, parts)` from
+  `vera/stats/manifest.mjs`, which also says where it goes in the plugin; read a host value when it's used, never while the
+  plugin loads. Only a line whose title and stream are known not to be 18+ leaves the device. `import.js` makes estimated lines
+  from the Stremio library, once per viewer (its markers are on the server too); `summary.js`, `history.js` and `story.js` only count
+  what they're given, with no clock or network of their own. The old numbers (`legacy.js`) go on
+  beside it, and *Your stats* still shows those.
 - **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
   (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
   it, after the last `await`. That answer is there at once: the write is dropped only when the core is known to be on
@@ -209,7 +218,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
   merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
-  the typed words through `Title.searchName`. Continue Watching resumes a split as saved; Library opens the merged show
+  the typed words through `Title.searchName`. The watch diary has the same rule in
+  `vera/stats/series-merge.js`: change both, `verdicts.json` has the answers of the two. Continue Watching resumes a split as saved; Library opens the merged show
   at the saved episode. Nothing is written to the account.
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
@@ -546,7 +556,7 @@ the same so installed apps keep updating.
 - **Sync (`tools/profile-sync/`):** Cloudflare Worker + D1 for profiles, settings, moods, watch stats, Share your setup
   and encrypted key sync. Before changing sync request headers, body fields, D1 queries, or adding version/platform
   counts, read [tools/profile-sync/README.md](tools/profile-sync/README.md) (an account is one row of `sync_accounts` and a
-  save writes only that row: `SyncStoreSpec.lean`; the watch diary, not live yet, is packed into few rows: `DiaryStoreSpec.lean`; keep client requests CORS-simple via
+  save writes only that row: `SyncStoreSpec.lean`; the watch diary is packed into few rows: `DiaryStoreSpec.lean`; keep client requests CORS-simple via
   `text/plain` JSON body fields and keep any aggregate counts out of D1); what it stores is in [PRIVACY.md](PRIVACY.md).
 - **Catalog (`tools/catalog-builder/`, `tools/catalog-worker/`):** the multi-database catalog behind Browse, Highest
   Rated, Hidden Gems, Collections and vector Moods, plus daily static edge shards (`vera-catalog-static`,

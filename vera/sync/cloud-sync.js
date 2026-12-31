@@ -679,6 +679,9 @@
       if (!this.on() || this.busy || Date.now() - this.lastTry <= 15000 || !this.due(moment)) return;
       this.run();
     },
+    // The watch diary (vera/stats/sync.js) goes with the sync that watching makes: since when some of it waits, or null
+    diaryWaiting() { return typeof veraStats !== "undefined" ? veraStats.diaryWaiting() : null; },
+    diaryWaits() { if (this.auth() && this.on()) this.schedule(); },
     // What Stremio's page tells its core of the player (every app's player goes through it)
     observe(a, model) {
       const was = this.playing(), now = Date.now();
@@ -690,7 +693,7 @@
         else if (action === "TimeChanged") this.player = { ...this.player, at: now };
       }
       // (paused or closed: what waited for that goes soon)
-      if (was && !this.playing() && this.dirty.size && this.on()) this.schedule();
+      if (was && !this.playing() && (this.dirty.size || this.diaryWaiting()) && this.on()) this.schedule();
     },
 
     QUEUE: "vera.syncQueue:",
@@ -785,7 +788,8 @@
       if (!raw || !Array.isArray(raw.list)) return [];
       const removed = new Set(Array.isArray(raw.removed) ? raw.removed : []);
       const sure = new Set(ids.filter((id) => removed.has(id) && !here.has(id)));
-      const own = /^(homeLayout|hidden|cwDismissed|avatarPhoto|veraMoods|forYou|libraryCategories|progress):([\w-]{1,40})$/;
+      if (sure.size && typeof veraStats !== "undefined") veraStats.viewersPurged([...sure]);
+      const own = /^(homeLayout|hidden|statsHidden|cwDismissed|avatarPhoto|veraMoods|forYou|libraryCategories|progress):([\w-]{1,40})$/;
       const cleared = [];
       for (const k of Object.keys(store.data)) {
         const e = store.data[k];
@@ -818,14 +822,18 @@
     sendAt() {
       const others = this.others(), playing = this.playing(), now = Date.now();
       let at = null;
+      const goes = ({ first, last }, wait, from = 0) => {
+        if (wait === null) return;
+        const t = Math.max(from, Math.min(last + wait * 1000, first + syncPace.atMost(wait) * 1000));
+        if (at === null || t < at) at = t;
+      };
       for (const k of this.dirty) {
         if (this.held(k)) continue;
         if (!this.waiting.has(k)) this.waiting.set(k, { first: now, last: now });
-        const { first, last } = this.waiting.get(k), wait = syncPace.wait(syncPace.kind(k), others, playing);
-        if (wait === null) continue;
-        const t = Math.min(last + wait * 1000, first + syncPace.atMost(wait) * 1000);
-        if (at === null || t < at) at = t;
+        goes(this.waiting.get(k), syncPace.wait(syncPace.kind(k), others, playing));
       }
+      const diary = this.diaryWaiting();
+      if (diary) goes(diary, syncPace.wait("watching", others, playing), diary.retryAt);
       if (at === null) return null;
       // (what a run left behind, whatever stopped it, waits as a new change does: never one run after another.
       // Proved in SyncPaceSpec.lean: runs_apart)
@@ -838,12 +846,16 @@
       const at = soon ? Math.max(Date.now() + 2000, this.retryAt) : this.sendAt();
       if (at === null) return;
       // (played on meanwhile: it waits again)
-      this.timer = setTimeout(() => { if (soon || (this.sendAt() ?? 0) <= at) this.run(); else this.schedule(); }, Math.max(0, at - Date.now()));
+      this.timer = setTimeout(() => {
+        const now = this.sendAt();
+        if (soon || (now !== null && now <= at)) this.run();
+        else this.schedule();
+      }, Math.max(0, at - Date.now()));
     },
     // Whether going to the back sends what waits: all but what Vera makes by itself on an account's only device
     worthSending() {
       const others = this.others();
-      return [...this.dirty].some((k) => !this.held(k) && syncPace.wait(syncPace.kind(k), others, false) !== null);
+      return !!this.diaryWaiting() || [...this.dirty].some((k) => !this.held(k) && syncPace.wait(syncPace.kind(k), others, false) !== null);
     },
 
     // Another account on this device (or none): its viewers replace the last one's, never the other way round.
@@ -935,7 +947,9 @@
     // with a marker is an account's (a cold start that doesn't see the account yet doesn't make it a guest's).
     GUEST_MARK: "vera.guestData",
     noteGuest() {
-      if (!this.local("dxbi.syncAccount")) this.local(this.GUEST_MARK, "1");
+      if (this.local("dxbi.syncAccount")) return;
+      this.local(this.GUEST_MARK, "1");
+      if (typeof veraStats !== "undefined") veraStats.accountReady();
     },
 
     // Vera (Step 0.1 transition): pin the active private vera-sync endpoint on devices that have already
@@ -1020,6 +1034,7 @@
       if (typeof veraShare !== "undefined" && veraShare && typeof veraShare.resetForEndpoint === "function") {
         veraShare.resetForEndpoint();
       }
+      if (typeof veraStats !== "undefined") veraStats.endpointChanged();
     },
 
     // Proved in vera/proofs/SyncEndpointSpec.lean (reconcileEndpoint):
@@ -1062,10 +1077,12 @@
           accountSession.bumpEpoch();
         }
         clearTimeout(this.timer);
+        if (typeof veraStats !== "undefined") veraStats.syncToggled(false);
         return;
       }
       if (this.on()) {
         this.retryAt = 0;
+        if (typeof veraStats !== "undefined") veraStats.syncToggled(true);
         this.schedule(true);
       }
     },
@@ -1074,6 +1091,11 @@
     // Proved in vera/proofs/ProfileIsolationSpec.lean (decideAct). Returns true when the last account's (or the
     // guest's) data was forgotten.
     reconcileAccount() {
+      const forgotten = this.reconcileMarker();
+      if (typeof veraStats !== "undefined" && this.auth()?.id === this.local("dxbi.syncAccount")) veraStats.accountReady();
+      return forgotten;
+    },
+    reconcileMarker() {
       const auth = this.auth();
       if (!auth) { this.signedOutKey = ""; this.signedOutUntil = 0; this.noteGuest(); return false; }
       if (this.isSignedOutKey(auth.key)) return false;
@@ -1207,7 +1229,7 @@
       if (!auth || this.rejectedKey === auth.key || this.isSignedOutKey(auth.key)) return;
       if (this.signedOutKey && auth.key !== this.signedOutKey) { this.signedOutKey = ""; this.signedOutUntil = 0; }
       if (Date.now() < this.retryAt && !keepalive) {
-        if (this.dirty.size) this.schedule(); // (its timer was just cleared: it goes once the wait is over)
+        if (this.dirty.size || this.diaryWaiting()) this.schedule(); // (its timer was just cleared: it goes once the wait is over)
         return;
       }
       this.busy = true;
@@ -1221,6 +1243,7 @@
       let epoch = accountSession.epoch;
       const stillHere = () => this.auth()?.id === auth.id && this.local("dxbi.syncAccount") === auth.id && accountSession.epoch === epoch && this.activeEndpoint() === reqEndpoint;
       let attempted = [];
+      let diary = null, diaryAnswer = null; // the watch diary's part of the request, and of the answer (null: none came)
       try {
         // Vera (REV 194): the same account check as everywhere else (another account's data, or a guest's, is
         // forgotten first: never sent as this account's). A Stremio profile's own id is the same account.
@@ -1314,7 +1337,10 @@
         }
         // pack: this app can unpack. share: the answer says whether anything is shared with this account (veraShare.heard)
         const shares = typeof veraShare !== "undefined" && typeof veraShare.heard === "function", shareTurn = shares ? veraShare.turn : 0;
-        const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}) });
+        // (it only goes along: a diary that can't be read doesn't keep the rest from going)
+        try { if (typeof veraStats !== "undefined") diary = await veraStats.diaryAlong(); } catch (err) { log("diary: not along with a sync", err?.message); }
+        if (!stillHere()) { requeue(); return; }
+        const body = JSON.stringify({ since: Number(this.local(sinceKey)) || 0, entries: encoded, protocol: 2, partial: true, ...(canPack ? { pack: 1 } : {}), ...(shares ? { share: 1 } : {}), ...(diary ? { diary } : {}) });
         let r;
         try {
           r = await workerTransport.post("/sync", {
@@ -1392,6 +1418,7 @@
           return;
         }
         const answer = await r.json().catch(() => ({}));
+        diaryAnswer = answer.diary;
         if (!stillHere()) { requeue(); return; } // (what it refused isn't noted yet)
         this.heardTime(answer.now);
         this.noteService(answer, reqEndpoint);
@@ -1472,11 +1499,12 @@
         }
         this.busy = false;
         this.ranAt = Date.now();
+        if (diary) veraStats.diaryHeard(diary, diaryAnswer); // (whatever came of it, and nothing waits for it)
         if (this.local("dxbi.syncAccount") === auth.id) this.saveQueue(); // (Vera, REV 195)
         ran();
         for (const k of this.waiting.keys()) if (!this.dirty.has(k)) this.waiting.delete(k); // (it went)
         // (REV 195: one held back as too big alone doesn't bring the next run on)
-        if ([...this.dirty].some((k) => !this.held(k))) this.schedule();
+        if ([...this.dirty].some((k) => !this.held(k)) || this.diaryWaiting()) this.schedule();
       }
     },
 
@@ -1509,6 +1537,7 @@
     // One id for one person: everything saved under the old id moves to the kept one
     rekey(aliases) {
       if (typeof watchParty !== "undefined") watchParty.rekey(aliases);
+      if (typeof veraStats !== "undefined" && Object.keys(aliases).length) veraStats.viewersMerged({ ...aliases });
       // (each replaced id and whose it is now, for a video still open in mpv or VLC: veraWatching)
       if (typeof viewers !== "undefined") {
         const was = Object.entries(viewers.veraWas || {}).map(([from, to]) => [from, aliases[to] || to]);
@@ -1530,7 +1559,7 @@
           // Vera (REV 151): strip base on rekey (vb's base is not va's), and union existing hidden:* arrays
           const { base: _dropBase, ...moved } = store.data[k];
           const existing = store.data[target];
-          if (/^hidden:/.test(target) && existing && Array.isArray(existing.v) && Array.isArray(moved.v)) {
+          if (/^(hidden|statsHidden):/.test(target) && existing && Array.isArray(existing.v) && Array.isArray(moved.v)) {
             const merged = syncMerge.titles([], existing.v, moved.v, moved.t > existing.t);
             const changed = !syncMerge.same(merged, existing.v);
             const nextT = changed
@@ -1598,6 +1627,8 @@
             if (x && x.id && (Number(x.kids) > 0 || Number(x.maxAge) > 0) && store.get(`adultContent:${x.id}`, null) != null) store.set(`adultContent:${x.id}`, null);
           }
           const kept = this.keep(key, e, before, merged.value, syncMerge.shared);
+          const { list: there, veraOver = [], veraOutside = [] } = merged.value;
+          if (typeof veraStats !== "undefined") veraStats.viewersSeen([...there, ...veraOver, ...veraOutside].map((x) => x.id));
           if (party) party.synced(aliases[was] || was); // (the viewer in a party may be gone)
           if (!kept) continue;
         } else if (key === "libraryOwners" && e.v && typeof e.v === "object") {
@@ -1622,7 +1653,7 @@
         } else if (base && Array.isArray(base.v) && Array.isArray(before) && Array.isArray(e.v)) {
           // Vera: kidsAllow, hidden:<viewer> (a base at 0, dropBases: what the other device has counts as known)
           if (!this.keep(key, e, before, syncMerge.titles(base.t ? base.v : [...base.v, ...e.v], before, e.v, newer), undefined, key !== e.k)) continue;
-        } else if ((key === "kidsAllow" || /^hidden:/.test(key)) && Array.isArray(before) && Array.isArray(e.v) && (key !== e.k || this.dirty.has(key) || !!(sent && sent.has(key)))) {
+        } else if ((key === "kidsAllow" || /^(hidden|statsHidden):/.test(key)) && Array.isArray(before) && Array.isArray(e.v) && (key !== e.k || this.dirty.has(key) || !!(sent && sent.has(key)))) {
           // Vera (REV 151): aliased incoming key (key !== e.k) or behind echo of an unbased edit (b=0);
           // merge against [] and re-queue. Plain receives without base fall through below so newer server
           // removals or null deletions stick.

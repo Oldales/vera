@@ -59,7 +59,7 @@ internal val SECTIONS = listOf(
         Group("AI", listOf("veraAiModel", "veraAiRerank", "veraAiBillboard", "veraAiPosterCheck", "veraAiStreamCheck", "look.searchAi")),
         Group("Similar story & taste", listOf("veraVectorMoods", "veraVectorMoreLike", "veraVectorForYou"))),
     Section("Privacy & sync", VeraUiIcons.Lock, "Cloud sync, sync server, problem logs, delete my data",
-        Group(null, listOf("profileSync", "go.syncServer", "watchStats", "veraProblemLog")),
+        Group(null, listOf("profileSync", "go.syncServer", "watchStats", "go.deleteHistory", "veraProblemLog")),
         Group("Your data", listOf("go.deleteData"))),
 )
 
@@ -118,6 +118,7 @@ internal val SHORT = mapOf(
     "go.customise" to "Order and hide Home's rows",
     "go.libraryCategories" to "Order, rename and delete categories",
     "go.syncServer" to "Built-in default, custom self-hosted URL, or local-only",
+    "go.deleteHistory" to "Start your stats and History again for this profile",
     "go.deleteData" to "Everything the sync server keeps for your account",
     "go.syncVault" to "Off: each device keeps its own keys",
     "go.forgetSpeeds" to "Start fresh: learn each network again from your next videos",

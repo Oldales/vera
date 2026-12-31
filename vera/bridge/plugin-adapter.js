@@ -222,7 +222,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
       const dx = window.__dxbi;
       if (window.__dxbiEngine && dx && dx.statsPlayed) dx.statsPlayed(seconds);
     },
-    // The watch diary's input (vera/stats/recorder.js). Nothing calls these yet
+    // The watch diary's input (vera/stats/plays.js)
     diaryStart: (session) => { window.__dxbi?.diaryStart?.(session); },
     diaryProgress: (tick) => { window.__dxbi?.diaryProgress?.(tick); },
     diaryClose: (end) => { window.__dxbi?.diaryClose?.(end); },

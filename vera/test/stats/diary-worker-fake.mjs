@@ -2,10 +2,12 @@
 // and tested before the Worker's side exists. It is a stand-in, not the rule: its merge is a small copy of
 // WatchDiarySpec's (join, then norm), and the spec with vera/stats/merge.js decide whenever they differ. It keeps the lines
 // the way the Worker does (DiaryStoreSpec): the ones changed last by themselves, the rest in parts that go out as they are
-// stored, old copies included, and what is done to every line reaches a part later. It has no rate limits.
+// stored, old copies included, and what is done to every line reaches a part later. It has no rate limits, and no limit for
+// one part (PART_LINES).
 //
 //   const server = createDiaryFake({ now: () => clock, maxLines, sideRows, recentLines, pullBytes, tidy, salt });
 //       pullBytes: 0           one part an answer
+//       openParts: 1           the lines of so many parts are taken from one upload, the others are "later"
 //       tidy(part)             instead of the Worker's own rule: called for every part after every save, "close" moves the
 //                              recent lines of that part into it, "catch up" does the jobs it has waiting
 //   server.fetch(url, init)            what the client's transport gets as fetch; the account is the Authorization key
@@ -29,7 +31,7 @@ const later = (order) => (a, b) => {
 };
 const INFO = ["name", "duration", "year", "runtime", "cast", "directors", "genres"];
 const newerSession = later((l) =>
-  [l.serverEditedAt, l.editedBy || l.device, l.serverEnd, l.seconds, l.finished, JSON.stringify(INFO.map((key) => l[key] ?? null))]);
+  [l.serverEditedAt, l.editedBy || l.device, l.end, l.seconds, l.finished, JSON.stringify(INFO.map((key) => l[key] ?? null)), l.serverEnd]);
 const newerOpinion = later((l) => [l.serverOpinionAt, l.opinion === "", l.opinionBy || l.device, l.opinion === "like"]);
 const newerDelete = later((l) => [l.serverDeletedAt]);
 const OPINION_FIELDS = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt"];
@@ -48,6 +50,7 @@ function join(a, b, cutOf) {
   const base = session || opinion || gone;
   const out = { ...without(base, [...OPINION_FIELDS, ...DELETE_FIELDS]), ...only(opinion || {}, OPINION_FIELDS), ...only(gone || {}, DELETE_FIELDS) };
   if (opinion && !out.opinionBy && opinion.device !== out.device) out.opinionBy = opinion.device;
+  if (out.opinionBy === out.device) delete out.opinionBy;
   // The start accepted first; 0 is none
   if (!contract.isTombstone(out)) {
     out.serverStart = Math.min(...[a, b].map((line) => line.serverStart || Infinity));
@@ -85,12 +88,15 @@ const text = (line) => JSON.stringify(Object.entries(line).filter(([key]) => key
 const unchanged = (a, b) => text(a) === text(b);
 const isViewer = (id) => typeof id === "string" && /^[\w-]{1,40}$/.test(id);
 const count = (copies) => copies.reduce((sum, copy) => sum + copy.lines.length, 0);
-// As vera/sync/pack.js packs a value
-const pack = (copies) => ({ $z: deflateSync(JSON.stringify(copies)).toString("base64") });
+// As vera/sync/pack.js packs a value: a short one stays as it is
+const pack = (copies) => {
+  const json = JSON.stringify(copies);
+  return json.length < 1024 ? copies : { $z: deflateSync(json).toString("base64") };
+};
 
 export function createDiaryFake({
   now = Date.now, maxLines = NUMBERS.LINES, sideRows = NUMBERS.SIDE_ROWS, recentLines = NUMBERS.RECENT_LINES,
-  pullBytes = NUMBERS.PULL_BYTES, tidy = null, salt = "salt",
+  pullBytes = NUMBERS.PULL_BYTES, openParts = NUMBERS.PARTS, tidy = null, salt = "salt",
 } = {}) {
   const accounts = new Map();
   const requests = [];
@@ -179,7 +185,10 @@ export function createDiaryFake({
     // A line put with the others of its id
     const put = (lines, line, cuts) => {
       const i = lines.findIndex((one) => one.viewer === line.viewer);
-      return i < 0 ? [...lines, strip(line)] : lines.with(i, strip(join(lines[i], line, cuts)));
+      if (i < 0) return [...lines, strip(line)];
+      // (the first start of the two can be from before the Delete all)
+      const one = strip(join(lines[i], line, cuts));
+      return lines.with(i, contract.isTombstone(one) ? one : strip(one, cuts(madeOf(one))));
     };
     const restores = (viewer) => ["hidden", "deleted"].includes(account.viewers.get(viewer)?.state);
 
@@ -201,13 +210,16 @@ export function createDiaryFake({
         if (!Array.isArray(body.lines) || body.lines.length > NUMBERS.UPLOAD_LINES) return null;
         const prev = account.seq;
         const results = body.lines.map((line) => ({ id: line?.id, viewer: line?.viewer }));
-        const good = [];
+        const good = [], open = new Set();
         body.lines.forEach((sent, i) => {
           const refuse = (reason) => Object.assign(results[i], { status: "rejected", reason });
           const checked = contract.validateLine(sent, { upload: true });
           if (!checked.ok) return refuse(checked.reason);
           const viewer = kept(sent.viewer);
           if (account.viewers.get(viewer)?.state === "deleted") return refuse(REJECT.VIEWER_DELETED);
+          const part = contract.partOf(sent.id);
+          if (!account.recent.has(sent.id) && !open.has(part) && open.size >= openParts) { results[i].status = "later"; return undefined; }
+          if (!account.recent.has(sent.id)) open.add(part);
           const first = read(account, sent.id).lines.find((line) => line.viewer === viewer)?.serverStart;
           const line = { ...contract.stamped(sent, { sentAt: body.sentAt, now: time, first }), viewer };
           if (viewer !== sent.viewer && !contract.isTombstone(sent)) line.madeUnder = sent.viewer;
@@ -217,6 +229,7 @@ export function createDiaryFake({
           const left = strip(line, contract.isTombstone(sent) ? 0 : wiped);
           if (!left) return refuse(REJECT.BEFORE_DELETE);
           good.push([left, results[i], sent]);
+          return undefined;
         });
         // Only a line that is new here can be one too many. (The count is always right here: contract.js, LINES)
         const changed = new Map();

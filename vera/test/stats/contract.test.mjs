@@ -11,6 +11,7 @@ import { STATS_BLOCKS, STATS_WORKER_FILES, statsAllJsFiles } from "../../stats/m
 import { veraDiaryMerge } from "../../stats/merge.js";
 import { veraSeriesMerge } from "../../stats/series-merge.js";
 import { repoRoot } from "../repo.mjs";
+import { diaryHost, dump } from "./diary-host.mjs";
 
 const read = (rel) => readFileSync(join(repoRoot, rel), "utf8").replace(/\r\n/g, "\n");
 const T = Date.UTC(2026, 11, 20, 20);
@@ -377,44 +378,48 @@ describe("the diary's stubs", () => {
   // Reading anything at all from the plugin fails the test: no fetch, no IndexedDB, no settings
   const untouchable = new Proxy({}, { get(_, key) { throw new Error(`the stub used host.${String(key)}`); } });
 
-  test("every answer and edit is there and answers without touching anything", async () => {
+  test("every answer and edit is there, and those that aren't written yet answer without touching anything", async () => {
     const stats = createVeraStats(untouchable);
     const [answers, edits] = [STATS_DX_METHODS.answers, STATS_DX_METHODS.edits].map((list) => list.map((name) => name.replace("phone.", "")));
     for (const name of answers) {
       assert.equal(await stats[name]({ v: 3, id: "tt1", year: 2026 }), null, name);
       assert.equal(VERA_FILTERED_DX_METHODS.includes(`phone.${name}`), true, name);
     }
-    for (const name of edits) assert.deepEqual(await stats[name]({ id: "tt1" }), { ok: false, reason: "off" }, name);
+    for (const name of edits) if (name !== "statsDeleteAll") assert.deepEqual(await stats[name]({ id: "tt1" }), { ok: false, reason: "off" }, name);
     const rest = Object.keys(stats).filter((name) => !answers.includes(name) && !edits.includes(name));
     assert.deepEqual(rest.sort(), [
-      "accountReady", "accountSwitched", "diaryClose", "diaryProgress", "diaryStart", "endpointChanged", "flushDiary",
-      "syncToggled", "viewersMerged", "viewersPurged", "viewersSeen",
+      "accountReady", "accountSwitched", "diaryAlong", "diaryClose", "diaryHeard", "diaryProgress", "diaryStart", "diaryWaiting",
+      "endpointChanged", "flushDiary", "pageLoads", "pageVideo", "rated", "syncToggled", "viewersMerged", "viewersPurged", "viewersSeen",
     ]);
-    for (const name of rest) assert.equal(stats[name](), undefined, name);
   });
 
-  test("so does every module behind them", async () => {
-    let methods = 0;
-    for (const file of Object.values(STATS_BLOCKS).flat()) {
-      if (file.endsWith("/api.js")) continue;
-      for (const [name, make] of Object.entries(await import(`../../../${file}`))) {
-        if (!name.startsWith("create")) continue;
-        const module = make(untouchable, untouchable);
-        for (const [method, call] of Object.entries(module)) {
-          await call();
-          methods++;
-        }
-      }
-    }
-    assert.ok(methods > 40, `${methods} methods`);
+  test("Delete all: the diary first, then the old stats of every id that is this viewer", async () => {
+    const device = diaryHost({
+      now: () => 1000, viewers: () => ({ current: () => ({ id: "main" }) }), cloudSync: () => null, search: () => ({ isKidsViewer: () => true }),
+      adultTitleClass: () => "clean", streamAdultMarked: () => false,
+    }), forgot = [];
+    device.host.stats = () => ({ device: () => "phone", veraBefore: () => null, veraForget: (id, how) => forgot.push([id, how]) });
+    const stats = createVeraStats(device.host);
+    const until = async (done) => { for (const end = Date.now() + 5000; !done(await dump(device.databases)); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, String(done)); };
+    stats.viewersMerged({ kid: "main" });
+    await until((now) => now?.meta.has("alias:kid"));
+    const path = { type: "movie", id: "tt1" };
+    stats.diaryStart({ playbackId: "p1", viewer: "kid", selected: { stream: {}, streamRequest: { path }, metaRequest: { path } }, meta: null });
+    stats.diaryClose({ playbackId: "p1", timeMs: 5000, durationMs: 6000000, playedMs: 5000, finished: false, retry: true });
+    await until((now) => now.meta.get("open:p1")?.retry);
+    assert.deepEqual(await stats.statsDeleteAll(), { ok: true });
+    assert.deepEqual(forgot, [["main", { everywhere: true }], ["kid", { everywhere: true }]]);
+    const { meta } = await dump(device.databases);
+    assert.deepEqual([...meta.keys()].filter((key) => key.startsWith("open:")), []);
+    assert.deepEqual(meta.get("outbox").filter((op) => op.op === "deleteAll").map((op) => op.viewers), [["main", "kid"]]);
+    device.without();
+    stats.accountSwitched();
+    forgot.length = 0;
+    assert.deepEqual([await stats.statsDeleteAll(), forgot], [{ ok: false, reason: "storage" }, []], "nothing goes when the diary couldn't");
+    await stats.accountSwitched();
   });
 
-  test("the pure rules change nothing", () => {
-    assert.equal(veraDiaryMerge.mergeLines(LINE, { ...LINE, seconds: 1 }), LINE);
-    assert.equal(veraDiaryMerge.asOne("main", [LINE, { ...LINE, viewer: "kid" }], 0), LINE);
-    assert.equal(veraDiaryMerge.asOne("main", [], 0), null);
-    assert.equal(veraDiaryMerge.overlaps(LINE, LINE), false);
-    assert.deepEqual(veraDiaryMerge.countOnce([LINE, LINE]), [LINE, LINE]);
+  test("the pure rules of split series change nothing", () => {
     assert.equal(veraSeriesMerge.judge({}, {}), null);
     assert.equal(veraSeriesMerge.isParentCandidate("a", 1, "a", 1), false);
     assert.equal(veraSeriesMerge.parentVideoFor(null, "tt1:1:1"), "tt1:1:1");

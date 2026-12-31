@@ -38,6 +38,8 @@
     diaryStart: (session) => veraStats.diaryStart(session),
     diaryProgress: (tick) => veraStats.diaryProgress(tick),
     diaryClose: (end) => veraStats.diaryClose(end),
+    // … and the calls of the app that its lookups wait for (vera/bridge/engine-rpc.js)
+    veraPageLoads: (method, work) => veraStats.pageLoads(method, work),
     // Vera: who's watching, for an external player on Windows (so outside the phone's and TV's own part below). It outlasts
     // a switch: turn counts the switches made here, profile and was tell a viewer whose id a sync replaced from another one
     veraWatching: () => { const v = viewers.current(); return { id: v.id, profile: v.stremioId || "", turn: viewers.veraTurn || 0, was: viewers.veraWas || {} }; },

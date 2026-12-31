@@ -3,6 +3,7 @@ import { createStatsImport } from "./import.js";
 import { createStatsLists } from "./lists.js";
 import { createStatsMetaFetch } from "./meta-fetch.js";
 import { createStatsOpinions } from "./opinions.js";
+import { createDiaryPlays } from "./plays.js";
 import { createDiaryQueue } from "./queue.js";
 import { createDiaryRecorder } from "./recorder.js";
 import { createSeriesMergeClient } from "./series-merge-client.js";
@@ -36,6 +37,7 @@ export function createVeraStats(host) {
   parts.store = createDiaryStore(host, parts);
   parts.metaFetch = createStatsMetaFetch(host, parts);
   parts.recorder = createDiaryRecorder(host, parts);
+  parts.plays = createDiaryPlays(host, parts);
   parts.queue = createDiaryQueue(host, parts);
   parts.sync = createDiarySync(host, parts);
   parts.series = createSeriesMergeClient(host, parts);
@@ -46,6 +48,8 @@ export function createVeraStats(host) {
   parts.story = createStatsStory(host, parts);
   parts.opinions = createStatsOpinions(host, parts);
   const off = () => ({ ok: false, reason: "off" });
+  // Without sync no answer of the server says when to copy a profile's likes
+  const copyLikes = () => { if (!parts.sync.state().on) parts.opinions.copyOnce(host.viewers().current().id); };
 
   return {
     // Answers
@@ -57,23 +61,47 @@ export function createVeraStats(host) {
     async statsDeleteLine(_lines) { return off(); },
     async statsSetOpinion(_change) { return off(); },
     async statsHide(_change) { return off(); },
-    async statsDeleteAll() { return off(); }, // store.deleteAll, then the old stats (PLAN, item 15)
+    // The diary, and the old stats with it, on every device (PLAN, item 15). What plays goes on in a new line
+    async statsDeleteAll() {
+      const viewer = host.viewers().current().id, family = await parts.store.family(viewer);
+      if (!(await parts.store.deleteAll(viewer))) return { ok: false, reason: "storage" };
+      for (const id of family) host.stats().veraForget(id, { everywhere: true });
+      await parts.recorder.deleted(family);
+      return { ok: true };
+    },
     async statsRemoveImport() { return off(); },
-    // The recorder's input (window.__dxbi.diaryStart …), and the save stats.flush() starts with
-    diaryStart(session) { parts.recorder.diaryStart(session); },
+    // What the players tell (window.__dxbi.diaryStart …: vera/bridge/playback/diary.js, and mpv or VLC on Windows), the page's
+    // own video on Windows (vera/stats/legacy.js), a like or dislike, and the save stats.flush() starts with
+    diaryStart(play) {
+      parts.plays.started(play);
+      copyLikes();
+    },
     diaryProgress(tick) { parts.recorder.diaryProgress(tick); },
     diaryClose(end) { parts.recorder.diaryClose(end); },
+    pageVideo(what, ...about) {
+      parts.plays[what](...about);
+      if (what === "opens") copyLikes();
+    },
+    rated(change) { parts.opinions.rated(change); },
     flushDiary() { parts.recorder.flush(); },
-    // From vera/sync/cloud-sync.js
+    // From vera/sync/cloud-sync.js. diaryWaiting: { first, last, retryAt } since when something waits to be sent, or null
+    diaryWaiting() { return parts.queue.waits(); },
+    diaryAlong() { return parts.sync.along(); },
+    diaryHeard(body, answer) { return parts.sync.heard(body, answer); },
     viewersSeen(ids) { parts.sync.viewersSeen(ids); },
     viewersPurged(ids) { parts.sync.viewersPurged(ids); },
     viewersMerged(aliases) { parts.sync.viewersMerged(aliases); },
     endpointChanged() { parts.sync.endpointChanged(); },
     syncToggled(on) { parts.sync.syncToggled(on); },
     accountReady() { parts.sync.accountReady(); },
+    // From the app's calls (vera/bridge/engine-rpc.js): lookups wait while Home or Search is loading
+    pageLoads(method, work) { parts.metaFetch.pageLoads(method, work); },
     // The account-switch hook: synchronous. What is queued goes before the store closes
     accountSwitched() {
       parts.queue.clear();
+      parts.plays.reset();
+      parts.recorder.reset();
+      parts.opinions.reset();
       parts.metaFetch.clear();
       parts.sync.reset();
       parts.imports.reset();
