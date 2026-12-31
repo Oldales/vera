@@ -1076,6 +1076,17 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
     assert.ok(!pc.cloudSync.vaultError);
   }));
 
+  test("a device that is nobody's is a guest's, and starts too; one that is still an account's waits for it", () => accounts(async (service, db, log) => {
+    for (const [marker, times] of [[null, 1], ["acc-1", 0]]) {
+      const it = spy(), pc = device("pc", { veraStats: it.veraStats }, service, log);
+      pc.signOut();
+      pc.cloudSync.local("dxbi.syncAccount", marker);
+      it.told.length = 0;
+      pc.cloudSync.noteGuest();
+      assert.equal(it.of("accountReady").length, times, String(marker));
+    }
+  }));
+
   test("it hears of viewers that merge, go and come back, of the account, and of Cloud sync", () => accounts(async (service, db, log) => {
     const it = spy();
     const pc = device("pc", { veraStats: it.veraStats }, service, log);

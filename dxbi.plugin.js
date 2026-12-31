@@ -20423,7 +20423,9 @@ const syncPack = {
     // with a marker is an account's (a cold start that doesn't see the account yet doesn't make it a guest's).
     GUEST_MARK: "vera.guestData",
     noteGuest() {
-      if (!this.local("dxbi.syncAccount")) this.local(this.GUEST_MARK, "1");
+      if (this.local("dxbi.syncAccount")) return;
+      this.local(this.GUEST_MARK, "1");
+      if (typeof veraStats !== "undefined") veraStats.accountReady();
     },
 
     // Vera (Step 0.1 transition): pin the active private vera-sync endpoint on devices that have already
@@ -29652,7 +29654,8 @@ function createDiaryQueue(host, parts) {
 //                          new server is a copy with the same salt. When its salt is another one, the first answer says so
 //                          and run() re-hashes once more. Operations go before lines, as always
 //   syncToggled(on)        Cloud sync switched. The /sync that goes then takes along what waited
-//   accountReady()         after every reconcileAccount(): once for an account, the sweep, and what waits from an earlier start
+//   accountReady()         after every reconcileAccount(), and when nobody is signed in and this device is no account's: once for
+//                          an account or a guest, what waits from an earlier start. For an account the sweep before it
 //   reset()                account switch: synchronous
 function createDiarySync(host, parts) {
   const C = veraDiaryContract, { ALONG_LINES, UPLOAD_LINES } = C.NUMBERS;
@@ -29954,12 +29957,12 @@ function createDiarySync(host, parts) {
     },
     accountReady() {
       const id = session().auth()?.id || "";
-      if (!id || swept === id) return;
-      swept = id;
+      if (swept === (id || "guest")) return;
+      swept = id || "guest";
       then(async (alive) => {
-        await parts.store.sweep();
+        if (id) await parts.store.sweep();
         if (alive()) await parts.recorder.closeStale();
-        if (alive()) await parts.queue.check();
+        if (alive() && id) await parts.queue.check();
         if (alive() && !on()) parts.opinions.copyOnce(host.viewers().current()?.id);
       });
     },
@@ -30342,7 +30345,7 @@ function createSeriesMergeClient(host, parts) {
 //
 // createStatsImport(host, parts)
 //   importTitles() -> Promise<{ added, done }>
-//     The current viewer, at most IMPORT_TITLES a run, carried on at the next launch. Asked for once the diary knows whether
+//     The current viewer, at most IMPORT_TITLES a launch, however often it is asked for, carried on at the next. Asked for once the diary knows whether
 //     another device did it: after a sync, or with Cloud sync off when the page opens. It reads viewerLibrary.raw(uid):
 //     with Stremio profiles on, only with a stremioId; without, raw() narrowed by viewerLibrary.mine(id). It starts
 //     only once Stremio's library has finished loading (veraSearch's libraryState and libraryOnItsWay), and an empty library
@@ -30351,13 +30354,13 @@ function createSeriesMergeClient(host, parts) {
 //     A film is one line. A series is one for each episode that Stremio has as watched, with the time of the whole series
 //     shared among them, when that is half of an episode or more for each. Else someone marked a season as watched, and it
 //     is one line for the title with the time it has, like a series whose episodes aren't known.
-//     A title whose details three runs couldn't get is a line without them: "legacy" and classPending, so the recorder looks
+//     A title whose details three launches couldn't get is a line without them: "legacy" and classPending, so the recorder looks
 //     again later. Offline counts for none: the run ends there. The lines of a series are chosen once and kept in the meta
 //     until they are written, so a run that ends halfway can't leave its episodes and a line for the whole title.
 //     A Remove ends it, here or, once the marker is pulled, on another device.
 //     It never writes over a row tombstone. The marker belongs to the viewer it ran for and doesn't move in a merge, so
 //     the kept viewer's own library is still imported. After a Delete all nothing is imported any more.
-//   imported(viewer) -> Promise<{ counted: line[], covered: line[] }>
+//   imported(viewer, rows?) -> Promise<{ counted: line[], covered: line[] }>      rows: store.lines, when it was read already
 //     The imported lines, as they are stored: counted are those that no "vera" line covers (History's banner and its list),
 //     covered the others. Both empty: nothing imported, or removed. A line covers an import of its title when both have the same
 //     video (veraDiaryContract.videoOf), or the import has no videoId and no episode, after parts.series put them under one
@@ -30367,7 +30370,7 @@ function createSeriesMergeClient(host, parts) {
 //   legacyDays(viewer) -> Promise<{ "YYYY-MM-DD": seconds }>
 //     Vera's old daily totals (stats and statsShare: legacy.js, veraOld) of all devices added up, of each only the days before
 //     its own first line, and none up to and with the day of the last Delete all.
-//   legacyLines(viewer) -> Promise<line[]>
+//   legacyLines(viewer, rows?) -> Promise<line[]>
 //     The old per-title totals as estimated lines, made while reading and never stored, as they were before each device's
 //     first line. Ids with a row tombstone are left out, and all titles of a device whose old stats began on the day of
 //     deletedAt or before it.
@@ -30391,6 +30394,7 @@ function createStatsImport(host, parts) {
   const TRIES = 3, AT_ONCE = 500, OLD_TITLES = "old-titles";
   const CINEMETA = "https://v3-cinemeta.strem.io/manifest.json";
   let era = 0, running = null, looking = false, asked = new Set();
+  let lookups = 0, failed = new Set(); // the import's, of this launch
   const removed = new Set();
 
   const live = (row) => !C.isTombstone(row);
@@ -30455,7 +30459,7 @@ function createStatsImport(host, parts) {
     const progress = { ...(await parts.store.meta(key)) }, rows = await parts.store.lines(viewer);
     if (!alive()) return no;
     let room = MOST_EPISODES - rows.filter((row) => row.source === "estimated" && row.episode != null).length;
-    let added = 0, lookups = 0;
+    let added = 0;
     const save = () => parts.store.setMeta(key, progress, alive);
     // (the marker: another device's Remove, or its import)
     const goesOn = async () => !(await parts.sync.marker(viewer, C.MARKERS.IMPORT)) && alive();
@@ -30482,6 +30486,7 @@ function createStatsImport(host, parts) {
         if (!(await write(id, Array.isArray(had) ? had : linesOf(item, null, room)))) return { added, done: false };
         continue;
       }
+      if (failed.has(id)) continue;
       if (lookups >= IMPORT_TITLES) break;
       lookups++;
       const meta = await parts.metaFetch.meta(item.type, id, { why: "import" });
@@ -30491,6 +30496,7 @@ function createStatsImport(host, parts) {
         continue;
       }
       if (!(await parts.metaFetch.json(CINEMETA, { why: "import" })) || !alive()) return { added, done: false };
+      failed.add(id);
       progress[id] = (had || 0) + 1;
       if (!(await save())) return { added, done: false };
     }
@@ -30557,8 +30563,8 @@ function createStatsImport(host, parts) {
       running = one;
       return one;
     },
-    async imported(viewer) {
-      const lines = (await parts.store.lines(viewer)).filter(live), seen = seenOf(lines.filter((row) => row.source === "vera"));
+    async imported(viewer, rows) {
+      const lines = (rows || await parts.store.lines(viewer)).filter(live), seen = seenOf(lines.filter((row) => row.source === "vera"));
       const out = { counted: [], covered: [] };
       for (const row of lines) if (row.source === "estimated") out[isCovered(row, seen) ? "covered" : "counted"].push(row);
       return out;
@@ -30586,7 +30592,7 @@ function createStatsImport(host, parts) {
       }
       return days;
     },
-    async legacyLines(viewer) {
+    async legacyLines(viewer, given) {
       const { until, copies } = await oldOf(viewer), titles = new Map();
       for (const copy of copies) {
         if (until && host.dayKey(new Date(Number(copy.since) || 0)) <= until) continue;
@@ -30598,7 +30604,7 @@ function createStatsImport(host, parts) {
         }
       }
       const salt = await parts.store.meta("salt") || "", said = await parts.store.meta(OLD_TITLES) || {};
-      const rows = await parts.store.lines(viewer), gone = new Set(rows.filter((row) => !live(row)).map((row) => row.id)), classes = new Map();
+      const rows = given || await parts.store.lines(viewer), gone = new Set(rows.filter((row) => !live(row)).map((row) => row.id)), classes = new Map();
       for (const row of rows) {
         if (live(row) && row.titleId && row.adult !== "legacy" && classes.get(row.titleId) !== "adult") classes.set(row.titleId, row.adult);
       }
@@ -30629,7 +30635,7 @@ function createStatsImport(host, parts) {
     },
     reset() {
       era++;
-      [running, looking, asked] = [null, false, new Set()];
+      [running, looking, asked, lookups, failed] = [null, false, new Set(), 0, new Set()];
       removed.clear();
     },
   };

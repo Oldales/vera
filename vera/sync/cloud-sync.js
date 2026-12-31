@@ -947,7 +947,9 @@
     // with a marker is an account's (a cold start that doesn't see the account yet doesn't make it a guest's).
     GUEST_MARK: "vera.guestData",
     noteGuest() {
-      if (!this.local("dxbi.syncAccount")) this.local(this.GUEST_MARK, "1");
+      if (this.local("dxbi.syncAccount")) return;
+      this.local(this.GUEST_MARK, "1");
+      if (typeof veraStats !== "undefined") veraStats.accountReady();
     },
 
     // Vera (Step 0.1 transition): pin the active private vera-sync endpoint on devices that have already
