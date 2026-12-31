@@ -6,8 +6,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /** A language the video doesn't have and another copy says it does (vera/playback/borrow-audio.js) */
 data class BorrowLanguage(val name: String, val code: String, val region: String = "")
 
-/** [link]: the page's player link to the stream that has it */
-class BorrowOffer(val language: BorrowLanguage, val link: String)
+/** [link]: the page's player link to the stream that has it. [anyway]: there's a sound for this picture, but it can't be told whether
+ *  it fits, so the question is whether to play it. */
+class BorrowOffer(val language: BorrowLanguage, val link: String, val anyway: Boolean = false)
 
 /** A sound track, as far as choosing one goes */
 data class BorrowSpoken(val lang: String?, val label: String?, val plays: Boolean, val commentary: Boolean = false, val channels: Int = 0)
@@ -57,6 +58,8 @@ data class BorrowCandidate<T>(
     val region: Int = 0,
     /** True when the host only serves one piece at a time (sequential small MKV fallback). */
     val sequentialOnly: Boolean = false,
+    /** As long as the video: it most likely fits as it is */
+    val sameLength: Boolean = true,
 )
 
 /** Result of choosing a winner and optional spare from fitting candidates */
@@ -111,6 +114,8 @@ object BorrowRules {
 
     /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't */
     const val CLOSE_MS = 500L
+    /** Where they're compared with the video first, one this much longer or shorter is worth a look. Further off it's another cut. */
+    const val NEAR_MS = 120_000L
     /** With less sound than this ahead, a low-token link may read the file whole in one answer (a [BorrowStream]) */
     const val FRONT_MS = 15_000L
     /** The last episode's borrowed sound is looked for once this much of the video is there, or after it played this long */
@@ -191,6 +196,11 @@ object BorrowRules {
 
     fun sameLength(videoMs: Long, copyMs: Long) = videoMs > 0 && copyMs > 0 && kotlin.math.abs(videoMs - copyMs) <= CLOSE_MS
 
+    fun nearLength(videoMs: Long, copyMs: Long) = videoMs > 0 && copyMs > 0 && kotlin.math.abs(videoMs - copyMs) <= NEAR_MS
+
+    /** [compares]: what plays was compared with the video first ([BorrowProof]) */
+    fun lengthFits(compares: Boolean, videoMs: Long, copyMs: Long) = if (compares) nearLength(videoMs, copyMs) else sameLength(videoMs, copyMs)
+
     /** Ceiling average total file bitrate in bps; 0 when size or duration is unknown. */
     fun totalBitrateBps(sizeBytes: Long, durationMs: Long): Long {
         if (sizeBytes <= 0L || durationMs <= 0L) return 0L
@@ -215,8 +225,8 @@ object BorrowRules {
         return aheadMs >= (if (thin) READY_MARGIN_MS else SEQ_CAP_MS) || paused && aheadMs >= (if (thin) READY_MS else SEQ_RESUME_MS)
     }
 
-    fun fits(videoMs: Long, found: BorrowFound): Boolean =
-        found.opened && found.spoken && sameLength(videoMs, found.lengthMs) &&
+    fun fits(videoMs: Long, found: BorrowFound, compares: Boolean = false): Boolean =
+        found.opened && found.spoken && lengthFits(compares, videoMs, found.lengthMs) &&
             (found.pieces || (found.isMkv && found.sequentialOnly && found.totalBps in 1L..SMALL_MKV_MAX_BPS))
 
     fun underCap(pieces: Boolean, cost: BorrowCost?, sequentialOnly: Boolean = false): Boolean =
@@ -243,6 +253,7 @@ object BorrowRules {
         if (c.sequentialOnly) 1 else 0,
         if (c.region >= 2) 1 else 0,
         if (overCap(c.cost) && !c.sequentialOnly) 1 else 0,
+        if (c.sameLength) 0 else 1,
         if (c.cost?.isMp4 == true) 0 else 1,
         c.cost?.let { costBucket(it.estimatedReqPerSec) } ?: 10,
         if (c.sameHostAsVideo) 1 else 0,
@@ -260,7 +271,7 @@ object BorrowRules {
 
     /**
      * Every multipart copy ranks ahead of any single-piece sequential fallback. Then another region's kind of the language
-     * comes last, then one that costs at most a request a second, MP4 before MKV, the lower tenth of a request, another host
+     * comes last, then one that costs at most a request a second, one as long as the video, MP4 before MKV, the lower tenth of a request, another host
      * than the video's, more channels, the exact cost, and the page's own order. None is left out: a dear one is better than no sound.
      */
     fun <T> rank(candidates: List<BorrowCandidate<T>>): List<BorrowCandidate<T>> =
@@ -509,8 +520,8 @@ class BorrowFilmWatch {
  */
 class BorrowTurns {
     enum class Sound { OWN, GETTING, BORROWED }
-    /** SWITCH: only another stream has it, which the viewer is asked about ([BorrowedAudio.offer]) */
-    enum class Answer { BORROW, SWITCH, STAY }
+    /** What the viewer is asked about ([BorrowedAudio.offer]): SWITCH: only another stream has it. ASK: it can't be told whether the sound fits. */
+    enum class Answer { BORROW, SWITCH, ASK, STAY }
 
     var sound = Sound.OWN
         private set
@@ -534,7 +545,7 @@ class BorrowTurns {
         when (answer) {
             Answer.BORROW -> { sound = Sound.BORROWED; plays = of }
             // (the video goes on: the viewer is asked first)
-            Answer.SWITCH, Answer.STAY -> if (sound == Sound.GETTING) sound = Sound.OWN
+            Answer.SWITCH, Answer.ASK, Answer.STAY -> if (sound == Sound.GETTING) sound = Sound.OWN
         }
         return true
     }

@@ -394,7 +394,11 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   nothing is moved twice. The player resets its line of sound after `BorrowSource` said which sound it reads, and flushes it whenever its clock begins
   again: `onReset` may not forget the sound, `onFlush` starts at nothing. The number on the screen says nothing about what is heard: record the
   sound inside Android (scrcpy's `--audio-source=output`), as the emulator's own recorder is often silent. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
-  The TV has neither: its `soundShift` is null, and only `PhonePlayer` hands `BorrowedAudio` a `BorrowCheck`.
+  **Whether it fits** (phone, `BorrowSyncSpec.lean` section 5, table in [tv/README.md](tv/README.md)): with a `BorrowProof` nothing is heard that `BorrowCompare` didn't pass or the
+  viewer didn't ask for (*Play anyway*). `BorrowTrack.fitUs` is what was found and `move` the viewer's part: keep them apart. An exception, a timeout or silence is `Unsure`, never `Another`.
+  Begin loading a copy only once a place agreed (`likely`): all copies can be on one host, and `BorrowPace` runs out. `BorrowFitRules`' numbers are from 25 files: don't tune them on one.
+  `sameLength` stays 500 ms for subtitles, seek previews and TV; only `lengthFits` lets more in.
+  The TV has none of these: its `soundShift` is null, and only `PhonePlayer` hands `BorrowedAudio` a `BorrowCheck` and a `BorrowProof`.
   `BorrowSyncCheck` only writes numbers down (`borrow-sync.jsonl`): nothing may read them to move or choose a sound, and a line may hold nothing that
   could tell which film it was. `BorrowSyncMatch`'s numbers come from a prototype on 122 pairs: don't tune them on one film.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own

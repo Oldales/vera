@@ -51,6 +51,8 @@ class BorrowTrack(
      *  told. The rest is [BorrowShift]'s to do (`BorrowSyncSpec.lean`, section 2). [samples] keep the file's own times. */
     private var wantUs = 0L
     private var usedUs = 0L
+    /** What of [wantUs] is because the file is shifted against the video ([BorrowFit]). The rest is the viewer's. */
+    private var fitUs = 0L
     /** Counts how often the player began to read anew */
     @Volatile var turn = 0
         private set
@@ -121,15 +123,25 @@ class BorrowTrack(
         !closed && timeUs > maxOf(playingFromUs, firstReadUs)
     }
 
+    /** All of it: `later` in the proof */
     val laterUs: Long get() = synchronized(lock) { wantUs }
+    /** What the menu shows and saves of that */
+    val viewerUs: Long get() = synchronized(lock) { wantUs - fitUs }
 
-    /** The viewer wants it this much later than its file says. Nothing is asked for again: what's loaded stays. */
-    fun move(laterUs: Long) {
-        synchronized(lock) {
-            if (laterUs != wantUs) retell = true
-            wantUs = laterUs
+    /** The viewer wants it this much later than it was found to fit. Nothing is asked for again: what's loaded stays. */
+    fun move(viewerUs: Long) = put { wantUs = fitUs + viewerUs }
+
+    /** Comparing it said that it has to be heard this much later than its file says. The viewer's own stays. [prime] brings it to its place. */
+    fun fit(laterUs: Long) = put { wantUs += laterUs - fitUs; fitUs = laterUs }
+
+    private fun put(what: () -> Unit) {
+        val now = synchronized(lock) {
+            val before = wantUs
+            what()
+            if (wantUs != before) retell = true
+            wantUs
         }
-        subtitles?.shift(laterUs)
+        subtitles?.shift(now)
     }
 
     /**
@@ -142,14 +154,14 @@ class BorrowTrack(
         if (goal >= doneUs || ended || left - (doneUs - goal) >= START_US) goal else doneUs
     }
 
-    /** The sound from [fromUs] to [toUs] of its file, if all of that is loaded now */
+    /** The sound from [fromUs] to [toUs] of the video, without what the viewer moved it by, if all of that is loaded now */
     fun window(fromUs: Long, toUs: Long): BorrowWindow? = synchronized(lock) {
-        val first = samples.indexOfLast { it.timeUs <= fromUs }
-        if (closed || jump != null || first < 0 || samples.last().timeUs < toUs) null
+        val first = samples.indexOfLast { it.timeUs + fitUs <= fromUs }
+        if (closed || jump != null || first < 0 || samples.last().timeUs + fitUs < toUs) null
         else { // (looked for from there on: a file's times aren't always in order, `window_has_an_end`)
             var last = first
-            while (samples[last].timeUs < toUs) last++
-            BorrowWindow(format, samples.subList(first, last + 1).toList())
+            while (samples[last].timeUs + fitUs < toUs) last++
+            BorrowWindow(format, samples.subList(first, last + 1).let { all -> if (fitUs == 0L) all.toList() else all.map { BorrowSample(it.timeUs + fitUs, it.data) } })
         }
     }
 

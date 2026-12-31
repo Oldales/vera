@@ -109,15 +109,16 @@ stays and only the sound comes from the other file when the two fit; otherwise t
 1. The page names the languages and up to four copies to try (`vera/playback/borrow-audio.js`), from the streams it has
    already found and may play: the 18+ check, Wrong video, hidden streams and "not cached" all hold here too.
 2. `BorrowPool` opens them side by side, only as far as their tracks and index (`BorrowLink`, `BorrowFile`, `BorrowMkv`,
-   `BorrowMp4`, combining the trailing index fetch with the multipart probe to save a round trip), with at most 14 requests each, and waits 0.8 s after the first that fits while speculatively priming that first fitting copy (`onFirstFitting`). One fits when it has the language, is as
-   long as the video within 500 ms, and its host sends several pieces of a file in one answer. A copy that turns out not to have
+   `BorrowMp4`, combining the trailing index fetch with the multipart probe to save a round trip), with at most 14 requests each, and waits 0.8 s after the first that fits. One fits when it has the language, is as
+   long as the video within 500 ms (on the phone within 2 minutes, as it's compared next), and its host sends several pieces of a file in one answer. A copy that turns out not to have
    the language, whatever its name says, isn't switched to either. Of those that fit, one that says it's another region's kind of the
-   language comes last. Then the cheapest for its host plays: at most a request a second, MP4 before MKV, fewer requests, another
+   language comes last. Then the cheapest for its host plays: at most a request a second, one as long as the video, MP4 before MKV, fewer requests, another
    service than the video's, more channels. The expected requests are an estimate from the file's header, set by what the reader
    really needed for test files. The others are closed. Of the second best the index is kept: when the sound is lost, that copy
    takes over, once, after a fresh 18+ and viewer check, while what was loaded plays on. Lost is
    also a host that hasn't answered for 6 s with less than 20 s of sound left, or, without a spare, 10 s of silence. All names of one service share one
    allowance (`BorrowPace`). Times and numbers go to logcat as `VeraBorrow`, on the device only.
+   **On the phone it's compared with the video before it's heard**: see *Whether it fits* below. Then more than one index is kept, for the next to try.
 3. `BorrowTrack` measures what's loaded from the current picture and tracks how much video is buffered, even before the
    player starts using the new sound. MP4 indexes each sound sample, starting with an 8-second initial lot and returning audio
    before fetching its matching subtitle track. For MKV, when the film has at least 12.5 seconds buffered and half the measured line
@@ -173,6 +174,34 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    Play Next keeps a prepared copy when it already matches the borrowed sound heard at close, or looks for a matching
    copy then. The close only reports sound from the active, selected borrowed slot after playback advanced on it.
    Losing a borrowed copy leaves the viewer's audio preference in place.
+
+**Whether it fits** (phone; `BorrowCompare`, `BorrowFitRules`, `BorrowProver`, `BorrowSyncSpec.lean` section 5). A name and a length don't say that two files
+are the same episode and cut. So a few seconds of both are read at 10, 50 and 85% and compared the way `BorrowSyncMatch` does it below:
+
+| What it finds | What happens |
+|---|---|
+| all three places within 100 ms of each other | it plays, moved by that much, with the viewer's own − and + on top |
+| places that disagree: something is cut, or it runs at another speed | not played; the next copy is tried |
+| nothing alike, with a language both files have and sound everywhere | another episode: not played, and not offered as a stream to switch to |
+| anything else, also when reading failed | the next copy is tried, then the viewer is asked: *Play anyway* |
+
+- Both files' original language is compared when the copy has it too (5 s a place), else the dub itself with the video's sound (15 s), where music and noises are what's alike.
+- With the same length it looks 2 s either way. With another, or nothing found, 30 s either way in the middle, then at the start. An unclear place is tried again 25 s
+  further on, and with two of three found the third gets one wide look. Two places are never enough: episodes share their opening, and a copy with a cut passed with two.
+- The video's file is read as well, as the player only has what's around the viewer. An MKV's seconds are read in one request, picture and all, when that's at most 4 s of the
+  line and 64 MB (`inOneGo`; 4 MB on mobile data); sound alone took 48 requests for one place. A check is 6 to 9 requests and 4 to 7 s in the emulator.
+- The copy's sound begins to load when the first place agrees, not before: that takes dozens of requests, and one spent on a copy that's then left was missing for the next.
+- A spare is compared later, once what plays has 15 s loaded and both hosts have requests left. One that wasn't compared never takes over.
+- An answer is kept per profile and video, for the two files' sizes, the track and the video's length. *Can't tell* isn't, unless the viewer said yes.
+
+The numbers come from 25 files, two episodes each of four shows (Andor, Arcane, Severance, The Bear), with made-up shifts up to 15 s:
+
+| | right shift found | wrong shift | cut or drifting copy accepted | wrong episode accepted |
+|---|---|---|---|---|
+| the copy has English too | 176 of 176 | 0 | 0 of 24 | 0 of 200 |
+| dub only | 123 of 136, the rest *can't tell* | 0 | 0 of 16 | 0 of 100 |
+
+Films, and shows with other mixes, weren't in it. The TV doesn't compare: there the length within 500 ms decides.
 
 **Earlier and later.** While borrowed sound plays, the *Audio* menu has *Timing* with − and +, 50 ms a step and 5 s at the most (`BorrowTiming`).
 `BorrowShift` does it on decoded sound, first in the player's own line of sound: it puts in silence to have it later and leaves out

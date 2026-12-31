@@ -1057,7 +1057,10 @@ class PhoneControls(
         // (a stream that stops is the more urgent of the two)
         val other = borrowed.offer
         val current = lighterOffer ?: remember(other) {
-            other?.let { LighterOffer("Only another stream has ${it.language.name}", "Tap to switch", borrowed::takeOffer, borrowed::leaveOffer) }
+            other?.let {
+                if (it.anyway) LighterOffer("Can't tell if the ${it.language.name} audio fits", "Play anyway", borrowed::takeOffer, borrowed::leaveOffer)
+                else LighterOffer("Only another stream has ${it.language.name}", "Tap to switch", borrowed::takeOffer, borrowed::leaveOffer)
+            }
         }
         val last = remember { arrayOf<LighterOffer?>(null) }
         if (current != null) last[0] = current
@@ -1718,7 +1721,8 @@ class PhoneControls(
                 when (if (it is AudioVersion.Track && it.borrowed) borrowed.has else (it as? AudioVersion.Elsewhere)?.language) {
                     null -> null
                     borrowed.getting -> VersionStatus.GETTING
-                    borrowed.offer?.language -> VersionStatus.OFFER
+                    borrowed.offer?.language -> if (borrowed.offer?.anyway == true) VersionStatus.UNSURE else VersionStatus.OFFER
+                    in borrowed.unfit -> VersionStatus.UNFIT
                     in borrowed.failed -> VersionStatus.FAILED
                     else -> null
                 }
@@ -1742,11 +1746,11 @@ class PhoneControls(
         menu.look(all, playing)
         items(if (more) menu.more(all) else menu.main(all), key = { it.key }) { language ->
             val on = language.key == playing
-            val best = VeraLanguageMenu.best(language.versions) { status(it) == VersionStatus.FAILED }
+            val best = VeraLanguageMenu.best(language.versions) { status(it).let { s -> s == VersionStatus.FAILED || s == VersionStatus.UNFIT } }
             val can = enabled(best)
             LanguageRow(
                 language, on, open = openLanguage == language.key, enabled = can,
-                status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.OFFER.takeIf { it in said } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
+                status = language.versions.mapNotNull { status(it.of) }.let { said -> VersionStatus.GETTING.takeIf { it in said } ?: VersionStatus.OFFER.takeIf { it in said } ?: VersionStatus.UNSURE.takeIf { it in said } ?: VersionStatus.UNFIT.takeIf { it in said && !on } ?: VersionStatus.FAILED.takeIf { it in said && !on } },
                 plays = plays, versionEnabled = enabled, versionStatus = status,
                 onVersion = { v -> if (counts() && (!plays(v) || getting)) pick(v) },
             ) {
@@ -1768,7 +1772,7 @@ class PhoneControls(
         }
     }
 
-    private enum class VersionStatus { GETTING, OFFER, FAILED }
+    private enum class VersionStatus { GETTING, OFFER, UNSURE, UNFIT, FAILED }
 
     /** A language: the tick when it plays, then how many versions it has, which open under it */
     @Composable
@@ -1831,6 +1835,8 @@ class PhoneControls(
     private fun Status(status: VersionStatus) = when (status) {
         VersionStatus.GETTING -> VeraCinemaArc(Modifier.semantics { contentDescription = "Getting it" }, size = 16.dp, color = VeraTokens.TextPrimary)
         VersionStatus.OFFER -> Text("In another stream · Switch", color = VeraTokens.TextPrimary, fontSize = 13.sp)
+        VersionStatus.UNSURE -> Text("Can't tell if it fits · Play anyway", color = VeraTokens.TextPrimary, fontSize = 13.sp)
+        VersionStatus.UNFIT -> Text("Doesn't match this video", color = VeraTokens.TextTertiary, fontSize = 13.sp)
         VersionStatus.FAILED -> Text("Couldn't get it", color = VeraTokens.TextTertiary, fontSize = 13.sp)
     }
 

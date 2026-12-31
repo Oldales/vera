@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy is checked before you hear it (Android phone and tablet):** Vera listens to a few seconds of both files at three
+  places far apart and only plays the other sound when all three agree. A copy that starts a few seconds earlier or later is moved into place, so
+  copies up to 2 minutes longer or shorter can be used now, not only those of the same length. Another episode's sound, or one from a version with
+  scenes cut or another speed, isn't played, and the next copy is tried. When it can't tell, it asks: *Can't tell if the Italian audio fits · Play anyway*.
+  It takes 4 to 7 seconds the first time, and is remembered for those two files. The spare copy is checked the same way before it may take over
+  (`BorrowFit.kt`, `BorrowCompare.kt`, `BorrowProver.kt`, `BorrowSyncSpec.lean` section 5, `BorrowAudioSpec.lean`).
 - **Audio from another copy no longer flips back and forth (Android phone and tablet):** on a slow connection the sound could change
   between the two languages every few seconds. A short stall is no longer heard. After a longer one the video's own sound stays until
   8 seconds of the other are loaded (12 the second time within a minute), and a piece that got lost is a tenth of a second of silence at the most

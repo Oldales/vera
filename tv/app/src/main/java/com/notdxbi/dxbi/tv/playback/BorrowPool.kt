@@ -38,6 +38,9 @@ internal class BorrowOpened(
         link?.close()
         link = null
     }
+
+    /** What's kept of it without a connection */
+    fun index() = BorrowSpare(copy, file, trackIndex, format, host, ledUrl, lastDispositions, link?.size ?: -1L, sequentialOnly)
 }
 
 /** One spare index kept after parallel open (no thread, no open socket). */
@@ -53,7 +56,10 @@ internal class BorrowSpare(
     val size: Long,
     /** True when the spare must be read sequentially (single-piece host). */
     val sequentialOnly: Boolean = false,
-)
+) {
+    /** It was compared with the video, and has to be heard this much later than its file says */
+    var laterUs = 0L
+}
 
 internal class BorrowOpenOutcome(
     val winner: BorrowOpened?,
@@ -64,6 +70,8 @@ internal class BorrowOpenOutcome(
     val openedCount: Int,
     val refusedOverCap: Int,
     val allRefusedFallback: Boolean,
+    /** The other copies that could lend theirs, the best first, when they were asked for */
+    val others: List<BorrowSpare> = emptyList(),
 )
 
 /**
@@ -88,7 +96,9 @@ internal object BorrowPool {
         settleMs: Long = SETTLE_MS,
         atOnce: Int = BorrowRules.MOST_COPIES,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
-        onFirstFitting: ((BorrowOpened) -> Unit)? = null,
+        /** How long the video is, when copies of another length were let in ([BorrowRules.lengthFits]) */
+        videoMs: Long = 0L,
+        keepOthers: Boolean = false,
     ): BorrowOpenOutcome {
         val list = copies.take(BorrowRules.MOST_COPIES)
         if (list.isEmpty() || !stillAllowed()) {
@@ -104,6 +114,7 @@ internal object BorrowPool {
         val totalBytes = java.util.concurrent.atomic.AtomicLong(0L)
         var winner: BorrowOpened? = null
         var spare: BorrowSpare? = null
+        var others = emptyList<BorrowSpare>()
         var refusedOverCap = 0
         var allRefusedFallback = false
         var handedOff = false
@@ -156,7 +167,6 @@ internal object BorrowPool {
                             // (a last resort is no reason to stop waiting for a copy that sends pieces)
                             if (settleDeadlineMs == Long.MAX_VALUE && !item.sequentialOnly) {
                                 settleDeadlineMs = nowMs() + settleMs
-                                onFirstFitting?.invoke(item)
                             }
                         }
                     }
@@ -190,6 +200,7 @@ internal object BorrowPool {
                         channels = o.format.channelCount.coerceAtLeast(0),
                         region = o.region,
                         sequentialOnly = o.sequentialOnly,
+                        sameLength = videoMs == 0L || BorrowRules.sameLength(videoMs, o.file.durationMs),
                     )
                 }
                 refusedOverCap = collected.values.count { !BorrowRules.underCap(true, it.cost, it.sequentialOnly) }
@@ -197,20 +208,8 @@ internal object BorrowPool {
                 if (choice != null) {
                     winner = choice.winner
                     allRefusedFallback = choice.allOverCapFallback
-                    val spareItem = choice.spare
-                    if (spareItem != null) {
-                        spare = BorrowSpare(
-                            copy = spareItem.copy,
-                            file = spareItem.file,
-                            trackIndex = spareItem.trackIndex,
-                            format = spareItem.format,
-                            host = spareItem.host,
-                            ledUrl = spareItem.ledUrl,
-                            lastDispositions = spareItem.lastDispositions,
-                            size = spareItem.link?.size ?: -1L,
-                            sequentialOnly = spareItem.sequentialOnly,
-                        )
-                    }
+                    spare = choice.spare?.index()
+                    if (keepOthers) others = BorrowRules.rank(candidates).map { it.item }.filter { it !== choice.winner }.map { it.index() }
                     // Only the winner stays open. Of the spare there's just the index.
                     for (item in collected.values) if (item !== winner) item.closeLink()
                     handedOff = true
@@ -221,6 +220,7 @@ internal object BorrowPool {
                 for (item in collected.values) item.closeLink()
                 winner = null
                 spare = null
+                others = emptyList()
             }
         }
         return BorrowOpenOutcome(
@@ -232,6 +232,7 @@ internal object BorrowPool {
             openedCount = collected.size,
             refusedOverCap = refusedOverCap,
             allRefusedFallback = allRefusedFallback,
+            others = others,
         )
     }
 }

@@ -32,13 +32,13 @@ object BorrowSyncMatch {
 
     class Look(val hit: Hit?, val miss: Miss?)
 
-    /** [copy] is [MARGIN_S] longer than [video] on either side; both at [RATE] */
-    fun look(video: FloatArray, copy: FloatArray): Look {
+    /** [copy] is [marginMs] longer than [video] on either side; both at [RATE]. [searchMs]: how far either way it's looked for. */
+    fun look(video: FloatArray, copy: FloatArray, searchMs: Long = SEARCH_MS.toLong(), marginMs: Long = MARGIN_S * 1000L): Look {
         if (!speaks(video) || !speaks(copy)) return Look(null, Miss.QUIET)
         val win = even(onsets(video))
         val all = even(onsets(copy))
-        val centre = MARGIN_S * PER_S
-        val reach = SEARCH_MS * PER_S / 1000
+        val centre = (marginMs * PER_S / 1000).toInt()
+        val reach = (searchMs * PER_S / 1000).toInt()
         val from = max(0, centre - reach)
         val to = min(all.frames - win.frames, centre + reach)
         if (win.frames == 0 || to < from) return Look(null, Miss.UNCLEAR)

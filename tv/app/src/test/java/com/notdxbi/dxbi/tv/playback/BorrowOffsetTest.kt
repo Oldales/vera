@@ -407,6 +407,46 @@ class BorrowOffsetTest {
         }
     }
 
+    // ---- What was found, and what the viewer sets (`Placed` in section 5)
+
+    @Test fun whatWasFoundIsntTheViewers() {
+        val files = BorrowTiming.files(1_000, 2, 5_400_000)
+        timing().run {
+            val track = track(files = files)
+            track.fit(-12_000_000)
+            plays(track, spanish)
+            assertEquals("the menu begins at 0", 0L, laterMs)
+            shift(100)
+            assertEquals(-11_900_000L, track.laterUs)
+            assertEquals(100_000L, track.viewerUs)
+            // found anew, theirs stays
+            track.fit(-3_000_000)
+            assertEquals(-2_900_000L, track.laterUs)
+            val spare = track(files = files).apply { fit(-3_000_000) }
+            plays(spare, spanish)
+            assertEquals(-2_900_000L, spare.laterUs)
+            reset()
+            assertEquals("a reset takes only theirs away", -3_000_000L, spare.laterUs)
+        }
+        assertTrue(stored.toString(), stored.isEmpty())
+    }
+
+    /** A copy with ten seconds in front of the film: what's heard at 20 s of the video is at 30 s of its file */
+    @Test fun aShiftedCopyIsReadFromItsOwnPlace() {
+        val reader = Minute()
+        val track = track(reader).apply { start(); go(20_000_000) }
+        wait("the first of it") { track.aheadUs(20_000_000) > 1_000_000 }
+        track.fit(-10_000_000)
+        track.prime(20_000_000)
+        wait("from its place on") { track.askedUs == 30_000_000L && track.aheadUs(20_000_000) > 3_600_000_000 }
+        val first = read(track.Stream())!!
+        assertTrue("$first", first in 19_900_000..20_000_000)
+        assertEquals(0L, track.moved(0))
+        assertEquals("the check for the log looks at the video's times", 21_000_000L, track.window(21_000_000, 23_000_000)!!.samples.first().timeUs)
+        track.move(500_000)
+        assertEquals("without the viewer's own", 21_000_000L, track.window(21_000_000, 23_000_000)!!.samples.first().timeUs)
+    }
+
     @Test fun brokenNotesAreNothing() {
         for (saved in listOf(null, "", "50", "x|1.0.1", "|1.0.1", "50|")) assertEquals(0L, BorrowTiming.start(saved, "1.0.1"))
         assertEquals(5_000L, BorrowTiming.start("99999|1.0.1", "1.0.1"))

@@ -21,10 +21,10 @@ class BorrowTiming(private val prefs: VeraPlayerPrefs, private val video: String
 
     /** [new] plays now. One that takes over from the same file goes on as it was. */
     fun plays(new: BorrowTrack, language: BorrowLanguage) {
-        track?.takeIf { it !== new && it.files.isNotEmpty() && it.files == new.files && this.language == language }?.let { new.move(it.laterUs) }
+        track?.takeIf { it !== new && it.files.isNotEmpty() && it.files == new.files && this.language == language }?.let { new.move(it.viewerUs) }
         track = new
         this.language = language
-        laterMs = new.laterUs / 1000
+        laterMs = new.viewerUs / 1000
     }
 
     fun shift(byMs: Long) = set(press(allowed(), laterMs, byMs))

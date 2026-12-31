@@ -111,22 +111,8 @@ internal class BorrowSyncCheck(context: Context, adult: Boolean, private val own
     }
 
     /** From [fromMs] on, for [longMs]; null when it was stopped or there's a gap */
-    private fun hear(of: BorrowWindow, fromMs: Long, longMs: Long): FloatArray? {
-        val ear = BorrowSyncEar(fromMs * 1000, (longMs * BorrowSyncMatch.RATE / 1000).toInt())
-        val decoder = CastFfmpegDecoder(of.format)
-        try {
-            for (s in of.samples) {
-                if (stop) return null
-                decoder.put(s.timeUs, s.data)
-                while (true) ear.put(decoder.take() ?: break)
-            }
-            decoder.finish()
-            while (true) ear.put(decoder.take() ?: break)
-        } finally {
-            decoder.release()
-        }
-        return ear.sound
-    }
+    private fun hear(of: BorrowWindow, fromMs: Long, longMs: Long): FloatArray? =
+        CastFfmpegDecoder(of.format).let { BorrowSyncEar.hear(it, it::release, of.samples, fromMs, longMs) { stop } }
 
     private fun write() {
         val v = BorrowSyncMatch.verdict(lot)
@@ -205,9 +191,8 @@ internal class BorrowSyncTake {
         const val LONG_MS = BorrowSyncMatch.WINDOW_S * 1000L
         private const val MARGIN_MS = BorrowSyncMatch.MARGIN_S * 1000L
         private const val BEHIND_MS = 1500L
-        /** A decoder's first sound isn't right yet, and its last comes late */
-        private const val LEAD_MS = 200L
-        private const val TAIL_MS = 150L
+        private const val LEAD_MS = BorrowSoundEdges.LEAD_MS
+        private const val TAIL_MS = BorrowSoundEdges.TAIL_MS
         private const val FIRST_MS = 10_000L
         private const val EVERY_MS = 60_000L
         private const val AGAIN_MS = 10_000L
@@ -243,7 +228,26 @@ class BorrowSyncEar(private val fromUs: Long, size: Int) {
     /** null: some of it is missing */
     val sound: FloatArray? get() = out.takeIf { !torn && mix != null && at >= out.size }
 
-    private companion object { const val GAP_US = 50_000.0 }
+    companion object {
+        private const val GAP_US = 50_000.0
+
+        /** [samples] from [fromMs] on, for [longMs]; null when it was stopped or there's a gap. [decoder] is used up. */
+        fun hear(decoder: CastDecoder, release: () -> Unit, samples: List<BorrowSample>, fromMs: Long, longMs: Long, stop: () -> Boolean): FloatArray? {
+            val ear = BorrowSyncEar(fromMs * 1000, (longMs * BorrowSyncMatch.RATE / 1000).toInt())
+            try {
+                for (s in samples) {
+                    if (stop()) return null
+                    decoder.put(s.timeUs, s.data)
+                    while (true) ear.put(decoder.take() ?: break)
+                }
+                decoder.finish()
+                while (true) ear.put(decoder.take() ?: break)
+            } finally {
+                release()
+            }
+            return ear.sound
+        }
+    }
 }
 
 /**

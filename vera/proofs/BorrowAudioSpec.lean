@@ -57,6 +57,29 @@ theorem sameLength_symm (a b : Nat) : sameLength a b = sameLength b a := by
   unfold sameLength
   cases decide (0 < a) <;> cases decide (0 < b) <;> cases decide (a ≤ b + closeMs) <;> cases decide (b ≤ a + closeMs) <;> rfl
 
+/-- On the phone a copy of another length may lend its sound too, since what plays was compared with the video first
+    (`BorrowSyncSpec.lean` section 5). Further off than this it's no longer worth a look: it's cut anew, or it isn't the film. -/
+def nearMs : Nat := 120000
+
+def nearLength (video copy : Nat) : Bool :=
+  decide (0 < video) && decide (0 < copy) && decide (video ≤ copy + nearMs) && decide (copy ≤ video + nearMs)
+
+/-- [compares]: this device can compare them -/
+def lengthFits (compares : Bool) (video copy : Nat) : Bool := if compares then nearLength video copy else sameLength video copy
+
+theorem nothing_new_without_comparing (a b : Nat) : lengthFits false a b = sameLength a b := rfl
+
+theorem same_is_near (a b : Nat) (h : sameLength a b = true) : nearLength a b = true := by
+  simp only [sameLength, nearLength, Bool.and_eq_true, decide_eq_true_eq] at *
+  unfold closeMs at h
+  unfold nearMs
+  omega
+
+theorem placeholder_never_looked_at (video : Nat) (h : 240001 ≤ video) (c : Bool) : lengthFits c video 120000 = false := by
+  have h1 : ¬ video ≤ 120000 + closeMs := by unfold closeMs; omega
+  have h2 : ¬ video ≤ 120000 + nearMs := by unfold nearMs; omega
+  cases c <;> simp [lengthFits, sameLength, nearLength, h1, h2]
+
 /-- An addon's two-minute "still downloading" video is no copy of an episode. -/
 theorem placeholder_never_fits (video : Nat) (h : 130000 ≤ video) : sameLength video 120000 = false := by
   have : ¬ video ≤ 120000 + closeMs := by unfold closeMs; omega
@@ -77,6 +100,7 @@ def fits (video : Nat) (f : Found) : Bool := f.opened && f.spoken && sameLength 
 inductive Answer
   | borrow (at_ : Nat)    -- the sound of the copy at this place in the list
   | switch                -- play a copy with the language instead
+  | ask                   -- it can't be told whether its sound fits the video (`BorrowSyncSpec.lean`, `outcome`)
   | stay                  -- nothing found: the video goes on as it was
   deriving DecidableEq
 
@@ -825,6 +849,7 @@ structure Player where
   sound : Sound := .own
   turn : Nat := 0
   offer : Bool := false       -- "Only another stream has it": the viewer is asked
+  anyway : Bool := false      -- "Can't tell if it fits": the viewer is asked
   playing : Bool := true      -- the player is open
   moved : Bool := false       -- it closed to go on with another copy
   deriving DecidableEq
@@ -834,24 +859,27 @@ inductive Event
   | pickOwn                   -- one of the video's own tracks
   | found (turn : Nat) (a : Answer)
   | lost (turn : Nat)         -- the other copy's link failed, or its sound didn't keep up
-  | yes                       -- the viewer takes the offer
+  | yes                       -- the viewer takes the offer, or plays it anyway
   | expired                   -- they let it pass
   deriving DecidableEq
 
 def step (p : Player) : Event → Player
-  | .pick => { p with sound := match p.sound with | .borrowed t => .borrowed t | _ => .getting (p.turn + 1), turn := p.turn + 1, offer := false }
-  | .pickOwn => { p with sound := .own, turn := p.turn + 1, offer := false }
+  | .pick => { p with sound := match p.sound with | .borrowed t => .borrowed t | _ => .getting (p.turn + 1), turn := p.turn + 1, offer := false, anyway := false }
+  | .pickOwn => { p with sound := .own, turn := p.turn + 1, offer := false, anyway := false }
   | .found t a =>
     if t ≠ p.turn ∨ !p.playing then p else
     match a with
     | .borrow _ => { p with sound := .borrowed t }
     | .switch => { p with sound := match p.sound with | .getting _ => .own | s => s, offer := true }
+    | .ask => { p with sound := match p.sound with | .getting _ => .own | s => s, anyway := true }
     | .stay => { p with sound := match p.sound with | .getting _ => .own | s => s }
   | .lost t => match p.sound with
     | .borrowed u => if t = u then { p with sound := .own } else p
     | _ => p
-  | .yes => if p.offer && p.playing then { p with playing := false, moved := true, offer := false } else p
-  | .expired => { p with offer := false }
+  | .yes =>
+    if p.anyway then { p with sound := match p.sound with | .borrowed t => .borrowed t | _ => .getting (p.turn + 1), turn := p.turn + 1, anyway := false }
+    else if p.offer && p.playing then { p with playing := false, moved := true, offer := false } else p
+  | .expired => { p with offer := false, anyway := false }
 
 /-- An answer that comes after the viewer chose something else changes nothing. -/
 theorem late_answer_ignored (p : Player) (t : Nat) (a : Answer) (h : t ≠ p.turn) : step p (.found t a) = p := by
@@ -879,9 +907,7 @@ theorem closes_only_on_yes (p : Player) (e : Event) (h : p.playing = true) (hc :
     · simp [step, ht, h] at hc
   | lost t => have := (lost_goes_on p t h).1; simp [this] at hc
   | yes =>
-    cases ho : p.offer
-    · simp [step, ho, h] at hc
-    · simp
+    cases ha : p.anyway <;> cases ho : p.offer <;> simp_all [step]
   | expired => simp [step, h] at hc
 
 /-- It's only asked after the viewer's own last pick, and what was heard goes on meanwhile. -/
@@ -897,11 +923,16 @@ theorem asked_for_the_last_pick (p : Player) (e : Event) (h : p.offer = false) (
       intro t hs; simp [hs]
     · simp [step, ht, h] at ho
   | lost t => simp only [step] at ho; split at ho <;> (try split at ho) <;> simp_all
-  | yes => simp [step, h] at ho
+  | yes => cases ha : p.anyway <;> simp [step, h, ha] at ho
   | expired => simp [step] at ho
 
+/-- Playing it anyway is a pick like any other: this picture goes on, and a later answer counts for that pick only. -/
+theorem anyway_keeps_the_picture (p : Player) (h : p.anyway = true) :
+    (step p .yes).playing = p.playing ∧ (step p .yes).turn = p.turn + 1 ∧ (step p .yes).anyway = false := by simp [step, h]
+
 /-- Another choice takes the question away. -/
-theorem another_pick_ends_it (p : Player) : (step p .pick).offer = false ∧ (step p .pickOwn).offer = false := ⟨rfl, rfl⟩
+theorem another_pick_ends_it (p : Player) : (step p .pick).offer = false ∧ (step p .pickOwn).offer = false ∧
+    (step p .pick).anyway = false ∧ (step p .pickOwn).anyway = false := ⟨rfl, rfl, rfl, rfl⟩
 
 /-- The video's own track is always one tap away. -/
 theorem own_always_works (p : Player) : (step p .pickOwn).sound = .own ∧ ∀ a, step (step p .pickOwn) (.found p.turn a) = step p .pickOwn := by
@@ -911,7 +942,7 @@ theorem own_always_works (p : Player) : (step p .pickOwn).sound = .own ∧ ∀ a
 /-! ## 6. The next episode
 
   A borrowed language is remembered for the series. The next episode borrows it again on its own, but never asks to switch
-  the video on its own. -/
+  the video on its own. It may ask whether a sound is to play that can't be told to fit: that keeps the picture. -/
 
 def byItself (a : Answer) : Answer := match a with | .switch => .stay | a => a
 
