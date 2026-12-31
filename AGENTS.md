@@ -82,7 +82,7 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   plugin loads. Only a line whose title and stream are known not to be 18+ leaves the device. `import.js` makes estimated lines
   from the Stremio library, once per viewer (its markers are on the server too); `summary.js`, `history.js` and `story.js` only count
   what they're given, with no clock or network of their own. The old numbers (`legacy.js`) go on
-  beside it, and *Your stats* still shows those.
+  beside it: *Your stats* on Windows, the web TV app and the iPhone still shows those (`statsPanel`, `phone.stats`).
 - **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
   (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
   it, after the last `await`. That answer is there at once: the write is dropped only when the core is known to be on

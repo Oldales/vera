@@ -1,5 +1,5 @@
 // The answers the apps read today, pinned while the diary is built next to them (stats plan, item 21): phone.stats()
-// with no version (iPhone) and with v2 (Android), stats.summary() (TV), stats.all() (recommendations), and the page
+// (iPhone), stats.summary() (TV), stats.all() (recommendations), and the page
 // and picture Windows and the TV's old panel show (statsPanel, saveYear).
 //
 // vera/test/fixtures/stats-legacy-shapes.json was recorded from the code before the diary (commit 7ea1522) and is
@@ -126,12 +126,8 @@ const summary = (s) => ({ ...s, bars: [...s.bars].map((b) => ({ ...b, day: dayKe
 
 const answers = {
   "phone.stats()": () => device().phone.stats(),
-  "phone.stats({ v: 1 })": () => device().phone.stats({ v: 1, weekStart: 0 }),
-  "phone.stats({ v: 2 })": () => device().phone.stats({ v: 2, weekStart: 0 }),
   "phone.stats() off": () => device({ watchStats: false }).phone.stats(),
-  "phone.stats({ v: 2 }) off": () => device({ watchStats: false }).phone.stats({ v: 2, weekStart: 0 }),
   "stats.summary()": () => summary(device().stats.summary()),
-  "stats.summary({ weekStart: 0 })": () => summary(device().stats.summary({ weekStart: 0 })),
   "stats.summary() nothing recorded": () => summary(device({ recorded: false }).stats.summary()),
   "stats.all()": () => device().stats.all(),
   "panel on Windows": () => device().statsPanel.html().split("\n"),
