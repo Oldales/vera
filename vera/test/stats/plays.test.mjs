@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import vm from "node:vm";
 import { describe, test } from "node:test";
+import { veraAdultAddons } from "../../core/adult-safety.js";
+import { veraAdultMarkers, veraStreamAdultMarked } from "../../picker/normalize.js";
 import { veraDiaryContract as C } from "../../stats/contract.js";
 import { repoRoot } from "../repo.mjs";
 import { diaryApp, testClock } from "./diary-app.mjs";
@@ -32,7 +34,7 @@ describe("a start", () => {
 
   test("the details of another title count as none", () => {
     const s = session({ playbackId: "p", viewer: "v1", selected: selected("tt99999910:1:2", { stream: { name: "4K", title: "a", behaviorHints: { filename: "XXX.mkv" } } }), meta: { ...SHOW, id: "tt99999911", name: "Other" } });
-    assert.deepEqual([s.name, s.season, s.episode, s.streamStub], ["", 1, 2, "XXX.mkv"], "and only what may be a marker is kept");
+    assert.deepEqual([s.name, s.season, s.episode, s.streamStub], ["", 1, 2, "xxx"], "and only the marker is kept");
   });
 
   test("what can't be a line isn't told", () => {
@@ -62,6 +64,48 @@ describe("18+: never clean before it is known", () => {
       { name: "1080p", description: `${"Quiet Harbour ".repeat(40)}XXX` },
     ]) assert.notEqual((await play(t, { stream }))[0], "clean", JSON.stringify(stream).slice(0, 80));
     assert.deepEqual(await play(t), ["clean", 1]);
+  });
+
+  test("a marker split over lines or folders, next to a word of the title's own", async (t) => {
+    const own = { id: FILM.id, type: "movie", name: "Stepmom", releaseInfo: "1998", genres: ["Drama"] }, titles = { [FILM.id]: own };
+    for (const more of [
+      { url: "https://files.test/only/fans/video.mkv" }, { description: "only\nfans" }, { url: "https://files.test/x/x/x/film.mkv" },
+      { title: "gets\nbanged" }, { description: "fans\nstepmom only\nfans" }, { url: "https://files.test/Stepmom/VR180/film.mkv" },
+    ]) assert.equal((await play(t, { stream: { name: "Stepmom 1080p", ...more }, titles }))[0], "adult", JSON.stringify(more));
+    assert.deepEqual(await play(t, { stream: { name: "Stepmom.1998.1080p", url: "https://files.test/Stepmom/a.mkv" }, titles }), ["clean", 1]);
+  });
+
+  test("the markers that are kept say of every title what the stream says", () => {
+    const words = ["only", "fans", "x", "xxx", "porn", "stepmom", "stepsis", "gets", "banged", "by", "vr180", "180", "lr", "quiet", "1080p", "4k", "2001"];
+    const gaps = ["\n", "/", " ", ".", "", "-"], titles = [null, { name: "Stepmom" }, { name: "xXx" }, { name: "Only Fans" }, { name: "Quiet" }, { name: "VR 180" }, { name: "Quiet", adult: true }];
+    let n = 7, marked = 0;
+    const pick = (list) => list[(n = (n * 1103515245 + 12345) % 2147483648) % 65536 % list.length];
+    for (let i = 0; i < 4000; i++) {
+      const text = Array.from({ length: 2 + i % 6 }, () => pick(words) + pick(gaps)).join("");
+      const stream = i % 2 ? { title: text } : { name: "1080p", url: `https://files.test/${text.replaceAll("\n", "%0A")}/film.mkv` };
+      const kept = { title: veraAdultMarkers(stream).join("\n") };
+      for (const title of titles) assert.equal(veraStreamAdultMarked(kept, title), veraStreamAdultMarked(stream, title), JSON.stringify([stream, kept, title]));
+      marked += veraStreamAdultMarked(stream, null);
+    }
+    assert.ok(marked > 1000 && marked < 3900, `${marked} of them had one`);
+  });
+
+  test("whether an address is an 18+ addon's", () => {
+    const addons = [{ transportUrl: "a", manifest: {} }, { transportUrl: "b", manifest: { behaviorHints: { adult: true } } }, { transportUrl: "c" }];
+    const said = [["a"], ["a", "c"], ["a", "b"], ["b", "gone"], ["a", "gone"]].map((urls) => veraAdultAddons(addons, urls));
+    assert.deepEqual(said, [false, false, true, true, null]);
+    assert.deepEqual([veraAdultAddons([], ["a"]), veraAdultAddons(undefined, ["a"])], [null, null]);
+  });
+
+  test("nobody is asked while Watch stats is off, and an answer that fails is no answer", async (t) => {
+    let asked = 0;
+    const adultAddons = async () => { asked++; throw new Error("not ready"); };
+    assert.deepEqual(await play(t, { state: FILM, adultAddonsHost: adultAddons }), ["legacy", 0]);
+    assert.equal(asked, 1);
+    const off = diaryApp({ settings: () => ({ watchStats: false }), adultAddonsHost: adultAddons });
+    off.dx.diaryStart({ playbackId: "p", viewer: "v1", selected: selected(FILM.id, { stream: { name: "1080p" }, type: "movie", id: FILM.id }), meta: FILM });
+    await off.quiet();
+    assert.equal(asked, 1);
   });
 
   test("what Stremio's own details leave out", async (t) => {
@@ -202,6 +246,67 @@ describe("a video in the page, on Windows", () => {
       assert.deepEqual(w.app.told.filter(([one]) => one === "page"), [], target);
       t.mock.restoreAll();
     }
+  });
+});
+
+describe("the first line of the diary: the old stats keep what was before it", () => {
+  const title = (s, n = "Film") => ({ n, type: "movie", s, y: { 2026: s }, last: 5 });
+  const before = () => ({ v: 1, since: 5, days: { "2026-12-01": 9000 }, hours: {}, titles: { tt1: title(4000), tt2: title(500) }, genres: {} });
+
+  test("frozen once, without the line's own seconds, and shared", (t) => {
+    const w = windowsApp(t), { stats, data } = w;
+    data["stats:v1"] = { t: 5, v: before() };
+    stats.load();
+    stats.data.titles.tt1.s += 300;
+    stats.data.titles.tt3 = title(302, "New");
+    stats.veraCutover("v1", "2026-12-20", "tt1", 300);
+    const old = { day: "2026-12-20", titles: { tt1: { n: "Film", type: "movie", s: 4000 }, tt2: { n: "Film", type: "movie", s: 500 }, tt3: { n: "New", type: "movie", s: 302 } } };
+    const plain = (value) => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(data["stats:v1"].v.old), old);
+    assert.deepEqual(plain(data[`statsShare:v1_${DEVICE}`].v.old), old);
+    stats.data.titles.tt1.s += 5000;
+    stats.veraCutover("v1", "2026-12-25", "tt1", 5000);
+    stats.unsaved = 5000;
+    stats.flush();
+    assert.deepEqual([plain(data["stats:v1"].v.old), data["stats:v1"].v.titles.tt1.s], [old, 9300], "it never moves, and today's page counts on");
+  });
+
+  test("of someone who isn't watching now, of someone new, and again after a Delete all", (t) => {
+    const w = windowsApp(t), { stats, data } = w;
+    data["stats:v2"] = { t: 5, v: before() };
+    stats.load();
+    stats.veraCutover("v2", "2026-12-20", "tt2", 490);
+    assert.deepEqual(Object.keys(data["stats:v2"].v.old.titles), ["tt1"], "ten seconds are only the two counting differently");
+    assert.equal(data["stats:v2"].v.titles.tt2.s, 500);
+    stats.veraCutover("v1", "2026-12-20", "tt9", 300);
+    assert.deepEqual([JSON.stringify(stats.data.old), !!data[`statsShare:v1_${DEVICE}`]], ['{"day":"2026-12-20","titles":{}}', false], "nothing to share yet");
+    stats.veraForget("v1", { everywhere: true });
+    assert.equal(stats.data.old, undefined);
+    stats.veraCutover("v1", "2026-12-22", "tt9", 300);
+    assert.equal(stats.data.old.day, "2026-12-22");
+  });
+
+  test("a long list still fits in what the sync service takes", (t) => {
+    const w = windowsApp(t), { stats, data } = w, many = before();
+    for (let i = 0; i < 400; i++) many.titles[`tt${1000 + i}`] = { ...title(1000 + i, "\u6620".repeat(80)), p: "p".repeat(300) };
+    data["stats:v1"] = { t: 5, v: many };
+    stats.load();
+    stats.veraCutover("v1", "2026-12-20", "tt1", 300);
+    const shared = data[`statsShare:v1_${DEVICE}`].v;
+    assert.ok(new TextEncoder().encode(JSON.stringify(shared)).length <= 40000);
+    assert.ok(Object.keys(shared.old.titles).length > 10 && shared.old.titles.tt1, "the most watched ones first");
+  });
+
+  test("a video that plays does it, on the day the line began", async (t) => {
+    const w = windowsApp(t), video = await w.open("tt99999910:1:1");
+    w.plays(video, 4 * M);
+    w.stats.flush();
+    await w.app.quiet();
+    assert.equal(w.stats.data.old, undefined, "no line yet");
+    for (let i = 0; i < 12; i++) { w.plays(video, 30 * S); await w.app.quiet(); }
+    w.close();
+    const [line] = await w.app.lines();
+    assert.deepEqual([w.stats.data.old.day, Object.keys(w.stats.data.old.titles)], [line.day, []]);
   });
 });
 

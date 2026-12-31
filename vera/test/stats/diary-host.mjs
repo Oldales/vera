@@ -19,7 +19,7 @@ export function diaryHost({ device = "phone", now = Date.now, account = "a", fet
     localStorage: () => ({
       getItem: (key) => local.get(key) ?? null, setItem: (key, value) => { local.set(key, String(value)); }, removeItem: (key) => { local.delete(key); },
     }),
-    stats: () => ({ device: () => device, veraForget: () => {} }),
+    stats: () => ({ device: () => device, veraForget: () => {}, veraCutover: () => {} }),
     viewers: () => ({ current: () => ({ id: "main" }) }),
     settings: () => ({ watchStats: true }),
     now,

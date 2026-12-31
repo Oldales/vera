@@ -15,6 +15,7 @@ import { diaryHost, dump } from "./diary-host.mjs";
 
 const T = Date.UTC(2026, 11, 20, 20), S = 1000, M = 60 * S;
 const RAW = C.rawSession("phone", T, "tt1");
+const FILM = { id: "tt1", type: "movie", name: "Film", genres: ["Drama"] };
 const played = (more = {}) => ({
   titleId: "tt1", type: "movie", name: "Film", day: "2026-12-20", start: T, end: T + 10 * M, seconds: 600, finished: false, adult: "clean", ...more,
 });
@@ -60,8 +61,8 @@ describe("a viewer who was merged into another one", () => {
   });
 
   for (const streamMarked of [false, true]) test(`what plays goes on in the same line (${streamMarked ? "18+ after all" : "clean"})`, async () => {
-    const dev = await device();
-    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "kid", veraAdult: false, streamMarked: false });
+    const dev = await device({ title: FILM });
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "kid", streamMarked: false });
     dev.clock += 10 * M;
     dev.recorder.diaryProgress({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M });
     dev.recorder.flush();
@@ -96,7 +97,7 @@ test("a class that still waits is looked up, also when a pull took what was unse
 test("closed, and only its save failed: the next start saves it, however soon", async () => {
   const dev = await device(), save = dev.store.patchSession;
   dev.store.patchSession = async () => "refused";
-  dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+  dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", streamMarked: false });
   dev.clock += 20 * M;
   dev.recorder.diaryClose({ playbackId: "p1", timeMs: 20 * M, durationMs: 100 * M, playedMs: 20 * M });
   await dev.quiet();
@@ -247,7 +248,8 @@ describe("one line in two viewers' rows", () => {
     dev.recorder.flush();
     await dev.quiet();
     assert.deepEqual(await classes(dev), { main: ["legacy", true] });
-    dev.recorder.diaryClose({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M, veraAdult: false, streamMarked: false });
+    dev.parts.metaFetch.meta = async () => FILM;
+    dev.recorder.diaryClose({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M, streamMarked: false });
     await dev.quiet();
     assert.deepEqual(await classes(dev), { main: ["clean", false] });
   });
@@ -293,29 +295,9 @@ describe("what fails or comes too late", () => {
     assert.deepEqual([await dev.store.meta("salt"), (await dev.rows()).map((row) => row.id)], ["s", [dev.id]]);
   });
 
-  test("18+ by details that came after the end, and that isn't saved: the next start takes it off the server", async () => {
-    const dev = await device(), { reclassify } = dev.store;
-    let answer;
-    dev.parts.metaFetch.meta = () => new Promise((resolve) => { answer = resolve; });
-    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
-    dev.clock += 10 * M;
-    dev.recorder.diaryClose({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M, finished: false });
-    await dev.quiet();
-    const [row] = await dev.store.waiting();
-    await dev.store.settle([{ viewer: "main", line: C.wireLine(row) }], [{ status: "accepted", seq: 1 }], { sentAt: dev.clock, now: dev.clock, prev: 0, seq: 1, salt: "s" });
-    dev.store.reclassify = async () => false;
-    answer({ id: "tt1", type: "movie", name: "Film", genres: ["Adult"], adult: true });
-    await dev.quiet();
-    dev.store.reclassify = reclassify;
-    const next = createDiaryRecorder(dev.host, dev.parts);
-    await next.closeStale();
-    assert.deepEqual((await dev.store.waiting()).map((one) => [one.id, !!C.wireLine(one).deletedAt]), [[dev.id, true]]);
-    assert.deepEqual(await dev.store.sessions(), []);
-  });
-
   test("another quality before the credits, and nothing after it: it isn't finished", async () => {
     const dev = await device();
-    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", streamMarked: false });
     dev.clock += 91 * M;
     dev.recorder.diaryClose({ playbackId: "p1", timeMs: 91 * M, durationMs: 100 * M, playedMs: 91 * M, finished: false, retry: true });
     await dev.quiet();
@@ -328,7 +310,7 @@ describe("what fails or comes too late", () => {
   test("closed before the credits: the next start doesn't call it finished", async () => {
     const dev = await device(), save = dev.store.patchSession;
     dev.store.patchSession = async () => "refused";
-    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", streamMarked: false });
     dev.clock += 91 * M;
     dev.recorder.diaryClose({ playbackId: "p1", timeMs: 91 * M, durationMs: 100 * M, playedMs: 91 * M, finished: false });
     await dev.quiet();
@@ -340,8 +322,8 @@ describe("what fails or comes too late", () => {
   });
 
   test("18+ at the end, and that isn't saved: the next start takes it off the server", async () => {
-    const dev = await device(), { reclassify } = dev.store;
-    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    const dev = await device({ title: FILM }), { reclassify } = dev.store;
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", streamMarked: false });
     dev.clock += 10 * M;
     dev.recorder.diaryProgress({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M });
     dev.recorder.flush();

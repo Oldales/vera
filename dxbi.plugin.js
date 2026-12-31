@@ -5820,6 +5820,13 @@ function veraAdultOptIn() {
   }
 }
 
+// Whether one of these addon addresses is an 18+ addon's. null: one of them isn't among the addons, so nobody can say.
+function veraAdultAddons(addons, urls) {
+  const found = urls.map((url) => (Array.isArray(addons) ? addons.find((one) => one?.transportUrl === url) : null));
+  if (found.some((one) => one && veraAdultTitleMarked(one.manifest))) return true;
+  return found.every(Boolean) ? false : null;
+}
+
 // (AdultSafetySpec Section 12) A link allowed with 18+ off is a clean title's: that yes stands for a moment, whoever watches.
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
@@ -8651,15 +8658,26 @@ function veraAdultStreamText(st) {
     .filter((s) => typeof s === "string" && s.trim()).map(decode).concat(names, description).join("\n").trim();
 }
 
+// The words looked for in the whole text at once: a marker can be split over two lines or folders
+function _veraMarkersOf(st) {
+  const text = veraAdultStreamText(st).replace(_VERA_INVISIBLE_RE, "");
+  if (!text) return { vr: [], words: [] };
+  const vr = text.split(/\r?\n|[\\/]/).map((l) => _VERA_VR_STREAM_RE.exec(l.replace(_VERA_VIDEO_EXT, " "))?.[0]).filter(Boolean);
+  return { vr, words: [..._veraMarkerWords(text.replace(_VERA_VIDEO_EXT, " ")).matchAll(_VERA_ADULT_STREAM_RE)].map((m) => m[0]) };
+}
+
+// Each marker in a stream's names and folders, once, whatever its title: as another stream's name they say the same of any
+// title (WatchDiarySpec.lean section 17). An addon's own 18+ mark isn't one of them.
+function veraAdultMarkers(st) {
+  const { vr, words } = _veraMarkersOf(st);
+  return [...new Set([...vr, ...words].map((one) => one.trim().toLowerCase()))];
+}
+
 function _veraAdultMarkerIn(st, { allowedNorm = "", titleIsAdult = false, titleIsVr = false } = {}) {
   if (!titleIsAdult && veraAdultTitleMarked(st)) return true;
-  const text = veraAdultStreamText(st).replace(_VERA_INVISIBLE_RE, "");
-  if (!text) return false;
-  if (!titleIsVr && text.split(/\r?\n|[\\/]/).some((l) => _VERA_VR_STREAM_RE.test(l.replace(_VERA_VIDEO_EXT, " ")))) return true;
-  if (titleIsAdult) return false;
-  const f = _veraMarkerWords(text.replace(_VERA_VIDEO_EXT, " "));
-  const own = (word) => allowedNorm.includes(" " + String(word).toLowerCase() + " ");
-  return [...f.matchAll(_VERA_ADULT_STREAM_RE)].some((m) => !own(m[0]));
+  const { vr, words } = _veraMarkersOf(st);
+  if (!titleIsVr && vr.length) return true;
+  return !titleIsAdult && words.some((word) => !allowedNorm.includes(" " + word.toLowerCase() + " "));
 }
 
 // (P0-A) Whether a stream carries a porn or VR-180 marker that isn't its title's own (the title's name and aliases
@@ -26593,7 +26611,7 @@ const veraDiaryContract = (() => {
   const SOURCES = Object.freeze(["vera", "estimated", "opinion"]);
   const OPINIONS = Object.freeze(["like", "dislike", ""]);
   const CLASSES = Object.freeze(["clean", "adult", "legacy"]);
-  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device)
+  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device. The apps don't set it: legacy.js, veraCutover, keeps it with the old stats)
   const VIEWER_STATES = Object.freeze(["hidden", "restored", "deleted"]);
   const OPS = Object.freeze(["upload", "pull", "deleteAll", "rekeyViewer", "hideViewer", "restoreViewer", "mark"]);
   const REJECT = Object.freeze({
@@ -26955,6 +26973,8 @@ const veraDiaryContract = (() => {
 //     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
 //     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch. A group
 //     comes back as its first line, with the time that all of them played together.
+//   timeOf(line, "session" | "opinion" | "delete", skew) -> number | null
+//     When that part was written, in server time, or the guess of contract.js (TIMES). null: the line has no such part.
 const veraDiaryMerge = (() => {
   const C = veraDiaryContract;
   const OPINION = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt", "opinionAfter"];
@@ -27192,7 +27212,7 @@ const veraDiaryMerge = (() => {
     return out;
   };
 
-  return Object.freeze({ mergeLines, asOne, overlaps, countOnce });
+  return Object.freeze({ mergeLines, asOne, overlaps, countOnce, timeOf });
 })();
 
 /* VERA:SUBMODULE vera/stats/rows.js */
@@ -28726,7 +28746,6 @@ function createDiaryRecorder(host, parts) {
     else if (fromAdult === null) one.unsure = true;
     if (typeof streamMarked === "boolean") {
       if (streamMarked) one.marked = true;
-      if (veraAdult === false && one.title === "unknown") one.title = "clean";
       // This playback's stream was judged after all
       if (one.waits?.id === id) one.stubs = one.stubs.filter((stub) => stub.text !== one.waits.text);
       delete one.waits;
@@ -28772,6 +28791,8 @@ function createDiaryRecorder(host, parts) {
     if (answer !== "saved" || !alive()) return answer;
     const first = !one.saved;
     one.saved = true;
+    // (the old stats counted all of it too: from here on they only say what was before the diary)
+    host.stats().veraCutover(one.viewer, one.day, one.titleId, secondsOf(one));
     // A save never makes a row's class cleaner, and "adult" is reclassify's to write
     if (adult === "adult" || one.unsure || (!first && one.said !== adult)) {
       // (not saved: this line isn't done, or an 18+ one would stay on the server)
@@ -28990,7 +29011,10 @@ function createDiaryRecorder(host, parts) {
           if (!alive()) return;
           if (!viewers.includes(one.viewer) || one.start > until) continue;
           if (open.has(id) && !one.closed && !one.retry) await startOver(id, one, alive, until);
-          else await forget(id);
+          else {
+            one.joined = true; // (a title's lookup that is on its way doesn't write it back)
+            await forget(id);
+          }
         }
       });
     },
@@ -29045,7 +29069,7 @@ function createDiaryRecorder(host, parts) {
 //     none. Stremio's core drops the 18+ marks an addon gave a title, so these details only ever say "adult": that a title is
 //     clean comes from the addon's own answer (recorder.js, learn), and until then the line waits (classPending).
 //     A stream without a marker needs nothing kept (WatchDiarySpec.lean, unmarked_for_every_title). Of one that has some while
-//     the title isn't known, the pieces with a marker go along: they can be words of the title's own.
+//     the title isn't known, the markers themselves go along: they can be words of the title's own.
 //     An 18+ addon marks all it gives, whatever the names say (fromAdult).
 //   The page's own video, Windows only (stats in vera/stats/legacy.js tells). mpv inside the app has a stand-in <video>
 //     that mirrors it, so this is every video that plays in the window:
@@ -29069,15 +29093,17 @@ function createDiaryPlays(host, parts) {
     if (host.adultTitleClass(meta) !== "unknown") return { streamMarked: marked(stream, meta) };
     if (!marked(stream)) return { streamMarked: false };
     if (host.adultTitleClass(stream) === "adult") return { streamMarked: true };
-    const pieces = [...new Set(host.adultStreamText(stream).split(/[\n\\/]+/))].filter((title) => marked({ title }));
-    return { streamStub: pieces.join("\n"), streamStubCut: !pieces.length };
+    const found = host.adultMarkers(stream);
+    return { streamStub: found.join("\n"), streamStubCut: !found.length };
   };
+  // (a promise nobody waits for while Watch stats is off)
+  const asked = (urls) => Promise.resolve(host.adultAddons(urls)).catch(() => null);
   const sessionOf = ({ playbackId, viewer, selected, meta }) => {
     const [path, title] = [selected?.streamRequest?.path || {}, selected?.metaRequest?.path || {}];
     const videoId = String(path.id || ""), metaId = String(title.id || meta?.id || ""), type = title.type || path.type || meta?.type || "";
     const own = meta && (!meta.id || meta.id === metaId) ? meta : null;
     const from = [selected?.streamRequest?.base, selected?.metaRequest?.base].filter(Boolean);
-    const about = { ...(host.adultTitleClass(own) === "adult" && { veraAdult: true }), ...(from.length && { fromAdult: host.adultAddons(from) }), ...judged(selected?.stream || {}, own, videoId) };
+    const about = { ...(host.adultTitleClass(own) === "adult" && { veraAdult: true }), ...(from.length && { fromAdult: asked(from) }), ...judged(selected?.stream || {}, own, videoId) };
     return {
       playbackId, viewer, metaId, type, name: String(own?.name || ""), videoId,
       ...numbersOf((Array.isArray(own?.videos) ? own.videos : []).find((one) => one?.id === videoId), videoId), ...about,
@@ -29086,7 +29112,7 @@ function createDiaryPlays(host, parts) {
 
   const self = {
     started(play) {
-      if (play?.playbackId && play.selected) parts.recorder.diaryStart(sessionOf(play));
+      if (play?.playbackId && play.selected && host.settings()?.watchStats) parts.recorder.diaryStart(sessionOf(play));
     },
     opens() {
       self.closes();
@@ -29623,7 +29649,7 @@ function createDiarySync(host, parts) {
       const skew = await meta("skew", 0);
       if (isCurrent(snapshot)) for (const { viewer, deletedAt } of viewers) if (deletedAt) {
         host.stats().veraForget(viewer, { until: deletedAt - skew });
-        parts.recorder.deleted([viewer], deletedAt - skew);
+        await parts.recorder.deleted([viewer], deletedAt - skew);
       }
       return done;
     }
@@ -30706,7 +30732,7 @@ function createStatsOpinions(host, parts) {
     copyOnce(viewer) {
       if (!viewer || copied.has(viewer) || !on()) return told;
       copied.add(viewer);
-      return then(async (alive) => {
+      const copy = async (alive) => {
         const current = host.viewers().current();
         // (somebody else by now: asked again at this one's next video)
         if (current?.id !== viewer || host.search().isKidsViewer()) { copied.delete(viewer); return; }
@@ -30719,7 +30745,7 @@ function createStatsOpinions(host, parts) {
           if (!signal.type || !at || at + skew <= cut || (!liked && !host.taste().tasteIsExplicitDisliked(signal))) continue;
           const own = await ownRow(viewer, id);
           if (!alive()) return;
-          const gone = own.row?.serverDeletedAt ?? (own.row?.deletedAt ? own.row.deletedAt + skew : 0);
+          const gone = (own.row && veraDiaryMerge.timeOf(own.row, "delete", skew)) || 0;
           if (own.row?.opinion != null || gone >= at + skew) continue;
           all = await parts.store.patchOpinion(viewer, own.raw, {
             opinion: liked ? "like" : "dislike", opinionAt: at, titleId: id, type: signal.type, name: String(signal.name || "").slice(0, C.NUMBERS.NAME_CHARS),
@@ -30728,8 +30754,13 @@ function createStatsOpinions(host, parts) {
         }
         if (!all) { copied.delete(viewer); return; }
         // (last: copied twice is the same row with the same stamp, and an app killed in between copies again)
-        if (!(await parts.sync.mark(viewer, C.MARKERS.OPINIONS)).at && alive()) copied.delete(viewer);
-      });
+        // (every id that was merged into this one too: the marker only counts when all of them have it)
+        for (const id of await parts.store.family(viewer)) if (alive() && !(await parts.sync.mark(id, C.MARKERS.OPINIONS)).at) copied.delete(viewer);
+      };
+      return then((alive) => copy(alive).catch((error) => {
+        if (alive()) copied.delete(viewer); // (tried again)
+        throw error;
+      }));
     },
     idle() { return told; },
     reset() {
@@ -30865,12 +30896,8 @@ const veraStats = createVeraStats({
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),
   streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }),
-  adultStreamText: (stream) => veraAdultStreamText(stream),
-  // Whether one of these addresses is an 18+ addon's; null when Stremio's core can't say which addons there are
-  adultAddons: async (urls) => {
-    const addons = (await core().getState("ctx"))?.profile?.addons;
-    return Array.isArray(addons) ? addons.some((one) => urls.includes(one?.transportUrl) && veraAdultTitleMarked(one.manifest)) : null;
-  },
+  adultMarkers: (stream) => veraAdultMarkers(stream),
+  adultAddons: async (urls) => veraAdultAddons((await core().getState("ctx"))?.profile?.addons, urls),
   fetch: (url, init) => fetch(url, init),
   indexedDB: () => (typeof indexedDB === "undefined" ? null : indexedDB),
   localStorage: () => (typeof localStorage === "undefined" ? null : localStorage),
@@ -31101,6 +31128,19 @@ accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
       if (mine) this.load();
     },
 
+    // Vera: the watch diary has its first line of this viewer on this device. From that line's day on the lines count, so the
+    // titles' old totals are kept as they were before it, once, without its own seconds (WatchDiarySpec.lean section 11)
+    veraCutover(viewerId, day, titleId, seconds) {
+      const key = "stats:" + viewerId, saved = this.viewerId === viewerId && this.data ? this.data : store.get(key, null);
+      const d = saved && saved.v === 1 ? saved : this.empty();
+      if (d.old) return;
+      const before = Object.entries(d.titles).map(([id, t]) => [id, { n: t.n, type: t.type, s: Math.round(t.s - (id === titleId ? seconds : 0)) }]);
+      // (the two count a little differently: seconds that are left over say nothing)
+      d.old = { day, titles: Object.fromEntries(before.filter(([, t]) => t.s >= 60)) };
+      store.set(key, d);
+      this.share(d, true, viewerId);
+    },
+
     // Vera: this device's id for its shared copy (never synced: each device has its own)
     device() {
       let id = store.get("statsDevice", null);
@@ -31132,13 +31172,15 @@ accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
       if (totalSec <= 0 && !store.get(key, null)) { this.veraUnshared = false; return; }
       this.sharedAt = Date.now();
       const titles = Object.entries(d.titles).sort((a, b) => b[1].s - a[1].s).map(([id, t]) => [id, { n: t.n, type: t.type, p: t.p, s: r(t.s), y: each(t.y), last: t.last }]);
-      const out = { v: 1, since: d.since, at: Date.now(), days, hours: each(d.hours), titles: {}, genres: Object.fromEntries(Object.entries(d.genres).map(([g, y]) => [g, each(y)])) };
+      const out = { v: 1, since: d.since, at: Date.now(), days, hours: each(d.hours), titles: {}, genres: Object.fromEntries(Object.entries(d.genres).map(([g, y]) => [g, each(y)])), ...(d.old && { old: { day: d.old.day, titles: {} } }) };
+      const old = Object.entries((d.old && d.old.titles) || {}).sort((a, b) => b[1].s - a[1].s);
       // (the most watched titles that fit in 40 KB with the rest, in UTF-8 bytes as the sync service counts them:
       // a title in Japanese takes three bytes a letter)
       const size = (o) => new TextEncoder().encode(JSON.stringify(o)).length;
-      let n = Math.min(titles.length, 200);
+      let n = Math.min(Math.max(titles.length, old.length), 200);
       for (;;) {
         out.titles = Object.fromEntries(titles.slice(0, n));
+        if (out.old) out.old.titles = Object.fromEntries(old.slice(0, n));
         if (size(out) <= 40000 || n === 0) break;
         n = Math.floor(n * 0.7);
       }

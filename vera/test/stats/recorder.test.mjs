@@ -37,7 +37,7 @@ async function app(body, { settings = { watchStats: true } } = {}) {
       dev.store = parts.store;
     },
     open: (playbackId, more = {}) => dev.rec.diaryStart({
-      playbackId, metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false, ...more,
+      playbackId, metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", streamMarked: false, ...more,
     }),
     /** Plays for so long, a tick every 5 s. from: what this playback's counter stands at. */
     play(playbackId, ms, { from = 0, at = from, durationMs = 100 * M, ...more } = {}) {
@@ -480,7 +480,7 @@ describe("what isn't clean", () => {
     assert.deepEqual((await dev.lines()).map((line) => line.adult), ["adult"]);
   }));
 
-  const stub = { veraAdult: false, streamMarked: undefined, streamStub: "Film 1999 1080p" };
+  const stub = { streamMarked: undefined, streamStub: "Film 1999 1080p" };
   test("without the title's details the line waits, then it is clean", with_(async (dev) => {
     let answered;
     dev.answer = new Promise((resolve) => { answered = resolve; });
@@ -552,10 +552,10 @@ describe("what isn't clean", () => {
     assert.equal((await dev.lines())[0].streamStubs.length, 1);
   }));
 
-  test("this stream was judged by the end: its name isn't needed any more", with_(async (dev) => {
-    dev.titles.clear();
-    dev.open("p1", stub);
-    dev.close("p1", dev.play("p1", 10 * M), { veraAdult: false, streamMarked: false });
+  test("told again, and judged this time: what was kept of its name isn't needed any more", with_(async (dev) => {
+    dev.open("p1", { ...stub, streamStub: "xxx", streamStubCut: true });
+    dev.open("p1");
+    dev.close("p1", dev.play("p1", 10 * M));
     await dev.quiet();
     assert.deepEqual((await dev.lines()).map((line) => [line.adult, line.streamStubs]), [["clean", undefined]]);
   }));
@@ -701,6 +701,23 @@ describe("when saving fails", () => {
     const lines = await dev.lines();
     assert.deepEqual(lines.map((row) => [row.viewer, row.titleId, row.start - T, row.seconds]).sort(), [
       ["kid", "tt1", 6 * M, 360], ["main", "tt1", at + 1 - T, 480]].sort());
+  }));
+
+  test("a title's lookup that was on its way doesn't bring it back", () => app(async (dev) => {
+    let answer;
+    dev.answer = new Promise((resolve) => { answer = resolve; });
+    dev.open("p1");
+    dev.close("p1", dev.play("p1", 10 * M), { retry: true });
+    await dev.quiet();
+    assert.deepEqual([dev.lookups, await dev.entries()], [["record tt1"], ["p1"]]);
+    await dev.store.deleteAll("main");
+    await dev.rec.deleted(["main"]);
+    const real = dev.store.patchSession;
+    dev.store.patchSession = async () => "refused";
+    answer();
+    await dev.quiet();
+    dev.store.patchSession = real;
+    assert.deepEqual(await dev.entries(), []);
   }));
 
   test("Delete all on another device: only what began before it", with_(async (dev) => {

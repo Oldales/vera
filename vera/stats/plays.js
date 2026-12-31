@@ -9,7 +9,7 @@ import { veraFinished } from "./finished.js";
 //     none. Stremio's core drops the 18+ marks an addon gave a title, so these details only ever say "adult": that a title is
 //     clean comes from the addon's own answer (recorder.js, learn), and until then the line waits (classPending).
 //     A stream without a marker needs nothing kept (WatchDiarySpec.lean, unmarked_for_every_title). Of one that has some while
-//     the title isn't known, the pieces with a marker go along: they can be words of the title's own.
+//     the title isn't known, the markers themselves go along: they can be words of the title's own.
 //     An 18+ addon marks all it gives, whatever the names say (fromAdult).
 //   The page's own video, Windows only (stats in vera/stats/legacy.js tells). mpv inside the app has a stand-in <video>
 //     that mirrors it, so this is every video that plays in the window:
@@ -33,15 +33,17 @@ export function createDiaryPlays(host, parts) {
     if (host.adultTitleClass(meta) !== "unknown") return { streamMarked: marked(stream, meta) };
     if (!marked(stream)) return { streamMarked: false };
     if (host.adultTitleClass(stream) === "adult") return { streamMarked: true };
-    const pieces = [...new Set(host.adultStreamText(stream).split(/[\n\\/]+/))].filter((title) => marked({ title }));
-    return { streamStub: pieces.join("\n"), streamStubCut: !pieces.length };
+    const found = host.adultMarkers(stream);
+    return { streamStub: found.join("\n"), streamStubCut: !found.length };
   };
+  // (a promise nobody waits for while Watch stats is off)
+  const asked = (urls) => Promise.resolve(host.adultAddons(urls)).catch(() => null);
   const sessionOf = ({ playbackId, viewer, selected, meta }) => {
     const [path, title] = [selected?.streamRequest?.path || {}, selected?.metaRequest?.path || {}];
     const videoId = String(path.id || ""), metaId = String(title.id || meta?.id || ""), type = title.type || path.type || meta?.type || "";
     const own = meta && (!meta.id || meta.id === metaId) ? meta : null;
     const from = [selected?.streamRequest?.base, selected?.metaRequest?.base].filter(Boolean);
-    const about = { ...(host.adultTitleClass(own) === "adult" && { veraAdult: true }), ...(from.length && { fromAdult: host.adultAddons(from) }), ...judged(selected?.stream || {}, own, videoId) };
+    const about = { ...(host.adultTitleClass(own) === "adult" && { veraAdult: true }), ...(from.length && { fromAdult: asked(from) }), ...judged(selected?.stream || {}, own, videoId) };
     return {
       playbackId, viewer, metaId, type, name: String(own?.name || ""), videoId,
       ...numbersOf((Array.isArray(own?.videos) ? own.videos : []).find((one) => one?.id === videoId), videoId), ...about,
@@ -50,7 +52,7 @@ export function createDiaryPlays(host, parts) {
 
   const self = {
     started(play) {
-      if (play?.playbackId && play.selected) parts.recorder.diaryStart(sessionOf(play));
+      if (play?.playbackId && play.selected && host.settings()?.watchStats) parts.recorder.diaryStart(sessionOf(play));
     },
     opens() {
       self.closes();

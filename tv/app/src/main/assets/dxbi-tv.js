@@ -1910,6 +1910,13 @@ function veraAdultOptIn() {
   }
 }
 
+// Whether one of these addon addresses is an 18+ addon's. null: one of them isn't among the addons, so nobody can say.
+function veraAdultAddons(addons, urls) {
+  const found = urls.map((url) => (Array.isArray(addons) ? addons.find((one) => one?.transportUrl === url) : null));
+  if (found.some((one) => one && veraAdultTitleMarked(one.manifest))) return true;
+  return found.every(Boolean) ? false : null;
+}
+
 // (AdultSafetySpec Section 12) A link allowed with 18+ off is a clean title's: that yes stands for a moment, whoever watches.
 const _veraAdultPasses = new Map();
 const _veraAdultLinkKey = (link) => String(link || "").replace(/^#/, "");
@@ -3990,14 +3997,14 @@ function createPlaybackDiary({ api, now = Date.now } = {}) {
     },
     /**
      * The player closed. [closing]: the page's own playback, null when it had let go of it. playerMs: how long the player
-     * itself says it played. It is over when it was watched to the end. If not, the same video goes on in the same line
+     * itself says it played, null when it doesn't say. It is over when it was watched to the end. If not, the same video goes on in the same line
      * for ten minutes: another stream or quality, the TV, or a short break (WatchDiarySpec.lean, joins).
      */
-    closed({ closing, playbackId, timeMs, durationMs, ended, error, switched, playerMs = 0, creditsAt = [] }) {
+    closed({ closing, playbackId, timeMs, durationMs, ended, error, switched, playerMs = null, creditsAt = [] }) {
       // (the player's own count has what came after the last report; on a TV the page counts)
-      const own = playerMs > 0 && closing?.veraTarget !== "Cast";
+      const own = playerMs !== null && closing?.veraTarget !== "Cast";
       const pageMs = !closing ? 0 : own ? closing.diary?.ms || 0 : count(closing, timeMs, !closing.diary?.playingSince);
-      const longer = playerMs > pageMs;
+      const longer = (playerMs || 0) > pageMs;
       const finished = !switched && veraFinished(timeMs, durationMs, ended, error, creditsAt);
       tell("diaryClose", {
         playbackId, durationMs, ...(error ? {} : { timeMs }), finished, retry: !finished,
@@ -4524,7 +4531,7 @@ function createRetryCloseController({
     if (error) toast(`This stream couldn't play: ${error}. Try another one.`, 7000);
   }
 
-  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null, playerMs = 0) {
+  async function closeHandoff(timeMs, durationMs, ended, error, next, veraSwitch, veraResumed, hash, playbackId, veraFailed, veraRendered, veraLogCode, nextToken = 0, veraTarget, offer = null, playerMs = null) {
     const tok = Number(nextToken) || 0;
     // (where it played last, not where it began: a cast picked up on the phone goes on there)
     const isCastClose = veraTarget === "Cast";
@@ -4571,7 +4578,7 @@ function createRetryCloseController({
       if (playbackId && !logPlayback?.pending) {
         diary?.closed({
           closing: logPlayback, playbackId, timeMs, durationMs, ended, error, switched: !!veraSwitch,
-          playerMs: Number(playerMs) || 0, creditsAt: [logPlayback?.creditsAt, logPlayback?.veraPlayerCreditsAt],
+          playerMs: Number.isFinite(playerMs) ? playerMs : null, creditsAt: [logPlayback?.creditsAt, logPlayback?.veraPlayerCreditsAt],
         });
       }
       if (PHONE && logPlayback && typeof setTimeout === "function") setTimeout(() => api.engine.repush(["continue_watching_preview"]), 1500);

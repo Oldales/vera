@@ -14,6 +14,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.getValue
@@ -58,6 +59,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -98,16 +100,21 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    // (busy: a swipe, a tap beside it and Back leave it where it is)
-    val busyNow by rememberUpdatedState(busy)
+internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean? = null, content: @Composable ColumnScope.() -> Unit) {
+    // (busy: a swipe, a tap beside it and Back leave it where it is. null: a sheet that never is)
+    val busyNow by rememberUpdatedState(busy == true)
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busyNow })
+    val scope = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busyNow }),
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !busy),
+        sheetState = sheet,
+        // (Material reads this once, from Android 13 on, and hides the sheet before it asks anyone: one that can be busy
+        // has a Back of its own)
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = busy == null),
         containerColor = Dx.Surface,
         dragHandle = { VeraSheetHandle() },
     ) {
+        if (busy != null) BackHandler { if (!busy) scope.launch { sheet.hide() }.invokeOnCompletion { if (!sheet.isVisible) onDismiss() } }
         Column(Modifier.fillMaxWidth().imePadding().padding(bottom = VeraSpace.md), content = content)
     }
 }

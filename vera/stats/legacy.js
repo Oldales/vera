@@ -217,6 +217,19 @@
       if (mine) this.load();
     },
 
+    // Vera: the watch diary has its first line of this viewer on this device. From that line's day on the lines count, so the
+    // titles' old totals are kept as they were before it, once, without its own seconds (WatchDiarySpec.lean section 11)
+    veraCutover(viewerId, day, titleId, seconds) {
+      const key = "stats:" + viewerId, saved = this.viewerId === viewerId && this.data ? this.data : store.get(key, null);
+      const d = saved && saved.v === 1 ? saved : this.empty();
+      if (d.old) return;
+      const before = Object.entries(d.titles).map(([id, t]) => [id, { n: t.n, type: t.type, s: Math.round(t.s - (id === titleId ? seconds : 0)) }]);
+      // (the two count a little differently: seconds that are left over say nothing)
+      d.old = { day, titles: Object.fromEntries(before.filter(([, t]) => t.s >= 60)) };
+      store.set(key, d);
+      this.share(d, true, viewerId);
+    },
+
     // Vera: this device's id for its shared copy (never synced: each device has its own)
     device() {
       let id = store.get("statsDevice", null);
@@ -248,13 +261,15 @@
       if (totalSec <= 0 && !store.get(key, null)) { this.veraUnshared = false; return; }
       this.sharedAt = Date.now();
       const titles = Object.entries(d.titles).sort((a, b) => b[1].s - a[1].s).map(([id, t]) => [id, { n: t.n, type: t.type, p: t.p, s: r(t.s), y: each(t.y), last: t.last }]);
-      const out = { v: 1, since: d.since, at: Date.now(), days, hours: each(d.hours), titles: {}, genres: Object.fromEntries(Object.entries(d.genres).map(([g, y]) => [g, each(y)])) };
+      const out = { v: 1, since: d.since, at: Date.now(), days, hours: each(d.hours), titles: {}, genres: Object.fromEntries(Object.entries(d.genres).map(([g, y]) => [g, each(y)])), ...(d.old && { old: { day: d.old.day, titles: {} } }) };
+      const old = Object.entries((d.old && d.old.titles) || {}).sort((a, b) => b[1].s - a[1].s);
       // (the most watched titles that fit in 40 KB with the rest, in UTF-8 bytes as the sync service counts them:
       // a title in Japanese takes three bytes a letter)
       const size = (o) => new TextEncoder().encode(JSON.stringify(o)).length;
-      let n = Math.min(titles.length, 200);
+      let n = Math.min(Math.max(titles.length, old.length), 200);
       for (;;) {
         out.titles = Object.fromEntries(titles.slice(0, n));
+        if (out.old) out.old.titles = Object.fromEntries(old.slice(0, n));
         if (size(out) <= 40000 || n === 0) break;
         n = Math.floor(n * 0.7);
       }
