@@ -58,12 +58,16 @@ internal fun StatsScreen(stremio: Stremio, model: StatsModel, goes: StatsGoes, o
         VeraScreenHeader("Your stats", leading = { StatsBack(onBack) }) {
             if (tab == HISTORY) HistoryMore(onHidden = goes.hidden, onDeleteAll = if (kids) null else ({ over = OVER_ALL }))
         }
-        VeraTypeTabs(TABS.map { it to it }, tab, { tab = it }, Modifier.padding(horizontal = VeraSpace.tabsInset), pagerProgress = pages.progress)
         BoxWithConstraints(Modifier.weight(1f)) {
             CompositionLocalProvider(LocalStatsSide provides statsSide(maxWidth), LocalStatsPeople provides { stremio.veraPersonInfo(null, it) }) {
-                VeraTabPager(pages, Modifier.fillMaxSize(), enabled = over.isEmpty()) { page, _ ->
-                    if (page == STATS) StatsTab(model, stats, clock, kids, goes)
-                    else HistoryTab(model, days, history, clock, kids, goes, onRow = { over = it.key }, onRemoveImport = { over = OVER_IMPORT })
+                Column(Modifier.fillMaxSize()) {
+                    // (over what's under them on a wide screen too)
+                    val inset = Modifier.padding(horizontal = LocalStatsSide.current - VeraSpace.gutter + VeraSpace.tabsInset)
+                    VeraTypeTabs(TABS.map { it to it }, tab, { tab = it }, inset, pagerProgress = pages.progress)
+                    VeraTabPager(pages, Modifier.weight(1f), enabled = over.isEmpty()) { page, _ ->
+                        if (page == STATS) StatsTab(model, stats, clock, kids, goes)
+                        else HistoryTab(model, days, history, clock, kids, goes, onRow = { over = it.key }, onRemoveImport = { over = OVER_IMPORT })
+                    }
                 }
             }
         }

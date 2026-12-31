@@ -36,13 +36,13 @@ internal data class StatsDate(val year: Int, val month: Int, val day: Int) {
 }
 
 internal object StatsWords {
-    /** "2h 11m", "5h", "44 min" */
+    /** "2h 11m", "5h", "44 min": never split over two lines (a no-break space, as in every time here) */
     fun time(seconds: Long): String {
         // (something watched is never "0 min")
         val minutes = ((seconds + 30) / 60).coerceAtLeast(if (seconds > 0) 1 else 0)
         val h = minutes / 60
         val m = minutes % 60
-        return if (h == 0L) "$m min" else if (m == 0L) "${h}h" else "${h}h ${m}m"
+        return if (h == 0L) "$m\u00A0min" else if (m == 0L) "${h}h" else "${h}h\u00A0${m}m"
     }
 
     /** A time where the minutes don't matter: "113h", but "1h 27m" and "44 min" */
@@ -82,11 +82,11 @@ internal object StatsWords {
     fun clock(minute: Int, hours24: Boolean): String {
         val h = minute / 60 % 24
         val m = "${minute % 60}".padStart(2, '0')
-        return if (hours24) "${"$h".padStart(2, '0')}:$m" else "${(h + 11) % 12 + 1}:$m ${if (h < 12) "am" else "pm"}"
+        return if (hours24) "${"$h".padStart(2, '0')}:$m" else "${(h + 11) % 12 + 1}:$m\u00A0${if (h < 12) "am" else "pm"}"
     }
 
     /** A whole hour under a chart or in a line: "21:00" or "9 pm" */
-    fun hour(h: Int, hours24: Boolean): String = if (hours24) clock(h * 60, true) else "${(h + 11) % 12 + 1} ${if (h < 12) "am" else "pm"}"
+    fun hour(h: Int, hours24: Boolean): String = if (hours24) clock(h * 60, true) else "${(h + 11) % 12 + 1}\u00A0${if (h < 12) "am" else "pm"}"
 
     // ---------------------------------------------------------------- Stats
 
