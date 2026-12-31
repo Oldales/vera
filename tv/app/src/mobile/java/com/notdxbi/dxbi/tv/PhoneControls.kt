@@ -1729,7 +1729,8 @@ class PhoneControls(
             all, audioMenu, more, Page.AudioMore,
             plays = ::plays,
             enabled = { it !is AudioVersion.Track || it.option.isSupported },
-            getting = borrowed.getting != null,
+            // (the one that plays can be tapped to keep it, also while another is listened to)
+            getting = borrowed.getting != null || borrowed.syncing != null,
             status = {
                 when (if (it is AudioVersion.Track && it.borrowed) borrowed.has else (it as? AudioVersion.Elsewhere)?.language) {
                     null -> null
@@ -1917,7 +1918,7 @@ class PhoneControls(
                 },
                 color = VeraTokens.TextTertiary, fontSize = 12.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
-            if (sync == com.notdxbi.dxbi.tv.playback.BorrowSync.FAILED) Text("Try again", color = VeraTokens.TextPrimary, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp).veraPress(0.95f).clip(CircleShape).clickable(role = Role.Button) { borrowed.syncAgain(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
+            if (borrowed.canSyncAgain) Text("Try again", color = VeraTokens.TextPrimary, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp).veraPress(0.95f).clip(CircleShape).clickable(role = Role.Button) { borrowed.syncAgain(); picked() }.padding(horizontal = 8.dp, vertical = 6.dp))
         }
     }
 

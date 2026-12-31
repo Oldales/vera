@@ -522,4 +522,25 @@ def landed (_ : Placed) (found : Int) : Placed := { found, viewer := 0 }
 
 theorem lands_in_place (p : Placed) (found t : Int) : (t + found) + later (landed p found) = t := in_place found t
 
+/-! *Play anyway* is for a copy that may still be the right one. What was found to be another episode meanwhile (`true`) isn't
+  offered any more, whichever was offered first. All of them have one time together, not one each. -/
+
+def offers : List Bool → Option Nat
+  | [] => none
+  | false :: _ => some 0
+  | true :: rest => (offers rest).map (· + 1)
+
+theorem never_another : ∀ (l : List Bool) (n : Nat), offers l = some n → l[n]? = some false
+  | [], n, h => by simp [offers] at h
+  | false :: _, n, h => by simp [offers] at h; simp [← h]
+  | true :: rest, n, h => by
+    simp only [offers, Option.map_eq_some_iff] at h
+    obtain ⟨m, hm, rfl⟩ := h
+    simpa using never_another rest m hm
+
+/-- When the listening ends, for a copy begun with at `now`, with all of them begun at `began` -/
+def endsAt (began now most : Nat) : Nat := max now (began + most)
+
+theorem one_time_for_all (began now most : Nat) (h : now ≤ began + most) : endsAt began now most = began + most := Nat.max_eq_right h
+
 end BorrowSync

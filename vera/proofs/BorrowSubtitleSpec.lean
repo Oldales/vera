@@ -444,6 +444,12 @@ theorem a_tap_isnt_lost (c : Bool) : showsOnceThere true true c = true := rfl
 theorem the_last_tap_counts (v c : Bool) : showsOnceThere v false c = false := rfl
 theorem by_itself_it_gives_way : showsOnceThere false true false = false := rfl
 
+/-- What wants to turn on by itself while a tapped one is on its way is kept for when that can't be had, and ends nothing. -/
+def shows (tappedComing tappedThere : Bool) (tapped byItself : α) : α := if tappedComing && tappedThere then tapped else byItself
+
+theorem the_tapped_one (a b : α) : shows true true a b = a := rfl
+theorem else_the_other (a b : α) : shows true false a b = b := rfl
+
 /-! ## 11. One-pass cluster header length inference (`inferHeaderLen`)
 
   An EBML Cluster header is always 5..12 bytes (4-byte ID `0x1F43B675` + 1..8-byte VINT size).

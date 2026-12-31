@@ -87,6 +87,14 @@ class BorrowListenTest {
         assertEquals(BorrowFit.Unsure(null), run(Copy({ null }), video = 90_000).first)
     }
 
+    /** `never_another` */
+    @Test fun whatWasFoundToBeSomethingElseIsntOffered() {
+        assertEquals(0, BorrowListen.offers(listOf(BorrowFit.Unsure(0), BorrowFit.Unsure(5))))
+        assertEquals("the first is another episode", 1, BorrowListen.offers(listOf(BorrowFit.Another, BorrowFit.Unsure(5))))
+        assertNull(BorrowListen.offers(listOf(BorrowFit.Another, BorrowFit.Another)))
+        assertNull(BorrowListen.offers(emptyList()))
+    }
+
     @Test fun aLookThatWasCutShortIsMadeAgain() {
         val listen = BorrowListen(hour, BorrowFitRules.DUB_MS, false)
         val copy = Copy({ 0 })

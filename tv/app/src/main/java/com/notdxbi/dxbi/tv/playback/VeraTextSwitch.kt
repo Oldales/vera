@@ -34,6 +34,10 @@ class VeraTextSwitch(
     var loading = false
         private set
 
+    /** The one on its way was tapped, and what wanted to turn on by itself since: that shows when the tapped one can't be had */
+    private var tapped = false
+    private var instead: LateSubtitle? = null
+
     /** The file read last, also when it came too late to show: the next jump back has it at once */
     @Volatile private var lastRead: Pair<String, List<VeraSubtitleFile.EncodedCue>>? = null
     /** The file on its way for a replay, and whether it may still show */
@@ -48,7 +52,13 @@ class VeraTextSwitch(
             replay = sub.url to mayShow
             return
         }
+        // (what turns on by itself doesn't end what they tapped: `shows` in the proof)
+        if (tapped && loading && !byViewer && mayShow == null) {
+            instead = sub
+            return
+        }
         cancel()
+        tapped = byViewer
         val mine = turn
         (slots.cuesOf(sub) ?: lastRead?.takeIf { it.first == sub.url }?.second)?.let { return turnOn(sub, it) }
         loading = mayShow == null
@@ -60,10 +70,15 @@ class VeraTextSwitch(
                 // (another subtitle was turned on meanwhile, or all of them off)
                 if (mine != turn) return@execute
                 val may = replay?.second
+                val other = instead
                 loading = false
                 replay = null
+                instead = null
                 if (!byViewer && chosen() != before || may?.invoke() == false) return@execute
-                if (cues != null) turnOn(sub, cues) else if (may == null) failed(sub)
+                if (cues != null) turnOn(sub, cues) else if (may == null) {
+                    failed(sub)
+                    other?.let { show(it) }
+                }
             }
         }
     }
@@ -73,6 +88,7 @@ class VeraTextSwitch(
         turn++
         loading = false
         replay = null
+        instead = null
     }
 
     /** The viewer's timing changed, which the renderer sees by itself when it draws ([com.notdxbi.dxbi.tv.DelayedText]) */

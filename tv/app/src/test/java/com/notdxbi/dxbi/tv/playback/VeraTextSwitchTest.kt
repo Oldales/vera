@@ -614,6 +614,30 @@ class VeraTextSwitchTest {
         assertEquals(late, slots.subtitleIn(slots.activeSlotId))
     }
 
+    /** `the_tapped_one`, `else_the_other` */
+    @Test
+    fun `a file that turns on by itself doesn't end the one the viewer tapped`() {
+        switch.show(late, byViewer = true)
+        switch.show(third)
+        while (coming.isNotEmpty()) coming.removeFirst().run()
+        assertEquals(late, slots.subtitleIn(slots.activeSlotId))
+        // the tapped one can't be had: then the other
+        val gone = LateSubtitle("https://s.example/gone.srt", "ita", "Italian")
+        val before = failures
+        broken = 2
+        switch.show(gone, byViewer = true)
+        switch.show(third)
+        while (coming.isNotEmpty()) coming.removeFirst().run()
+        assertEquals(before + 1, failures)
+        assertEquals(third, slots.subtitleIn(slots.activeSlotId))
+        // and off is off
+        switch.show(LateSubtitle("https://s.example/d.srt", "spa", "Spanish"), byViewer = true)
+        switch.show(late)
+        switch.cancel()
+        while (coming.isNotEmpty()) coming.removeFirst().run()
+        assertEquals(third, slots.subtitleIn(slots.activeSlotId))
+    }
+
     @Test
     fun `a file that fails once is tried again, and one that can't be had changes nothing`() {
         broken = 1
