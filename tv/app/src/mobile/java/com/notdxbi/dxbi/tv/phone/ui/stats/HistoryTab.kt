@@ -24,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -75,7 +74,7 @@ internal fun HistoryTab(
             }
         }
         if (days.isEmpty() && history.next.isEmpty()) item("empty") {
-            if (history.imported.isEmpty() && !statsOnline(LocalContext.current)) HistoryFailed(model::retry)
+            if (!rememberStatsOnline(model::retry) && history.imported.isEmpty()) HistoryFailed(model::retry)
             else StatsEmpty("Nothing here yet", "Watch something for at least 5 minutes and it shows up here.")
         }
         for (day in days) {

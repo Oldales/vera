@@ -35,7 +35,7 @@ import com.notdxbi.dxbi.tv.phone.ui.StatsPage
 import com.notdxbi.dxbi.tv.phone.ui.shared.LumiMood
 import com.notdxbi.dxbi.tv.phone.ui.stats.StatsModel
 import com.notdxbi.dxbi.tv.phone.ui.stats.rememberStatsClock
-import com.notdxbi.dxbi.tv.phone.ui.stats.statsOnline
+import com.notdxbi.dxbi.tv.phone.ui.stats.rememberStatsOnline
 import com.notdxbi.dxbi.tv.phone.ui.statsHistoryDays
 import com.notdxbi.dxbi.tv.tvui.LocalTvShell
 import com.notdxbi.dxbi.tv.tvui.TvColour
@@ -75,6 +75,7 @@ internal fun TvStatsPage(route: TvRoute) {
     // (it's kept while a title opened from here is up)
     val model = remember(context, viewer?.id) { StatsModel.of(context as ViewModelStoreOwner, context, stremio, viewer?.id) }
     val clock = rememberStatsClock()
+    val online = rememberStatsOnline(model::retry)
     var tab by rememberSaveable { mutableStateOf(TvStatsTab.STATS) }
     /** The bar History was opened from: Back goes back to it */
     var fromDay by rememberSaveable { mutableStateOf<String?>(null) }
@@ -125,7 +126,7 @@ internal fun TvStatsPage(route: TvRoute) {
     val stats = rememberLazyListState()
 
     TvPlace(route, start = tab.id, back = back) {
-        if (tab == TvStatsTab.HISTORY) TvHistory(route, model, history, clock, goes, { goes = null }) {
+        if (tab == TvStatsTab.HISTORY) TvHistory(route, model, history, clock, online, goes, { goes = null }) {
             Header(tab, ::choose, down = if (history.rows.items.isEmpty()) null else "hist") {
                 val hidden = model.history?.hidden.orEmpty()
                 if (hidden.isNotEmpty()) TvButton("st-hidden", "Hidden from stats", { host.open(TvStatsHidden(model)) }, icon = TvIcons.Hide, small = true)
@@ -149,7 +150,7 @@ internal fun TvStatsPage(route: TvRoute) {
                     return@TvColumn
                 }
                 if (page.empty) {
-                    empty(tabs, header, model, online = statsOnline(context))
+                    empty(tabs, header, model, online)
                     return@TvColumn
                 }
                 statsParts(shell, model, page, clock, tabs, header) { bar, day ->
@@ -235,10 +236,10 @@ private val Said = Modifier.fillMaxWidth().height(720.px)
 
 /** What's under the header while History has nothing to list */
 @Composable
-internal fun TvHistoryMessage(model: StatsModel) {
+internal fun TvHistoryMessage(model: StatsModel, online: Boolean) {
     val history = model.history
     // (nothing saved here and no internet: other devices may well have something)
-    val unasked = history != null && !history.flags.off && !history.flags.loading && !statsOnline(LocalContext.current)
+    val unasked = !online && history != null && history.imported.isEmpty() && !history.flags.off && !history.flags.loading
     Box(Modifier.fillMaxSize()) {
         when {
             unasked || history == null && model.historyFailed -> TvMessage("said", LumiMood.Error, "Your history didn't load", "Check your connection. Nothing you watched is lost.", Said) {

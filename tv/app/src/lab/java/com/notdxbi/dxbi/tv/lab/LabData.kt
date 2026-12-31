@@ -5,7 +5,6 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Locale
 
 /** Which made-up account the app opens with. A test sets it before the app's first screen. */
@@ -29,7 +28,7 @@ object Lab {
  * answers by method. `web`: answers by the start of an address (the longest wins; a number: nothing there). `tmdb`: what TMDB
  * says besides (LabTmdb). A picture is `drawn:poster:Name`,
  * `drawn:wide:Name`, `drawn:logo:Name`, `drawn:face:Name` or `drawn:art:Name` (a poster without its name).
- * `today-3` is that day, as 2026-01-31; `at:2026-01-31T21:15:00` that moment on the phone's clock, in ms. `stats`: LabStats.
+ * `at:2026-01-31T21:15:00` is that moment on the phone's clock, in ms. `stats`: LabStats.
  */
 class LabData(private val file: JSONObject) {
     val states: JSONObject = file.optJSONObject("states") ?: JSONObject()
@@ -105,16 +104,10 @@ class LabData(private val file: JSONObject) {
             is JSONArray -> value.apply { for (i in 0 until length()) put(i, drawn(get(i))) }
             is String -> when {
                 value.startsWith("drawn:") -> picture(value)
-                value.startsWith("today-") -> daysAgo(value.removePrefix("today-").toInt())
                 value.startsWith("at:") -> SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ROOT).parse(value.removePrefix("at:"))!!.time
                 else -> value
             }
             else -> value
-        }
-
-        private fun daysAgo(days: Int): String {
-            val day = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -days) }.time
-            return SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(day)
         }
 
         private fun picture(spec: String): String {
