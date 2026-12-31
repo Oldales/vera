@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.ui.settings
 
 import com.notdxbi.dxbi.tv.phone.Setting
+import com.notdxbi.dxbi.tv.phone.ui.deleteHistoryError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

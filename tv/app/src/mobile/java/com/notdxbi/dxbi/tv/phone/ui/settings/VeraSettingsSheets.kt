@@ -590,13 +590,6 @@ internal fun VaultSheet(
     }
 }
 
-/** What Delete all history says when the page's [answer] isn't a yes; empty when it's done */
-internal fun deleteHistoryError(answer: String?): String = when {
-    answer == null -> "Vera isn't ready yet. Try again in a moment."
-    runCatching { org.json.JSONObject(answer).optBoolean("ok") }.getOrDefault(false) -> ""
-    else -> "Vera couldn't delete it. Try again in a moment."
-}
-
 /** Delete all history: this profile's stats, on every device. It stays open until it's done. */
 @Composable
 internal fun DeleteHistorySheet(error: String, busy: Boolean, onDismiss: () -> Unit, what: String = StatsWords.deleteEverything(null), onDelete: () -> Unit) {

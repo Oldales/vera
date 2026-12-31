@@ -61,6 +61,13 @@ internal class StatsPages(
         true
     }
 
+    /** As far back as [day], "2025-11-18", or all of a month, "2025-11" */
+    suspend fun reach(day: String) = asking.withLock {
+        var now = all ?: return@withLock
+        while (now.next.isNotEmpty() && now.rows.lastOrNull().let { it == null || it.day >= day }) now = now.plus(ask(now.next) ?: break)
+        all = now
+    }
+
     /** What was just changed here, before the next look says the same */
     fun change(to: (StatsHistory) -> StatsHistory) {
         all = all?.let(to)

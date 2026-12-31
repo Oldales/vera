@@ -161,6 +161,8 @@ internal class StatsModel(
     /** The end of the list is near */
     fun more() = lines.more()
 
+    suspend fun reach(day: String) = lines.reach(day)
+
     private suspend fun historyFrom(before: String): StatsHistory? {
         val args = JSONObject().apply { if (before.isNotEmpty()) put("before", before) }
         val answer = stremio.veraStatsHistory(args.toString(), viewer)
@@ -181,13 +183,25 @@ internal class StatsModel(
     fun hide(title: StatsTitle) = change(StatsEdit.Hide(title), StatsWords.hidden(title))
 
     private fun change(edit: StatsEdit, words: String) {
+        // (the notice before goes too: what it told of was just sent)
+        val n = hold(edit)
+        notice = VeraNotice.offer(app, words, "Undo", onGone = { go(n) }) { undo(n) }
+    }
+
+    /** A change that isn't sent yet; one that still waited is. Its number, for [undo] and [go] */
+    fun hold(edit: StatsEdit): Int {
         val step = held.add(edit)
         held = step.held
-        val n = step.held.all.last().n
-        // (the notice before goes too: that one was just sent)
-        for (one in step.send) send(one)
-        notice = VeraNotice.offer(app, words, "Undo", onGone = { send(held.push(n)) }) { held = held.undo(n) }
+        step.send.forEach(::send)
+        return step.held.all.last().n
     }
+
+    fun undo(n: Int) {
+        held = held.undo(n)
+    }
+
+    /** It can't be taken back any more: it's sent */
+    fun go(n: Int) = send(held.push(n))
 
     private fun send(step: StatsHeld.Step) {
         held = step.held
