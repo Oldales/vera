@@ -917,6 +917,7 @@ private struct AddonsStep: View {
     }
 
     private var hasStreams: Bool { !streamAddons.isEmpty }
+    private var note: String? { hasStreams ? nil : "You can add or change addons anytime under Profile → Addons." }
 
     private var statusTitle: String {
         if hasStreams {
@@ -995,6 +996,7 @@ private struct AddonsStep: View {
                             .foregroundStyle(Dx.muted)
                             .padding(.top, VeraSpace.md)
                     }
+                    WizardStepNote(text: note, inPage: true)
                 }
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.bottom, VeraSpace.xxl)
@@ -1003,7 +1005,7 @@ private struct AddonsStep: View {
             }
 
             WizardStepFooter(
-                note: hasStreams ? nil : "You can add or change addons anytime under Profile → Addons.",
+                note: note,
                 primaryLabel: hasStreams ? "Continue" : "Continue without stream addons",
                 onPrimary: onContinue
             )
@@ -1023,6 +1025,8 @@ private struct ProfileStep: View {
     var onAddProfile: () -> Void
     var onSetPin: () -> Void
     var onContinue: () -> Void
+
+    private var note: String { "You can add or edit profiles anytime by tapping your picture on Profile." }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1062,6 +1066,7 @@ private struct ProfileStep: View {
                         Loading()
                             .padding(.top, VeraSpace.xl)
                     }
+                    WizardStepNote(text: note, inPage: true)
                 }
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.bottom, VeraSpace.xxl)
@@ -1070,7 +1075,7 @@ private struct ProfileStep: View {
             }
 
             WizardStepFooter(
-                note: "You can add or edit profiles anytime by tapping your picture on Profile.",
+                note: note,
                 primaryLabel: "Continue",
                 onPrimary: onContinue
             )
@@ -1391,6 +1396,8 @@ private struct ApiKeysStep: View {
         }.count
     }
 
+    private var note: String { "You can add or change keys anytime in Settings → AI & API keys." }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -1415,6 +1422,7 @@ private struct ApiKeysStep: View {
                         .veraFont(.small)
                         .foregroundStyle(Dx.muted)
                         .padding(.top, VeraSpace.md)
+                    WizardStepNote(text: note, inPage: true)
                 }
                 .padding(.horizontal, VeraSpace.gutter)
                 .padding(.bottom, VeraSpace.xxl)
@@ -1423,7 +1431,7 @@ private struct ApiKeysStep: View {
             }
 
             WizardStepFooter(
-                note: "You can add or change keys anytime in Settings → AI & API keys.",
+                note: note,
                 primaryLabel: addedCount > 0 ? "Continue" : "Skip for now",
                 onPrimary: onContinue
             )
@@ -1795,6 +1803,23 @@ private struct WizardActionRow: View {
     }
 }
 
+/** A step's hint: over its button, or at the end of the page ([inPage]) with the largest text, where it would fill half
+    the screen and still be cut off */
+private struct WizardStepNote: View {
+    @Environment(\.dynamicTypeSize) private var textSize
+    var text: String?
+    var inPage: Bool
+
+    var body: some View {
+        if let text, !text.isEmpty, textSize.isAccessibilitySize == inPage {
+            Text(text)
+                .veraFont(.small)
+                .foregroundStyle(Dx.muted)
+                .padding(.top, inPage ? VeraSpace.lg : 0)
+        }
+    }
+}
+
 private struct WizardStepFooter: View {
     var note: String?
     var primaryLabel: String
@@ -1802,11 +1827,7 @@ private struct WizardStepFooter: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: VeraSpace.sm) {
-            if let note, !note.isEmpty {
-                Text(note)
-                    .veraFont(.small)
-                    .foregroundStyle(Dx.muted)
-            }
+            WizardStepNote(text: note, inPage: false)
             VeraButton(label: primaryLabel, kind: .primary, wide: true) { onPrimary() }
         }
         .padding(.horizontal, VeraSpace.gutter)
