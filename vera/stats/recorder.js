@@ -185,7 +185,11 @@ export function createDiaryRecorder(host, parts) {
       if (!meta || one.joined) return;
       learn(one, meta);
       if (open.get(id) === one) { changed.add(id); await saveOpen(alive); }
-      else if (one.saved) await saveLine(one, alive); // (closed meanwhile)
+      else if (one.saved && await saveLine(one, alive) === "refused" && alive()) { // (closed meanwhile)
+        delete one.rest;
+        one.closed = true;
+        await parts.store.saveSession(id, one); // (18+ after all, perhaps: the next start tries again)
+      }
     })).catch((error) => host.log("diary: a title's details:", error?.name));
   };
 
@@ -307,8 +311,8 @@ export function createDiaryRecorder(host, parts) {
           if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
           if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
           if (!one.rest) {
-            // (veraFinished's rule for a close whose credits aren't known; one that closed was told)
-            if (!one.closed) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
+            // (veraFinished's rule for a close whose credits aren't known; a close was told, a retry's too)
+            if (!one.closed && !one.retry) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
             const answer = await saveLine(one, alive);
             if (answer === "refused" || !alive()) continue;
             ask(id, one);

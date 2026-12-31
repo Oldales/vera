@@ -181,9 +181,13 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
   };
 
   // again: { id, rawId } of rawAgain, null for a row that has no rawId
-  const reclassify = (viewer, id, adult, again) => {
+  const reclassify = (viewer, id, looked, again) => {
     const live = group(viewer, id).filter((row) => !isTombstone(row));
     if (!live.length) return false;
+    // One title: 18+ in one row is 18+ in all of them
+    const adult = live.some((row) => row.adult === "adult") ? "adult" : looked;
+    // (what plays under a viewer who was merged away meanwhile is on the kept one's row)
+    const own = live.some((row) => row.viewer === viewer);
     let ok = true;
     const save = (row) => { if (!put(row.viewer, row.id, row)) ok = false; };
     const known = (row) => row.adult === "clean" || !missing(row.seq);
@@ -191,8 +195,9 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
     const moves = again && live.some(known);
     for (const row of live) {
       const plain = without(row, ["classPending", "streamStubs"]);
-      // Looked up, and it stays unknown; or another viewer's, with names of its own that nobody looked at yet
-      const settled = row.adult !== "legacy" || !row.classPending || (row.viewer !== viewer && !!row.streamStubs);
+      // Looked up, and it stays unknown; or another viewer's, who has a lookup of its own coming
+      const settled = row.adult !== "legacy" || !row.classPending
+        || (own && row.viewer !== viewer && (adult === "legacy" || !!row.streamStubs));
       if (adult !== "adult" && settled) continue;
       if (adult === "clean") {
         const { local, ...rest } = plain;

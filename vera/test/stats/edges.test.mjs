@@ -218,6 +218,40 @@ describe("one line in two viewers' rows", () => {
     assert.deepEqual((await dev.store.pending()).map((row) => row.viewer), ["kid"]);
   });
 
+  test("one that waits beside the other's 18+ row is 18+ too, whatever its lookup says", async () => {
+    const dev = await device();
+    await dev.store.patchOpinion("kid", LIKE, rating("like", T, { adult: "legacy" }));
+    await dev.store.reclassify("kid", LIKE, "adult");
+    await dev.store.patchOpinion("main", LIKE, rating("like", T + S, { adult: "legacy" }));
+    await dev.store.merged("kid", "main");
+    await dev.store.reclassify("main", LIKE, "clean");
+    assert.deepEqual([(await dev.rows()).map((row) => row.adult), await dev.store.waiting()], [["adult", "adult"], []]);
+  });
+
+  test("the other one's cut name says nothing of a row without one", async () => {
+    const dev = await both({});
+    await dev.store.merged("kid", "main");
+    await dev.store.reclassify("main", RAW, "legacy");
+    assert.deepEqual(await classes(dev), { kid: ["legacy", true], main: ["legacy", false] });
+    await dev.store.reclassify("kid", RAW, "clean");
+    assert.deepEqual(await classes(dev), { kid: ["clean", false], main: ["legacy", false] });
+  });
+
+  test("merged before its first save: what plays gets its class at the end", async () => {
+    const dev = await device();
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "kid", streamStub: "Film 1080p", streamStubCut: true });
+    await dev.quiet();
+    await dev.store.merged("kid", "main");
+    dev.clock += 10 * M;
+    dev.recorder.diaryProgress({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M });
+    dev.recorder.flush();
+    await dev.quiet();
+    assert.deepEqual(await classes(dev), { main: ["legacy", true] });
+    dev.recorder.diaryClose({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M, veraAdult: false, streamMarked: false });
+    await dev.quiet();
+    assert.deepEqual(await classes(dev), { main: ["clean", false] });
+  });
+
   test("18+ after all: what only this device has goes along to the other id", async () => {
     const dev = await device(), id = await C.opaqueId("s", LIKE);
     await dev.store.patchOpinion("kid", LIKE, rating("like", T + 100, { adult: "legacy" }));
@@ -257,6 +291,38 @@ describe("what fails or comes too late", () => {
     // (looked at before the rows are read, and once more after it)
     await dev.store.rehash("other", () => ++asked < 3);
     assert.deepEqual([await dev.store.meta("salt"), (await dev.rows()).map((row) => row.id)], ["s", [dev.id]]);
+  });
+
+  test("18+ by details that came after the end, and that isn't saved: the next start takes it off the server", async () => {
+    const dev = await device(), { reclassify } = dev.store;
+    let answer;
+    dev.parts.metaFetch.meta = () => new Promise((resolve) => { answer = resolve; });
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    dev.clock += 10 * M;
+    dev.recorder.diaryClose({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M, finished: false });
+    await dev.quiet();
+    const [row] = await dev.store.waiting();
+    await dev.store.settle([{ viewer: "main", line: C.wireLine(row) }], [{ status: "accepted", seq: 1 }], { sentAt: dev.clock, now: dev.clock, prev: 0, seq: 1, salt: "s" });
+    dev.store.reclassify = async () => false;
+    answer({ id: "tt1", type: "movie", name: "Film", genres: ["Adult"], adult: true });
+    await dev.quiet();
+    dev.store.reclassify = reclassify;
+    const next = createDiaryRecorder(dev.host, dev.parts);
+    await next.closeStale();
+    assert.deepEqual((await dev.store.waiting()).map((one) => [one.id, !!C.wireLine(one).deletedAt]), [[dev.id, true]]);
+    assert.deepEqual(await dev.store.sessions(), []);
+  });
+
+  test("another quality before the credits, and nothing after it: it isn't finished", async () => {
+    const dev = await device();
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    dev.clock += 91 * M;
+    dev.recorder.diaryClose({ playbackId: "p1", timeMs: 91 * M, durationMs: 100 * M, playedMs: 91 * M, finished: false, retry: true });
+    await dev.quiet();
+    dev.clock += 20 * M;
+    const next = createDiaryRecorder(dev.host, dev.parts);
+    await next.closeStale();
+    assert.deepEqual((await dev.store.lines("main")).map((row) => row.finished), [false]);
   });
 
   test("closed before the credits: the next start doesn't call it finished", async () => {

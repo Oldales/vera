@@ -227,8 +227,10 @@ import { createDiaryRows } from "./rows.js";
 //                                           the title's own row has the rating. false: a guard, a tombstone, or no such
 //                                           row: a row that no server can have only gets its class.
 //                                           Rows of the line that no server can have go along to that other id. clean and
-//                                           legacy only settle a class that still waits (classPending), and not that of
-//                                           another viewer's row with stream names of its own: those get their own lookup.
+//                                           legacy only settle a class that still waits (classPending). clean leaves out
+//                                           another viewer's row with stream names of its own, and legacy every other
+//                                           viewer's: those get their own lookup. When a row of the line is adult, clean
+//                                           and legacy are adult too: it is one title.
 //                                           A row that turns clean loses local, in the same write as its class. Accepted:
 //                                           a clean copy that a pull adds to a row that is "adult" already stays on the
 //                                           server, until that row is deleted

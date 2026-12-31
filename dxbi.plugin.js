@@ -27376,9 +27376,13 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
   };
 
   // again: { id, rawId } of rawAgain, null for a row that has no rawId
-  const reclassify = (viewer, id, adult, again) => {
+  const reclassify = (viewer, id, looked, again) => {
     const live = group(viewer, id).filter((row) => !isTombstone(row));
     if (!live.length) return false;
+    // One title: 18+ in one row is 18+ in all of them
+    const adult = live.some((row) => row.adult === "adult") ? "adult" : looked;
+    // (what plays under a viewer who was merged away meanwhile is on the kept one's row)
+    const own = live.some((row) => row.viewer === viewer);
     let ok = true;
     const save = (row) => { if (!put(row.viewer, row.id, row)) ok = false; };
     const known = (row) => row.adult === "clean" || !missing(row.seq);
@@ -27386,8 +27390,9 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
     const moves = again && live.some(known);
     for (const row of live) {
       const plain = without(row, ["classPending", "streamStubs"]);
-      // Looked up, and it stays unknown; or another viewer's, with names of its own that nobody looked at yet
-      const settled = row.adult !== "legacy" || !row.classPending || (row.viewer !== viewer && !!row.streamStubs);
+      // Looked up, and it stays unknown; or another viewer's, who has a lookup of its own coming
+      const settled = row.adult !== "legacy" || !row.classPending
+        || (own && row.viewer !== viewer && (adult === "legacy" || !!row.streamStubs));
       if (adult !== "adult" && settled) continue;
       if (adult === "clean") {
         const { local, ...rest } = plain;
@@ -27897,8 +27902,10 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
 //                                           the title's own row has the rating. false: a guard, a tombstone, or no such
 //                                           row: a row that no server can have only gets its class.
 //                                           Rows of the line that no server can have go along to that other id. clean and
-//                                           legacy only settle a class that still waits (classPending), and not that of
-//                                           another viewer's row with stream names of its own: those get their own lookup.
+//                                           legacy only settle a class that still waits (classPending). clean leaves out
+//                                           another viewer's row with stream names of its own, and legacy every other
+//                                           viewer's: those get their own lookup. When a row of the line is adult, clean
+//                                           and legacy are adult too: it is one title.
 //                                           A row that turns clean loses local, in the same write as its class. Accepted:
 //                                           a clean copy that a pull adds to a row that is "adult" already stays on the
 //                                           server, until that row is deleted
@@ -28786,7 +28793,11 @@ function createDiaryRecorder(host, parts) {
       if (!meta || one.joined) return;
       learn(one, meta);
       if (open.get(id) === one) { changed.add(id); await saveOpen(alive); }
-      else if (one.saved) await saveLine(one, alive); // (closed meanwhile)
+      else if (one.saved && await saveLine(one, alive) === "refused" && alive()) { // (closed meanwhile)
+        delete one.rest;
+        one.closed = true;
+        await parts.store.saveSession(id, one); // (18+ after all, perhaps: the next start tries again)
+      }
     })).catch((error) => host.log("diary: a title's details:", error?.name));
   };
 
@@ -28908,8 +28919,8 @@ function createDiaryRecorder(host, parts) {
           if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
           if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
           if (!one.rest) {
-            // (veraFinished's rule for a close whose credits aren't known; one that closed was told)
-            if (!one.closed) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
+            // (veraFinished's rule for a close whose credits aren't known; a close was told, a retry's too)
+            if (!one.closed && !one.retry) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
             const answer = await saveLine(one, alive);
             if (answer === "refused" || !alive()) continue;
             ask(id, one);
