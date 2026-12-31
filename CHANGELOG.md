@@ -25,7 +25,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Vera remembers what you watched, for the new stats page (all apps):** with *Watch stats* on, each time you play something for five
   minutes or more is kept as a line of its own: the title and episode, when, how long it really played and whether you finished
   it, with your like or dislike. It syncs with your other devices, waits on the device while there's no internet, and counts a video
-  that stopped and went on as one. 18+ titles and streams, and ones Vera isn't sure of, never leave the device. *Your stats* looks
+  that stopped and went on as one. What you watched before comes from your Stremio library, once, as estimates without a date
+  (`vera/stats/import.js`). 18+ titles and streams, and ones Vera isn't sure of, never leave the device. *Your stats* looks
   the same for now; the page that shows all this comes later. On Android, *Settings → Privacy & sync → Delete all history* clears it
   for the current profile on every device, and the stats with it. [PRIVACY.md](PRIVACY.md) says what is stored
   (`vera/stats/`, `vera/bridge/playback/diary.js`, `WatchDiarySpec.lean`).

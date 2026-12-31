@@ -235,6 +235,14 @@
       this.share(d, true, viewerId);
     },
 
+    // Vera: a viewer's stats on every device, each by itself: this one's first, then the copies the others shared
+    veraOld(viewerId) {
+      const shared = `statsShare:${viewerId}_`, own = shared + this.device();
+      const others = Object.keys(store.data).filter((k) => k.startsWith(shared) && k !== own && !k.slice(shared.length).includes("_"));
+      const mine = this.viewerId === viewerId && this.data ? this.data : store.get("stats:" + viewerId, null);
+      return [mine, ...others.map((k) => store.get(k, null))].filter((one) => one && one.v === 1);
+    },
+
     // Vera: this device's id for its shared copy (never synced: each device has its own)
     device() {
       let id = store.get("statsDevice", null);

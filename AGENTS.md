@@ -76,7 +76,9 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   tells `vera/bridge/playback/diary.js`: started, progress, closed, with the time it really played (`veraNativePlayedMs`).
   Every other rule (`contract.js` has them) sits in `rows.js`, `recorder.js` and `plays.js`. Each file gets `(host, parts)` from
   `vera/stats/manifest.mjs`, which also says where it goes in the plugin; read a host value when it's used, never while the
-  plugin loads. Only a line whose title and stream are known not to be 18+ leaves the device. The old numbers (`legacy.js`) go on
+  plugin loads. Only a line whose title and stream are known not to be 18+ leaves the device. `import.js` makes estimated lines
+  from the Stremio library, once per viewer (its markers are on the server too); `summary.js`, `history.js` and `story.js` only count
+  what they're given, with no clock or network of their own. The old numbers (`legacy.js`) go on
   beside it, and *Your stats* still shows those.
 - **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
   (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
