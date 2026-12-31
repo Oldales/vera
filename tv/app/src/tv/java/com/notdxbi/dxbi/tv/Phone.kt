@@ -31,6 +31,7 @@ import okio.Path.Companion.toOkioPath
 import org.json.JSONObject
 import java.io.File
 import java.lang.ref.WeakReference
+import com.notdxbi.dxbi.tv.diagnostics.VeraLab
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.phone.Engine
 import com.notdxbi.dxbi.tv.phone.Stremio
@@ -99,7 +100,7 @@ object Phone {
         if (!BuildConfig.NATIVE_TV) return
         initApp(activity)
         screenRoot = WeakReference(root)
-        val engine = Engine(js).also { engine = it }
+        val engine = Engine(VeraLab.page ?: js).also { engine = it }
         val page = TvPageLoad(activity::reloadPage).also { page = it }
         // (as on the phone: the launch film's first picture is the splash's own, and it's claimed before a screen draws)
         if (VeraLaunchIntro.claim() && Build.VERSION.SDK_INT >= 31) {
@@ -127,8 +128,8 @@ object Phone {
         engine?.onMessage("""{"type":"gone"}""")
     }
 
-    /** The TV leaves every request of the page to the page */
-    fun intercept(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? = null
+    /** The TV leaves every request of the page to the page (the lab build has none) */
+    fun intercept(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? = VeraLab.blank()
 
     fun pageFailed() {
         page?.failed()

@@ -22,7 +22,7 @@ class StatsPagesTest {
 
     private fun answer(name: String, next: String) = StatsHistory(
         flags = StatsFlags(false, false, false),
-        rows = listOf(StatsRow(StatsTitle(name, "movie", name, null), "2026-12-01", 0, null, null, emptyList())),
+        rows = listOf(StatsRow(StatsTitle(name, "movie", name, null), if (name == "c") "2026-10-05" else "2026-12-01", 0, null, null, emptyList())),
         days = emptyMap(), next = next, watches = 0, since = "", imported = emptyList(), hidden = emptyList(),
     )
 
@@ -92,6 +92,18 @@ class StatsPagesTest {
         pages.more()
         pages.more()
         assertEquals(listOf("a", "b", "c"), pages.names())
+        assertEquals(listOf("", "b", "c"), asked)
+    }
+
+    @Test
+    fun `as far back as a day or a month asks for`() = runBlocking<Unit> {
+        val pages = pages()
+        pages.again()
+        pages.reach("2026-12-05")
+        assertEquals(listOf("a"), pages.names())
+        pages.reach("2026-11")
+        assertEquals(listOf("a", "b", "c"), pages.names())
+        pages.reach("2020-01")
         assertEquals(listOf("", "b", "c"), asked)
     }
 }

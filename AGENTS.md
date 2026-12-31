@@ -66,6 +66,9 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   (`VeraSettingsState`, `VeraTitleActions`, `VeraLibraryCategories`, `VeraStreamSort`, …). A page that takes the arrows for
   itself (a row picked up to move) uses `TvPlace(steer = …)`; a logo that must stay readable is a `TvReadableLogo`. TV Settings has
   its own list, `TV_SETTINGS_SECTIONS`: a row the phone adds by hand (`go.…`) has to be added there too.
+- **Native TV screens on the made-up account:** `./gradlew assembleTvLab -PveraNativeTv=true -PveraTvLab=true` builds
+  `com.oldales.vera.tvlab`, the phone lab's page and answers (`src/lab`) under the TV screens. For looking at a screen beside its
+  mockup; nothing builds or releases it. `adb shell setprop debug.vera.lab stats-empty` opens another of its accounts (`src/lab/assets`).
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
@@ -184,7 +187,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, `StatsHeldSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvStatsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, `StatsHeldSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -216,12 +219,15 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 ## Android notes
 
-- **Your stats and History** (`mobile/.../phone/ui/stats/`, routes in `StatsRoutes.kt`): one `StatsModel`, kept with Your stats on
+- **Your stats and History** (phone: `mobile/.../phone/ui/stats/`, routes in `StatsRoutes.kt`): one `StatsModel` (`main`), kept with Your stats on
   the back stack, asks the page (`phone.statsV3`, `phone.statsHistory`, …: shapes in `vera/stats/contract.js`). Reading an answer and
   every sentence are plain functions in `main/` that the iPhone runs too (`VeraStatsAnswer.kt`, `VeraStatsLines.kt`). A delete or Hide
   is off the page at once and sent only when its Undo has gone, or the page is left (`VeraStatsHeld.kt`, `StatsHeldSpec.lean`,
   `VeraNotice.offer(onGone = …)`): the server never takes a delete back. The pages take the time from `VeraLab.now`, so the lab's
   pictures stay the same every day; its made-up numbers are the approved sample (`tools/android-lab-stats.mjs`).
+  On native TV the page is `tvui/stats/` with the same model, sentences and answers; which month the list is at, where the ring lands
+  and what Back does is `TvStatsRules.kt` (`TvStatsSpec.lean`). A TV says things without an Undo button, so what's deleted or hidden
+  there turns into *Undo* in the menu it was done from, and is sent when that menu closes.
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
   merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
   the typed words through `Title.searchName`. The watch diary has the same rule in

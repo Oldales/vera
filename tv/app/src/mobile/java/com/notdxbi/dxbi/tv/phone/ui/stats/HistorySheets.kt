@@ -44,7 +44,7 @@ import com.notdxbi.dxbi.tv.phone.ui.StatsRow
 import com.notdxbi.dxbi.tv.phone.ui.StatsWords
 import com.notdxbi.dxbi.tv.phone.ui.settings.DeleteHistorySheet
 import com.notdxbi.dxbi.tv.phone.ui.settings.SettingSheet
-import com.notdxbi.dxbi.tv.phone.ui.settings.deleteHistoryError
+import com.notdxbi.dxbi.tv.phone.ui.deleteHistoryError
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraDialog
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice

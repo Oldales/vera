@@ -438,7 +438,10 @@ androidComponents {
     }
     // (the preview build is the phone app's)
     beforeVariants(selector().withFlavor("device" to "tv").withBuildType("preview")) { it.enable = false }
-    beforeVariants(selector().withFlavor("device" to "tv").withBuildType("lab")) { it.enable = false }
+    // (its lab build, to look at the native screens on the made-up account: only with -PveraTvLab=true -PveraNativeTv=true)
+    val tvLab = providers.gradleProperty("veraTvLab").orNull == "true"
+    beforeVariants(selector().withFlavor("device" to "tv").withBuildType("lab")) { it.enable = tvLab }
+    onVariants(selector().withFlavor("device" to "tv").withBuildType("lab")) { it.applicationId.set("com.oldales.vera.tvlab") }
     onVariants(selector().withFlavor("device" to "mobile").withBuildType("lab")) { it.applicationId.set("com.oldales.vera.lab") }
 }
 

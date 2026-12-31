@@ -110,6 +110,13 @@ internal data class StatsDecadeTitles(val items: List<StatsTitle>, val seen: Lis
 /** How an edit went: null when it worked */
 internal enum class StatsRefusal { OFF, FULL, FAILED }
 
+/** What Delete all history says when the page's [answer] isn't a yes; empty when it's done */
+internal fun deleteHistoryError(answer: String?): String = when {
+    answer == null -> "Vera isn't ready yet. Try again in a moment."
+    StatsAnswers.refusal(answer) == null -> ""
+    else -> "Vera couldn't delete it. Try again in a moment."
+}
+
 internal object StatsAnswers {
     /** [weekStart]: the one it was asked with, 0 Sunday … 6 */
     fun page(json: String?, weekStart: Int): StatsPage? {

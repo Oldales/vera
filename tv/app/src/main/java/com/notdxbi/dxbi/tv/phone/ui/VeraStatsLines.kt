@@ -126,14 +126,13 @@ internal object StatsWords {
     }
 
     /** "Watched twice · 5h", "24 episodes · about 18h 14m" */
-    fun top(title: StatsTop): String {
-        val what = when {
-            title.title.type == "series" && title.count > 0 -> statsPlural(title.count, "episode")
-            title.title.film && title.count == 2 -> "Watched twice"
-            title.title.film && title.count > 2 -> "Watched ${title.count} times"
-            else -> statsTypeName(title.title.type)
-        }
-        return what + DOT + time(title.seconds, title.estimated)
+    fun top(title: StatsTop): String = topWhat(title) + DOT + time(title.seconds, title.estimated)
+
+    fun topWhat(title: StatsTop): String = when {
+        title.title.type == "series" && title.count > 0 -> statsPlural(title.count, "episode")
+        title.title.film && title.count == 2 -> "Watched twice"
+        title.title.film && title.count > 2 -> "Watched ${title.count} times"
+        else -> statsTypeName(title.title.type)
     }
 
     fun person(person: StatsPerson): String = statsPlural(person.titles.size, "title") + DOT + time(person.seconds, person.estimated)

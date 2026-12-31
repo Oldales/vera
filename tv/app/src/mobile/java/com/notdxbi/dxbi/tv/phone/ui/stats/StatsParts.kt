@@ -1,9 +1,5 @@
 package com.notdxbi.dxbi.tv.phone.ui.stats
 
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -47,11 +42,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.notdxbi.dxbi.tv.diagnostics.VeraLab
 import com.notdxbi.dxbi.tv.phone.Title
 import com.notdxbi.dxbi.tv.phone.ui.Art
 import com.notdxbi.dxbi.tv.phone.ui.Dx
-import com.notdxbi.dxbi.tv.phone.ui.StatsClock
 import com.notdxbi.dxbi.tv.phone.ui.StatsTitle
 import com.notdxbi.dxbi.tv.phone.ui.StatsWords
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
@@ -64,8 +57,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraPoster
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPoster
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
-import java.util.Calendar
-import java.util.Locale
 
 // What the Stats and History pages are made of. The sizes are the approved mockup's (round 2, 412 dp wide).
 
@@ -89,27 +80,6 @@ internal object StatsType {
     /** 15/20, a menu's and a button's */
     val action: TextStyle @Composable get() = MaterialTheme.typography.labelLarge.copy(lineHeight = 20.sp)
 }
-
-/** Today, the device's own way to write a time, and its clock */
-@Composable
-internal fun rememberStatsClock(): StatsClock {
-    val context = LocalContext.current
-    val now = Calendar.getInstance().apply { timeInMillis = VeraLab.now() }
-    val today = "%04d-%02d-%02d".format(Locale.ROOT, now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1, now.get(Calendar.DAY_OF_MONTH))
-    val hours24 = DateFormat.is24HourFormat(context)
-    return remember(today, hours24) {
-        val calendar = Calendar.getInstance()
-        StatsClock(today, hours24) { ms ->
-            calendar.timeInMillis = ms
-            calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
-        }
-    }
-}
-
-internal fun statsOnline(context: Context): Boolean = runCatching {
-    val network = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    network.getNetworkCapabilities(network.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-}.getOrDefault(true)
 
 /** A part of the page: its name, "See all 29", and what's under it */
 @Composable

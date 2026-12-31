@@ -104,10 +104,10 @@ class TvColumnScope internal constructor(private val id: String, private val lan
     }
 
     /** One group, one control to a line: settings, streams, a long menu. */
-    fun <T> lines(of: TvRowOf<T>, pane: String? = null, left: String? = null, right: String? = null, item: @Composable (T, String) -> Unit) {
+    fun <T> lines(of: TvRowOf<T>, pane: String? = null, left: String? = null, right: String? = null, up: String? = null, item: @Composable (T, String) -> Unit) {
         require(!of.all) { "${of.id}: only a row ends in a card for the whole list" }
         if (of.items.isEmpty()) return
-        val group = TvGroup(of.id, TvAxis.Y, of.names, remembers = of.remembers, pane = pane, left = left, right = right)
+        val group = TvGroup(of.id, TvAxis.Y, of.names, remembers = of.remembers, pane = pane, left = left, right = right, up = up)
         list(group)
         of.items.forEachIndexed { i, thing ->
             val name = of.names[i].id
