@@ -231,6 +231,7 @@ export function createDiarySync(host, parts) {
   const upToDate = () => {
     lastAt = host.now();
     parts.opinions.copyOnce(host.viewers().current()?.id);
+    parts.imports.importTitles();
   };
 
   // ---- Markers ----

@@ -373,19 +373,17 @@ describe("the vera/stats file map", () => {
   });
 });
 
-// Wave 0b ships the modules empty. The stream that writes a method takes it out of these lists.
-describe("the diary's stubs", () => {
-  // Reading anything at all from the plugin fails the test: no fetch, no IndexedDB, no settings
-  const untouchable = new Proxy({}, { get(_, key) { throw new Error(`the stub used host.${String(key)}`); } });
+describe("veraStats", () => {
+  const broken = new Proxy({ log() {} }, { get(host, key) { if (key in host) return host[key]; throw new Error(`no ${String(key)}`); } });
 
-  test("every answer and edit is there, and those that aren't written yet answer without touching anything", async () => {
-    const stats = createVeraStats(untouchable);
+  test("every answer and edit is there, and says that it failed when it does", async () => {
+    const stats = createVeraStats(broken);
     const [answers, edits] = [STATS_DX_METHODS.answers, STATS_DX_METHODS.edits].map((list) => list.map((name) => name.replace("phone.", "")));
     for (const name of answers) {
-      assert.equal(await stats[name]({ v: 3, id: "tt1", year: 2026 }), null, name);
+      assert.equal(await stats[name]({ v: 3, id: "tt1" }), null, name);
       assert.equal(VERA_FILTERED_DX_METHODS.includes(`phone.${name}`), true, name);
     }
-    for (const name of edits) if (name !== "statsDeleteAll") assert.deepEqual(await stats[name]({ id: "tt1" }), { ok: false, reason: "off" }, name);
+    for (const name of edits) if (name !== "statsDeleteAll") assert.deepEqual(await stats[name]({ id: "tt1" }), { ok: false, reason: "failed" }, name);
     const rest = Object.keys(stats).filter((name) => !answers.includes(name) && !edits.includes(name));
     assert.deepEqual(rest.sort(), [
       "accountReady", "accountSwitched", "diaryAlong", "diaryClose", "diaryHeard", "diaryProgress", "diaryStart", "diaryWaiting",
