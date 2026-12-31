@@ -341,6 +341,7 @@ androidComponents {
                 repoDir.dir("vera/core"),
                 repoDir.dir("vera/party"),
                 repoDir.dir("vera/playback"),
+                repoDir.dir("vera/stats"),
                 repoDir.dir("vera/notes"),
                 repoDir.file("vera/UPSTREAM"),
                 repoDir.file("vera/REV"),

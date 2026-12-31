@@ -20423,7 +20423,9 @@ const syncPack = {
     // with a marker is an account's (a cold start that doesn't see the account yet doesn't make it a guest's).
     GUEST_MARK: "vera.guestData",
     noteGuest() {
-      if (!this.local("dxbi.syncAccount")) this.local(this.GUEST_MARK, "1");
+      if (this.local("dxbi.syncAccount")) return;
+      this.local(this.GUEST_MARK, "1");
+      if (typeof veraStats !== "undefined") veraStats.accountReady();
     },
 
     // Vera (Step 0.1 transition): pin the active private vera-sync endpoint on devices that have already
@@ -29653,7 +29655,8 @@ function createDiaryQueue(host, parts) {
 //                          new server is a copy with the same salt. When its salt is another one, the first answer says so
 //                          and run() re-hashes once more. Operations go before lines, as always
 //   syncToggled(on)        Cloud sync switched. The /sync that goes then takes along what waited
-//   accountReady()         after every reconcileAccount(): once for an account, the sweep, and what waits from an earlier start
+//   accountReady()         after every reconcileAccount(), and when nobody is signed in and this device is no account's: once for
+//                          an account or a guest, what waits from an earlier start. For an account the sweep before it
 //   reset()                account switch: synchronous
 function createDiarySync(host, parts) {
   const C = veraDiaryContract, { ALONG_LINES, UPLOAD_LINES } = C.NUMBERS;
@@ -29956,12 +29959,12 @@ function createDiarySync(host, parts) {
     },
     accountReady() {
       const id = session().auth()?.id || "";
-      if (!id || swept === id) return;
-      swept = id;
+      if (swept === (id || "guest")) return;
+      swept = id || "guest";
       then(async (alive) => {
-        await parts.store.sweep();
+        if (id) await parts.store.sweep();
         if (alive()) await parts.recorder.closeStale();
-        if (alive()) await parts.queue.check();
+        if (alive() && id) await parts.queue.check();
         if (alive() && !on()) parts.opinions.copyOnce(host.viewers().current()?.id);
       });
     },

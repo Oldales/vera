@@ -444,6 +444,13 @@ describe("another server, another account", () => {
     phone.sync1.accountReady();
     await phone.sync();
     assert.deepEqual([sweeps, phone.stale], [2, 2]);
+    // A guest: what waits from an earlier start too, but no sweep (it could take an account's diary)
+    phone.signIn(null);
+    phone.sync1.reset();
+    phone.requests();
+    for (let n = 0; n < 3; n++) phone.sync1.accountReady();
+    await phone.sync();
+    assert.deepEqual([sweeps, phone.stale, phone.requests()], [2, 3, []]);
   }));
 
   test("an answer for the last account or server is never used", within(async (server) => {
