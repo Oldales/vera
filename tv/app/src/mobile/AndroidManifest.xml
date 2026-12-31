@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Saving a slide of the December story to the phone's pictures: from Android 10 on that needs no permission -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- The larger memory allowance: a 4K stream's buffer (ExoPlayer keeps ~130 MB of it in Java
          memory) took the app past 3/4 of the normal one, and Android then closed the screen under the

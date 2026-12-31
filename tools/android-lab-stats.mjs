@@ -41,15 +41,18 @@ export function statsAnswers() {
     if (!PEOPLE[one.name]) throw new Error("tools/android-lab-stats.mjs: a person of the sample without a made-up name");
     return { ...one, name: PEOPLE[one.name], titles: remade(one.titles) };
   };
+  let story = false;
   const remade = (value, key = "") => {
     // (LabData reads it as that moment on the phone's own clock)
     if (typeof value === "string") return made.get(value)?.id ?? (/^\d{4}-\d{2}-\d{2}T/.test(value) ? `at:${value}` : value);
     if (Array.isArray(value)) {
       if (key === "actors" || key === "directors") return value.map(person);
-      if (key === "genres") return value.map((genre) => ({ ...genre, browse: { type: "movie", genre: genre.name } }));
+      // (a title's own genres are only words, and the story's open nothing)
+      if (key === "genres") return value.map((genre) => (typeof genre === "string" || story ? genre : { ...genre, browse: { type: "movie", genre: genre.name } }));
       return value.map((one) => remade(one));
     }
     if (!value || typeof value !== "object") return value;
+    if (value.kind === "actor" || value.kind === "director") return person(value);
     const title = made.get(value.id);
     const all = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, remade(v, k)]));
     // (a title's own name; a run of episodes is only an id)
@@ -57,10 +60,16 @@ export function statsAnswers() {
   };
   const of = (key) => ({ ...made.get(sample.titles[key].id), type: sample.titles[key].type });
   const seen = Object.entries(sample.titles).filter(([key, t]) => t.type === "movie" && Math.floor(t.year / 10) === 201 && sample.lines.some((line) => line[1] === key)).map(([key]) => of(key));
+  const storyOf = () => {
+    story = true;
+    return remade(sample.statsStory);
+  };
   return {
     now: `at:${sample.now}`,
     pages: remade(sample.statsV3),
     history: { ...remade(sample.statsHistory), hidden: [of("barbie"), of("glass")] },
     decade: { items: DECADE.map(film), seen },
+    // (last: what it sets is for the story alone)
+    story: storyOf(),
   };
 }

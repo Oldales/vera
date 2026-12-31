@@ -187,7 +187,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvStatsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, `StatsHeldSpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvStatsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, `StatsHeldSpec`, `StorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -228,6 +228,14 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   On native TV the page is `tvui/stats/` with the same model, sentences and answers; which month the list is at, where the ring lands
   and what Back does is `TvStatsRules.kt` (`TvStatsSpec.lean`). A TV says things without an Undo button, so what's deleted or hidden
   there turns into *Undo* in the menu it was done from, and is sent when that menu closes.
+- **The December story** (`mobile/.../phone/ui/story/`): the page says which slides there are (`vera/stats/story.js`, `phone.statsStory`),
+  `main/.../ui/VeraStory.kt` has their words, blocks and what a tap does (`StorySpec.lean`, `VeraStoryTest`), and the slides are drawn on a plain
+  canvas in units of 412 × 860. Each slide is a `StoryArt` (`StorySlides.kt`, `StoryEndSlides.kt`) that follows from the time alone: `move` says
+  where block `i` is at `t`, and `StoryScene` flies it there from the slide before. So nothing in there may remember a frame. The saved
+  picture is the same slide drawn on a bitmap at its `settled` moment, which is also what *Remove animations* shows and what the
+  lab's pictures are of. A new slide needs its kind in `contract.js`, its words, its art and a step in `statsStory` of `ScreenTests.kt`. Lumi's outfit
+  for a slide is `LumiPart.wear`; the last slide always has the viewer's own. The emulator's software graphics crash on it at tablet size: start
+  that one with `-gpu host`.
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
   merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
   the typed words through `Title.searchName`. The watch diary has the same rule in

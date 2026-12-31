@@ -15,6 +15,7 @@ import com.notdxbi.dxbi.tv.phone.net.veraNet
 import com.notdxbi.dxbi.tv.phone.ui.search.VeraSearchFocus
 import com.notdxbi.dxbi.tv.phone.ui.search.veraGridOf
 import com.notdxbi.dxbi.tv.phone.ui.search.veraPersonGrid
+import com.notdxbi.dxbi.tv.phone.ui.story.StoryScreen
 import org.json.JSONObject
 
 /** Your stats and the pages opened from it. They share one model, kept with Your stats on the back stack */
@@ -52,6 +53,7 @@ internal fun NavGraphBuilder.statsScreens(stremio: Stremio, nav: NavController, 
                 genre = { type, genre -> search(veraGridOf(type).put("genres", JSONObject().put(genre, 1))) },
                 person = if (veraNet(context).tmdb.keyed) ({ name, photo -> search(veraPersonGrid(null, name, null, photo)) }) else null,
                 hidden = { go("statsHidden") },
+                story = { go("story/$it") },
             )
         }
         StatsScreen(stremio, model(e), goes, back)
@@ -59,6 +61,7 @@ internal fun NavGraphBuilder.statsScreens(stremio: Stremio, nav: NavController, 
     composable("statsList/{list}") { e -> StatsListScreen(model(e), StatsList.valueOf(e.arguments?.getString("list") ?: StatsList.TOP.name), back, onOpen) }
     composable("statsDecade/{decade}") { e -> StatsDecadeScreen(model(e), e.arguments?.getString("decade")?.toIntOrNull() ?: 0, back, onOpen) }
     composable("statsHidden") { e -> StatsHiddenScreen(model(e), back) }
+    composable("story/{year}") { e -> StoryScreen(stremio, e.arguments?.getString("year")?.toIntOrNull() ?: 0, back) }
 }
 
 private const val STATS_ROUTE = "stats"

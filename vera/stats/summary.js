@@ -40,7 +40,7 @@ import { veraDiaryContract } from "./contract.js";
 //   labels(input) -> (id) -> { type, name, year?, genres?, cast?, directors? }
 //   newest(opinions) -> opinion | null  of one title. Of one stamp a clear first, then a like
 //   count(input) -> { model, extra }    extra: what the story shows and the Stats tab doesn't:
-//                                       { lines, days: Map day -> seconds, runs: [[day]], binge, byDecade, opinions, title, label }
+//                                       { lines, binge, opinions, title, label }
 export const veraStatsCount = (() => {
   const { GAVE_UP_MS, DROPPED_MS } = veraDiaryContract.NUMBERS, { videoOf } = veraDiaryContract;
   const DAY = 86400000, HOUR = 3600, STREAK_SECONDS = 60, CHART_DAYS = 30, BINGE_GAP_MS = 30 * 60000, BINGE = 3;
@@ -148,7 +148,7 @@ export const veraStatsCount = (() => {
       const videos = run.map(videoOf);
       return {
         id: run[0].titleId, day: run[0].day, start: run[0].start, end: Math.max(...run.map((line) => line.end)), seconds: sum(run, (line) => line.seconds),
-        episodes: run.filter((_, i) => videos.indexOf(videos[i]) === i).map(({ season = null, episode = null }) => ({ season, episode })),
+        episodes: run.filter((_, i) => videos.indexOf(videos[i]) === i).map(({ season = null, episode = null, start }) => ({ season, episode, start })),
       };
     });
     return binges.filter((one) => one.episodes.length >= BINGE)
@@ -255,7 +255,7 @@ export const veraStatsCount = (() => {
         habits: { hours, weekdays, ...(binge && { binge: { id: binge.id, day: binge.day, episodes: binge.episodes.length, seconds: binge.seconds } }), again },
         dropped: droppedOf(input, title).filter((one) => inYear(one.last)),
       },
-      extra: { lines: mine, days, runs: runs.map((run) => run.map(dayAt)), binge, byDecade, opinions: given, title, label },
+      extra: { lines: mine, binge, opinions: given, title, label },
     };
   };
   return Object.freeze({ dayOf, byTitle, inTime, groupBy, labels, newest, count });

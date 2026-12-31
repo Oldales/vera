@@ -26540,28 +26540,34 @@ function veraLogText(kind, code, details) {
 //                  because phone.veraKeep drops a title without a type and then it could never be shown again. With 18+ off,
 //                  and for a Kids viewer, such a one isn't here: nothing can judge it, and its id leads to a picture
 //   statsStory({ year })
-//     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from STORY_FROM
-//                  of that year to STORY_TO of the next, both days too.
-//     titles       [title], each one the slides name by id. Not ready: both lists are empty. As in statsV3 the page leaves out
-//                  an id that isn't here; the numbers stay
-//     slides       in this order; one with nothing to say is left out. Lists of ids are cut at the number given here
-//       { kind: "cover", titles: 16 }                                    the top titles
-//       { kind: "total", seconds, films, episodes, days: { day: seconds } }      old days too, so days add up to seconds
-//       { kind: "top", titles: [{ id, count, seconds }] }                five
-//       { kind: "people", actor?, director? }                            each { name, seconds, count, titles: 5 }, count: of all
-//       { kind: "decade", decade, films, titles: 8, decades }            the one with the most films, the newest of equals
-//       { kind: "binge", id, day, start, end, seconds, episodes: [{ season, episode }] }     each episode once
-//       { kind: "streak", days: [{ day, seconds }], titles: [id] }       3 days or more, all in that year; of equal ones the
-//                                                                        first. titles: in the order they were first played in it,
-//                                                                        [] when it is all old days
-//       { kind: "liked", count, titles: 16, genre?: { name, count } }    genre: the one most of them have. An opinion doesn't
-//                                                                        know a title's genres, its other rows do
+//     { year, ready, titles, plays, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from
+//                  STORY_FROM of that year to STORY_TO of the next, both days too.
+//     titles       [{ ...title, year?, genres? }], each one that was played that year, most seconds first, and the one of "changed".
+//                  Not ready: the three lists are empty. As in statsV3 the page leaves out an id that isn't here; the numbers stay
+//     plays        [{ id, start, seconds, finished?, season?, episode? }], every line of that year, oldest first: the slides are
+//                  drawn out of them
+//     slides       in this order; one with nothing to say is left out
+//       { kind: "year", watches }                                        how many lines
+//       { kind: "hours", seconds }                                       as totals: old days too, so plays can be less
+//       { kind: "week", weekday, films, of, odd?: { id, weekday } }      weekday: 0 is Monday, the one with the most finished films
+//                                                                        (the first of equals), of all of them; odd: the only one that
+//                                                                        was on another day. 5 films or more
+//       { kind: "clock", hour, latest: { id, end } }                     hour: the one most lines start in. latest: the line that ended
+//                                                                        latest in a night, and a night lasts until five
+//       { kind: "top", id, count, seconds }                              as in topTitles
+//       { kind: "binge", id, day, start, end, seconds, episodes: [{ season, episode, start }] }     each episode once, its first start
+//       { kind: "genres", genres: [{ name, seconds, titles }] }          the page's five; titles: how many
+//       { kind: "oldest", id, year }                                     of two finished films or more, when it is 2 years old or older;
+//                                                                        of one year the one played last
 //       { kind: "changed", id, opinions: [{ day, opinion }, { day, opinion }] }
 //                  The last change between like and dislike of one title, the new one given in that year: what it was and what it
 //                  became, each with the day it was first given. The same opinion again, or a clear in between, is no change
 //                  (WatchDiarySpec, turns): every opinion is saved twice, on the title and on a line. Not for a title whose
 //                  newest opinion of that year is a clear. Of more titles the latest change
-//       { kind: "closing", seconds, titles: 5, actor?, director?, binge? }   names, and the number of episodes
+//       { kind: "left", id, watched, aired, last }                       of dropped's shows the one with the most watched, 2 or more
+//       { kind: "actor", name, seconds, count, titles: 5 }               people's first, with 2 titles or more
+//       { kind: "director", name, count, titles: 8 }                     of people's the one with the most films, 3 or more; only films
+//       { kind: "end", seconds, films, episodes }                        as totals
 //   statsDecadeTitles({ decade })
 //     { items, seen }                      items: [{ ...title, year }], not seen yet, best rated first. seen: [title],
 //                                          that decade's films in "all", most seconds first
@@ -30940,7 +30946,7 @@ function createStatsLists(host, _parts) {
 //   labels(input) -> (id) -> { type, name, year?, genres?, cast?, directors? }
 //   newest(opinions) -> opinion | null  of one title. Of one stamp a clear first, then a like
 //   count(input) -> { model, extra }    extra: what the story shows and the Stats tab doesn't:
-//                                       { lines, days: Map day -> seconds, runs: [[day]], binge, byDecade, opinions, title, label }
+//                                       { lines, binge, opinions, title, label }
 const veraStatsCount = (() => {
   const { GAVE_UP_MS, DROPPED_MS } = veraDiaryContract.NUMBERS, { videoOf } = veraDiaryContract;
   const DAY = 86400000, HOUR = 3600, STREAK_SECONDS = 60, CHART_DAYS = 30, BINGE_GAP_MS = 30 * 60000, BINGE = 3;
@@ -31048,7 +31054,7 @@ const veraStatsCount = (() => {
       const videos = run.map(videoOf);
       return {
         id: run[0].titleId, day: run[0].day, start: run[0].start, end: Math.max(...run.map((line) => line.end)), seconds: sum(run, (line) => line.seconds),
-        episodes: run.filter((_, i) => videos.indexOf(videos[i]) === i).map(({ season = null, episode = null }) => ({ season, episode })),
+        episodes: run.filter((_, i) => videos.indexOf(videos[i]) === i).map(({ season = null, episode = null, start }) => ({ season, episode, start })),
       };
     });
     return binges.filter((one) => one.episodes.length >= BINGE)
@@ -31155,7 +31161,7 @@ const veraStatsCount = (() => {
         habits: { hours, weekdays, ...(binge && { binge: { id: binge.id, day: binge.day, episodes: binge.episodes.length, seconds: binge.seconds } }), again },
         dropped: droppedOf(input, title).filter((one) => inYear(one.last)),
       },
-      extra: { lines: mine, days, runs: runs.map((run) => run.map(dayAt)), binge, byDecade, opinions: given, title, label },
+      extra: { lines: mine, binge, opinions: given, title, label },
     };
   };
   return Object.freeze({ dayOf, byTitle, inTime, groupBy, labels, newest, count });
@@ -31213,15 +31219,15 @@ function createStatsHistory(_host, _parts) {
 // The December story. Pure.
 //
 // createStatsStory(host, parts)
-//   build(input, year) -> { year, ready, titles, slides } | null     as statsStory in contract.js; input as in summary.js
+//   build(input, year) -> { year, ready, titles, plays, slides } | null     as statsStory in contract.js; input as in summary.js
 //     ready: at least STORY_MIN_WATCHES that year and today is between STORY_FROM and STORY_TO.
-//     Its numbers are those of createStatsSummary's build for that year; only its longest streak is never more than the
-//     days within the year.
+//     Its numbers are those of createStatsSummary's build for that year.
 function createStatsStory(_host, _parts) {
   const { dayOf, byTitle, newest, inTime, groupBy, count } = veraStatsCount;
   const { STORY_MIN_WATCHES, STORY_FROM, STORY_TO } = veraDiaryContract.NUMBERS;
-  const COVER = 16, TOP = 5, DECADE = 8, STREAK_DAYS = 3;
-  const ids = (list, most) => list.slice(0, most).map((one) => one.id);
+  const ACTOR_TITLES = 5, DIRECTOR_TITLES = 8, HOUR = 60, DAY = 24 * HOUR, NIGHT_OVER = 5 * HOUR;
+  // Fewer than these, and the slide says nothing about the year
+  const LEAST = { filmNights: 5, actor: 2, director: 3, left: 2, old: 2 };
 
   /** The last change of one title's opinion in the year, [was, became], or null (WatchDiarySpec, turns). */
   const changeOf = (own, year) => {
@@ -31230,50 +31236,86 @@ function createStatsStory(_host, _parts) {
     const turns = own.filter((one) => one.opinion).sort((a, b) => a.opinionAt - b.opinionAt).filter((one, i, list) => !i || list[i - 1].opinion !== one.opinion);
     return turns.map((one, i) => [turns[i - 1], one]).filter(([was, became]) => was && inYear(became)).at(-1) || null;
   };
-
-  const changedSlide = (opinions, title, year) => {
+  const changedSlide = ({ opinions, title }, year) => {
     const [last] = [...opinions].map(([id, own]) => ({ title: title(id), change: changeOf(own, year) })).filter((one) => one.change)
       .sort((a, b) => b.change[1].opinionAt - a.change[1].opinionAt || byTitle(a.title, b.title));
     return last && { kind: "changed", id: last.title.id, opinions: last.change.map(({ opinion, opinionAt }) => ({ day: dayOf(opinionAt), opinion })) };
   };
-  const streakSlide = ({ runs, days, lines }) => {
-    const run = runs.reduce((best, one) => (one.length > best.length ? one : best), []);
-    if (run.length < STREAK_DAYS) return null;
-    const played = lines.filter((line) => run.includes(line.day)).sort(inTime).map((line) => line.titleId);
-    return { kind: "streak", days: run.map((day) => ({ day, seconds: days.get(day) })), titles: [...new Set(played)] };
+
+  const minuteOf = (ms) => { const at = new Date(ms); return at.getHours() * HOUR + at.getMinutes(); };
+  const weekdayOf = (day) => (new Date(`${day}T12:00:00Z`).getUTCDay() + 6) % 7;
+  /** The first of the longest. */
+  const most = (list, of) => list.reduce((best, one) => (best === undefined || of(one) > of(best) ? one : best), undefined);
+
+  const weekSlide = (films) => {
+    if (films.length < LEAST.filmNights) return null;
+    const days = Array.from({ length: 7 }, (_, weekday) => films.filter((line) => weekdayOf(line.day) === weekday));
+    const best = most(days, (own) => own.length), odd = films.filter((line) => !best.includes(line));
+    return {
+      kind: "week", weekday: days.indexOf(best), films: best.length, of: films.length,
+      ...(odd.length === 1 && { odd: { id: odd[0].titleId, weekday: weekdayOf(odd[0].day) } }),
+    };
   };
-  const likedSlide = (liked, label) => {
-    if (!liked.length) return null;
-    const [genre] = [...groupBy(liked.flatMap(({ id }) => [...new Set(label(id).genres || [])]), (name) => name)]
-      .map(([name, own]) => ({ name, count: own.length })).sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : 1));
-    return { kind: "liked", count: liked.length, titles: ids(liked, COVER), ...(genre && { genre }) };
+  const clockSlide = (lines) => {
+    const hours = Array(24).fill(0);
+    for (const line of lines) hours[Math.floor(minuteOf(line.start) / HOUR)]++;
+    // (a night goes on until five in the morning)
+    const late = most(lines, (line) => (minuteOf(line.end) - NIGHT_OVER + DAY) % DAY);
+    return { kind: "clock", hour: hours.indexOf(Math.max(...hours)), latest: { id: late.titleId, end: late.end } };
+  };
+  // (of one year the film that was played last)
+  const oldestSlide = (films, label, year) => {
+    const known = [...new Set(films.map((line) => line.titleId).reverse())].map((id) => ({ id, year: label(id).year })).filter((one) => one.year > 0);
+    const oldest = most(known, (one) => -one.year);
+    return known.length > 1 && year - oldest.year >= LEAST.old ? { kind: "oldest", id: oldest.id, year: oldest.year } : null;
+  };
+  const leftSlide = (dropped) => {
+    const show = most(dropped.filter((one) => one.watched >= LEAST.left), (one) => one.watched);
+    return show && { kind: "left", id: show.id, watched: show.watched, aired: show.aired, last: show.last };
+  };
+  const peopleSlides = ({ actors, directors }, title) => {
+    const isFilm = (id) => title(id).type === "movie", [actor] = actors;
+    const director = most(directors.map((one) => ({ ...one, films: one.titles.filter(isFilm) })), (one) => one.films.length);
+    return [
+      actor?.titles.length >= LEAST.actor && { kind: "actor", name: actor.name, seconds: actor.seconds, count: actor.titles.length, titles: actor.titles.slice(0, ACTOR_TITLES) },
+      director?.films.length >= LEAST.director && { kind: "director", name: director.name, count: director.films.length, titles: director.films.slice(0, DIRECTOR_TITLES) },
+    ];
   };
 
   return {
     build(input, year) {
-      const today = dayOf(input.now), { model, extra } = count({ ...input, year }), { topTitles, totals, liked, decades, people } = model;
+      const today = dayOf(input.now), { model, extra } = count({ ...input, year }), { topTitles, totals, people, genres } = model;
       const ready = extra.lines.length >= STORY_MIN_WATCHES && today >= `${year}-${STORY_FROM}` && today <= `${year + 1}-${STORY_TO}`;
-      if (!ready) return { year, ready, titles: [], slides: [] };
-      const [actor, director] = [people.actors[0], people.directors[0]]
-        .map((one) => one && { name: one.name, seconds: one.seconds, count: one.titles.length, titles: one.titles.slice(0, TOP) });
-      const decade = decades.reduce((best, one) => (best?.films > one.films ? best : one), null), { binge, days } = extra;
+      if (!ready) return { year, ready, titles: [], plays: [], slides: [] };
+      const lines = [...extra.lines].sort(inTime), films = lines.filter((line) => line.type === "movie" && line.finished), [top] = topTitles;
       const slides = [
-        { kind: "cover", titles: ids(topTitles, COVER) },
-        { kind: "total", seconds: totals.seconds, films: totals.films, episodes: totals.episodes, days: Object.fromEntries(days) },
-        { kind: "top", titles: topTitles.slice(0, TOP).map((top) => ({ id: top.id, count: top.count, seconds: top.seconds })) },
-        (actor || director) && { kind: "people", ...(actor && { actor }), ...(director && { director }) },
-        decade && { kind: "decade", ...decade, titles: ids(extra.byDecade.get(decade.decade), DECADE), decades },
-        binge && { kind: "binge", ...binge },
-        streakSlide(extra),
-        likedSlide(liked, extra.label),
-        changedSlide(extra.opinions, extra.title, year),
-        {
-          kind: "closing", seconds: totals.seconds, titles: ids(topTitles, TOP),
-          ...(actor && { actor: actor.name }), ...(director && { director: director.name }), ...(binge && { binge: binge.episodes.length }),
+        { kind: "year", watches: lines.length },
+        { kind: "hours", seconds: totals.seconds },
+        weekSlide(films),
+        clockSlide(lines),
+        { kind: "top", id: top.id, count: top.count, seconds: top.seconds },
+        extra.binge && { kind: "binge", ...extra.binge },
+        genres.length > 0 && {
+          kind: "genres",
+          genres: genres.map(({ name, seconds }) => ({ name, seconds, titles: topTitles.filter((one) => extra.label(one.id).genres?.includes(name)).length })),
         },
+        oldestSlide(films, extra.label, year),
+        changedSlide(extra, year),
+        leftSlide(model.dropped),
+        ...peopleSlides(people, extra.title),
+        { kind: "end", seconds: totals.seconds, films: totals.films, episodes: totals.episodes },
       ].filter(Boolean);
-      const named = slides.flatMap((slide) => [slide.id, ...(slide.titles || []), ...[slide.actor, slide.director].flatMap((one) => one?.titles || [])]);
-      return { year, ready, titles: [...new Set(named.map((one) => one?.id || one).filter(Boolean))].map(extra.title), slides };
+      // (the title with a changed opinion may not have been played that year)
+      const ids = new Set([...topTitles.map((one) => one.id), ...slides.map((slide) => slide.id).filter(Boolean)]);
+      const titles = [...ids].map((id) => {
+        const { year: from, genres: own } = extra.label(id);
+        return { ...extra.title(id), ...(from > 0 && { year: from }), ...(own?.length && { genres: own }) };
+      });
+      const plays = lines.map((line) => ({
+        id: line.titleId, start: line.start, seconds: line.seconds,
+        ...(line.finished && { finished: true }), ...(line.season != null && line.episode != null && { season: line.season, episode: line.episode }),
+      }));
+      return { year, ready, titles, plays, slides };
     },
   };
 }

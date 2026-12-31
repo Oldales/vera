@@ -90,7 +90,7 @@ describe("the page's answers", () => {
     const history = await dev.stats.statsHistory({});
     assert.deepEqual([history.rows.length, history.watches, history.since, history.next, history.imported, history.hidden], [12, 12, dayOf(T - 12 * DAY), "", [], []]);
     const story = await dev.stats.statsStory({ year: 2026 });
-    assert.deepEqual([story.ready, story.slides[0].kind], [true, "cover"]);
+    assert.deepEqual([story.ready, story.plays.length, story.slides[0]], [true, 12, { kind: "year", watches: 12 }]);
     assert.equal((await dev.stats.statsV3({ year: "all" })).totals.films, 12);
   });
 

@@ -410,15 +410,15 @@ internal class LumiStageArt(
     }
 
     /** Spiral shares the model sheet contour with Flare. The star has its own transform. */
-    fun drawBodyPose(canvas: android.graphics.Canvas, pose: LumiSpiralChoreo.Pose, calm: Boolean, softness: Float = 1f) {
+    fun drawBodyPose(canvas: android.graphics.Canvas, pose: LumiSpiralChoreo.Pose, calm: Boolean, softness: Float = 1f, worn: Float = 1f) {
         val swing = if (calm) 0f else pose.hatMotion
         val x = 13f + pose.bend
         val y = -81f + pose.wickDy
         onFace(canvas) {
             val hop = if (calm) null else pose
-            costume.behind(canvas, swing, hop)
+            wearing(canvas, worn) { costume.behind(canvas, swing, hop) }
             art.drawSoftBody(canvas, x, y, pose.puff, pose.tipAlpha, tiltedHat, pose.round, pose.drop, pose.flick, softness)
-            costume.front(canvas, swing, pose.sx, pose.sy, pose.faceY - 5f * pose.cheeks - 1.7f * bodySize.cheeks, hop)
+            wearing(canvas, worn) { costume.front(canvas, swing, pose.sx, pose.sy, pose.faceY - 5f * pose.cheeks - 1.7f * bodySize.cheeks, hop) }
             if (tiltedHat) art.drawFrontWick(canvas, x, y, pose.tipAlpha, pose.flick)
         }
     }
@@ -445,7 +445,17 @@ internal class LumiStageArt(
         canvas.restoreToCount(save)
     }
 
-    fun drawGlasses(canvas: android.graphics.Canvas) = onFace(canvas) { costume.glasses(canvas) }
+    fun drawGlasses(canvas: android.graphics.Canvas, worn: Float = 1f) = onFace(canvas) { wearing(canvas, worn) { costume.glasses(canvas) } }
+
+    /** What Lumi puts on grows out of the middle of its head */
+    private inline fun wearing(canvas: android.graphics.Canvas, worn: Float, draw: () -> Unit) {
+        if (worn == 1f) return draw()
+        if (worn <= 0f) return
+        val save = canvas.save()
+        canvas.scale(worn, worn, 0f, -58f)
+        draw()
+        canvas.restoreToCount(save)
+    }
 
     /** The star alone, centred on the canvas origin in artwork units (callers place, spin and scale it). */
     fun drawStarShape(canvas: android.graphics.Canvas) = art.drawStar(canvas)

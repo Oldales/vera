@@ -2459,28 +2459,34 @@ async function keepLogs(request, env, account) {
 //                  because phone.veraKeep drops a title without a type and then it could never be shown again. With 18+ off,
 //                  and for a Kids viewer, such a one isn't here: nothing can judge it, and its id leads to a picture
 //   statsStory({ year })
-//     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from STORY_FROM
-//                  of that year to STORY_TO of the next, both days too.
-//     titles       [title], each one the slides name by id. Not ready: both lists are empty. As in statsV3 the page leaves out
-//                  an id that isn't here; the numbers stay
-//     slides       in this order; one with nothing to say is left out. Lists of ids are cut at the number given here
-//       { kind: "cover", titles: 16 }                                    the top titles
-//       { kind: "total", seconds, films, episodes, days: { day: seconds } }      old days too, so days add up to seconds
-//       { kind: "top", titles: [{ id, count, seconds }] }                five
-//       { kind: "people", actor?, director? }                            each { name, seconds, count, titles: 5 }, count: of all
-//       { kind: "decade", decade, films, titles: 8, decades }            the one with the most films, the newest of equals
-//       { kind: "binge", id, day, start, end, seconds, episodes: [{ season, episode }] }     each episode once
-//       { kind: "streak", days: [{ day, seconds }], titles: [id] }       3 days or more, all in that year; of equal ones the
-//                                                                        first. titles: in the order they were first played in it,
-//                                                                        [] when it is all old days
-//       { kind: "liked", count, titles: 16, genre?: { name, count } }    genre: the one most of them have. An opinion doesn't
-//                                                                        know a title's genres, its other rows do
+//     { year, ready, titles, plays, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from
+//                  STORY_FROM of that year to STORY_TO of the next, both days too.
+//     titles       [{ ...title, year?, genres? }], each one that was played that year, most seconds first, and the one of "changed".
+//                  Not ready: the three lists are empty. As in statsV3 the page leaves out an id that isn't here; the numbers stay
+//     plays        [{ id, start, seconds, finished?, season?, episode? }], every line of that year, oldest first: the slides are
+//                  drawn out of them
+//     slides       in this order; one with nothing to say is left out
+//       { kind: "year", watches }                                        how many lines
+//       { kind: "hours", seconds }                                       as totals: old days too, so plays can be less
+//       { kind: "week", weekday, films, of, odd?: { id, weekday } }      weekday: 0 is Monday, the one with the most finished films
+//                                                                        (the first of equals), of all of them; odd: the only one that
+//                                                                        was on another day. 5 films or more
+//       { kind: "clock", hour, latest: { id, end } }                     hour: the one most lines start in. latest: the line that ended
+//                                                                        latest in a night, and a night lasts until five
+//       { kind: "top", id, count, seconds }                              as in topTitles
+//       { kind: "binge", id, day, start, end, seconds, episodes: [{ season, episode, start }] }     each episode once, its first start
+//       { kind: "genres", genres: [{ name, seconds, titles }] }          the page's five; titles: how many
+//       { kind: "oldest", id, year }                                     of two finished films or more, when it is 2 years old or older;
+//                                                                        of one year the one played last
 //       { kind: "changed", id, opinions: [{ day, opinion }, { day, opinion }] }
 //                  The last change between like and dislike of one title, the new one given in that year: what it was and what it
 //                  became, each with the day it was first given. The same opinion again, or a clear in between, is no change
 //                  (WatchDiarySpec, turns): every opinion is saved twice, on the title and on a line. Not for a title whose
 //                  newest opinion of that year is a clear. Of more titles the latest change
-//       { kind: "closing", seconds, titles: 5, actor?, director?, binge? }   names, and the number of episodes
+//       { kind: "left", id, watched, aired, last }                       of dropped's shows the one with the most watched, 2 or more
+//       { kind: "actor", name, seconds, count, titles: 5 }               people's first, with 2 titles or more
+//       { kind: "director", name, count, titles: 8 }                     of people's the one with the most films, 3 or more; only films
+//       { kind: "end", seconds, films, episodes }                        as totals
 //   statsDecadeTitles({ decade })
 //     { items, seen }                      items: [{ ...title, year }], not seen yet, best rated first. seen: [title],
 //                                          that decade's films in "all", most seconds first
