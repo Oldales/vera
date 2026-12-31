@@ -35,7 +35,9 @@ import { createDiaryRows } from "./rows.js";
 //             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
 //             series-merge       which shows are seasons of another one: id -> { verdict, until } (series-merge-client.js)
 //             poster:<titleId>   the poster cache
-//             class:<titleId>    "clean" or "adult": what the details of a title with an old total said (import.js, legacyLines)
+//             old-titles         { titleId: { adult: "clean" or "adult", year, cast, … } }: what the details of the titles with
+//                                an old total said (import.js, legacyLines)
+//             import:<viewer>    { titleId: "done", or how many runs couldn't look it up }, while an import isn't finished
 //
 // THE ROWS OF ONE LINE
 // Two viewers that are merged stay two sets of rows here. The aliases say which are read together: the rows of one id whose

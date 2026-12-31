@@ -1679,6 +1679,28 @@ theorem deleted_line_stays_gone (tombs : List Est) (w : Option Nat) (ls : List L
     estCounts (tombsForLine l ++ tombs) w ls day ⟨true, l.title, some l.video⟩ = false :=
   estimated_tombstone_final _ w ls day _ (by simp [tombsForLine])
 
+/-! An imported series has one total for all its episodes. It is shared among the watched ones in whole seconds (`shares` in
+    `vera/stats/import.js`): each gets the quotient, and the first ones a second of what is left. -/
+
+def shareOf (seconds count i : Nat) : Nat := seconds / count + if i < seconds % count then 1 else 0
+
+def sharesTo (seconds count : Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 => sharesTo seconds count k + shareOf seconds count k
+
+theorem shares_so_far (seconds count k : Nat) :
+    sharesTo seconds count k = k * (seconds / count) + min k (seconds % count) := by
+  induction k with
+  | zero => simp [sharesTo]
+  | succ k ih =>
+    simp only [sharesTo, shareOf, ih, Nat.succ_mul]
+    split <;> omega
+
+/-- Nothing is lost or made up: the episodes' seconds are the series'. -/
+theorem shares_add_up (seconds count : Nat) (h : 0 < count) : sharesTo seconds count count = seconds := by
+  rw [shares_so_far, Nat.min_eq_right (Nat.le_of_lt (Nat.mod_lt _ h))]
+  exact Nat.div_add_mod seconds count
+
 /-- A title with both an import and an old total: both are the time from before the diary, so the longer one counts, not
     the two together. -/
 def beforeDiary (imported old : Nat) : Nat := max imported old
