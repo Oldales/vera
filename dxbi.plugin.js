@@ -29904,7 +29904,8 @@ const veraSeriesMerge = (() => {
 // for shorter and shorter names of the show. Titles that are watched too are candidates without a search.
 // "Not a split" is only kept when every step was answered. Merges are one level deep: one that is a split is nobody's parent
 // (SeriesMergeSpec, one_level). Before a show takes a split in it is judged itself, so the order they are looked at in changes
-// nothing (any_order). It is judged again when that is due, and when it turns out to be a split, its own splits are at once.
+// nothing (any_order). It is judged again when that is due, watched itself or only its splits, and when it turns out to be a split,
+// its own splits are at once.
 function createSeriesMergeClient(host, parts) {
   const M = veraSeriesMerge, { META_PER_MINUTE } = veraDiaryContract.NUMBERS;
   const DAY = 86400000, SPLIT = 30 * DAY, NOT_SPLIT = 14 * DAY, SOONER = 3 * DAY, RECENT_DAYS = 60;
@@ -29930,8 +29931,9 @@ function createSeriesMergeClient(host, parts) {
   const keep = async (id, verdict, ms) => {
     known.set(id, { verdict, until: host.now() + ms });
     if (verdict) for (const [child, one] of known) if (one.verdict?.parentId === id) { known.delete(child); homeless.push(child); }
-    // (not a split, and long due: a show that isn't watched any more)
-    for (const [old, one] of known) if (!one.verdict && host.now() - one.until > SPLIT) known.delete(old);
+    // (not a split, and long due: a show that isn't watched any more, nor has splits that are)
+    const parents = parentIds();
+    for (const [old, one] of known) if (!one.verdict && !parents.has(old) && host.now() - one.until > SPLIT) known.delete(old);
     await parts.store.setMeta(SAVED, Object.fromEntries(known));
   };
 
@@ -29960,8 +29962,7 @@ function createSeriesMergeClient(host, parts) {
 
   /** The show that this one belongs to: itself, or the one it is a split of. FAILED: nobody could say (SeriesMergeSpec, any_order). */
   const rootOf = async (id, near, alive) => {
-    if (parentIds().has(id)) return id;
-    if (!known.has(id) && !tried.has(id)) {
+    if (!tried.has(id) && host.now() >= (known.get(id)?.until ?? -Infinity)) {
       tried.add(id);
       await look(id, near, alive);
     }
@@ -30031,6 +30032,7 @@ function createSeriesMergeClient(host, parts) {
           await look(id, near, alive);
           while (homeless.length && alive()) {
             const child = homeless.pop();
+            if (known.has(child)) continue; // (the one that asked for its parent: it has another by now)
             tried.add(child);
             await look(child, near, alive);
           }

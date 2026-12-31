@@ -809,7 +809,9 @@ always older. `cands x`: the shows with a fitting name, in the order they are tr
 
 This is for candidates that are the same each time. Another watched show, or a search that says something else, can add one. So
 a show that has splits is looked at again too when its answer is due, and when it turns out to be a season of another show, its
-splits are looked at again at once (`keep` drops their answers with it): the client ends up at `home` of the new candidates. -/
+splits are looked at again at once (`keep` drops their answers with it): the client ends up at `home` of the new candidates.
+A candidate that is known as a split already is only judged by its whole show, without asking `fits x p`: that finds a season
+whose name says nothing of the whole show, which a device that looks at it first finds when its answer is due. -/
 
 def found (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (x : Nat) : List Nat :=
   (cands x).filter fun p => decide (p < x) && fits x p

@@ -146,6 +146,25 @@ describe("finding them", () => {
     assert.deepEqual(Object.values(next.meta["series-merge"]).flatMap((one) => one.verdict?.parentId || []), [WHOLE, WHOLE]);
   });
 
+  test("the show it was put under isn't watched itself, and turns out to be a split", async () => {
+    let dev = device({ made: { [LATER]: nested[LATER], [LAST]: nested[LAST] } });
+    const last = { id: LAST, name: nested[LAST].name, year: 2000 };
+    await dev.client.resolve([last]);
+    assert.equal(dev.client.known(LAST).parentId, LATER);
+    for (let i = 0; i < 3; i++) { // (Cinemeta says the same for months: its own answer stays as long as it has splits)
+      dev.clock += 40 * DAY;
+      dev = dev.again();
+      await dev.client.resolve([last]);
+      assert.deepEqual([dev.client.known(LAST).parentId, dev.client.known(LATER)], [LATER, null]);
+    }
+    dev.made[WHOLE] = nested[WHOLE];
+    dev.clock += 40 * DAY;
+    dev = dev.again();
+    assert.deepEqual(parentsOf(await dev.client.resolve([last])), { [LAST]: WHOLE });
+    assert.equal(dev.client.known(LATER).parentId, WHOLE);
+    assert.equal(new Set(dev.asked).size, dev.asked.length, "nothing twice");
+  });
+
   test("the saved ones couldn't be read: the next time reads them again", async () => {
     const dev = device();
     dev.broken = true;
