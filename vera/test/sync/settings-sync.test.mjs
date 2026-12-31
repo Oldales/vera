@@ -12,6 +12,9 @@ import vm from "node:vm";
 import { syncEnv } from "../sync-env.mjs";
 import { createScaledClock, repoRoot as _veraRepoRoot } from "../repo.mjs";
 import { stremioSwift as readStremioSwift } from "../ios.mjs";
+import { veraDiaryContract as C } from "../../stats/contract.js";
+import { createVeraStats } from "../../stats/api.js";
+import { diaryHost, dump } from "../stats/diary-host.mjs";
 
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const tick = () => new Promise((r) => setImmediate(r));
@@ -36,7 +39,7 @@ const part = (from, to) => {
   return source.slice(a, b);
 };
 
-function device(name, { settings = {}, inTv = false, account = "u1", clock = null, vaultKeys = null }, service, log) {
+function device(name, { settings = {}, inTv = false, account = "u1", clock = null, vaultKeys = null, veraStats = null }, service, log) {
   const data = {};
   const file = { ...settings }; // where the app keeps the plugin's settings (what API.saveSetting writes)
   const local = new Map();
@@ -54,7 +57,8 @@ function device(name, { settings = {}, inTv = false, account = "u1", clock = nul
     // protocol 2, lets only these headers across; any other header blocks the sync before it is sent)
     const other = Object.keys(init.headers || {}).filter((h) => !["content-type", "authorization"].includes(h.toLowerCase()));
     if (other.length) throw new TypeError(`Failed to fetch (the live sync Worker doesn't allow ${other.join(", ")})`);
-    log.push({ device: name, keys: JSON.parse(init.body).entries.map((e) => e.k) });
+    const { entries, diary } = JSON.parse(init.body);
+    log.push({ device: name, keys: entries.map((e) => e.k), ...(diary && { diary }) });
     return service.fetch(new Request("https://sync.example/sync", { method: "POST", headers: { ...init.headers, Origin: "https://web.stremio.com" }, body: init.body, ...(init.signal ? { signal: init.signal } : {}) }), service.env);
   };
   const ctx = {
@@ -71,7 +75,7 @@ function device(name, { settings = {}, inTv = false, account = "u1", clock = nul
     applyAccent() {}, applySubtitleStyle() {}, persistSettings() {}, scheduleSync() {}, log() {},
     localStorage: { getItem: (k) => (local.has(k) ? local.get(k) : null), setItem: (k, v) => local.set(k, String(v)), removeItem: (k) => local.delete(k), key: (i) => [...local.keys()][i] ?? null, get length() { return local.size; } },
     fetch, AbortSignal: clock ? clock.AbortSignal : AbortSignal, Response, Request, JSON, Object, Array, Map, Set, Date: clock ? clock.Date : Date, Number, String, Math, Promise, RegExp,
-    TextEncoder, TextDecoder, Uint8Array, atob, btoa, crypto: globalThis.crypto,
+    TextEncoder, TextDecoder, Uint8Array, atob, btoa, crypto: globalThis.crypto, ...(veraStats && { veraStats }),
     setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length), clearTimeout() {},
   };
   const code = `
@@ -114,6 +118,28 @@ Object.assign(settings, normalise(file));
   dev.delays = () => timers.map(t => t.ms);
   return dev;
 }
+
+// The sync service and each account's Stremio session (key-<id> belongs to <id>)
+async function accounts(run) {
+  const { default: worker } = await import(pathToFileURL(join(root, "tools/profile-sync/worker.js")));
+  const { d1 } = await import(pathToFileURL(join(root, "tools/profile-sync/d1-sqlite.mjs")));
+  const db = d1();
+  const service = { fetch: (req, env) => worker.fetch(req, env), env: syncEnv(db) };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) !== "https://api.strem.io/api/getUser") throw new Error(`the test reached the network: ${url}`);
+    const id = JSON.parse(init.body).authKey.replace(/^key-/, "");
+    return new Response(JSON.stringify({ result: { _id: id } }));
+  };
+  try {
+    await run(service, db, []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+const settle = async (devices, rounds = 4) => {
+  for (let i = 0; i < rounds; i++) for (const d of devices) await d.sync();
+};
 
 describe("Settings follow the account (patch section 17)", { skip }, () => {
   test("borrowed credentials never sync and clear on account switch or sign-out", () => accounts(async (service, db, log) => {
@@ -369,28 +395,6 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
       globalThis.fetch = realFetch;
     }
   });
-
-  // The sync service and each account's Stremio session (key-<id> belongs to <id>)
-  async function accounts(run) {
-    const { default: worker } = await import(pathToFileURL(join(root, "tools/profile-sync/worker.js")));
-    const { d1 } = await import(pathToFileURL(join(root, "tools/profile-sync/d1-sqlite.mjs")));
-    const db = d1();
-    const service = { fetch: (req, env) => worker.fetch(req, env), env: syncEnv(db) };
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = async (url, init) => {
-      if (String(url) !== "https://api.strem.io/api/getUser") throw new Error(`the test reached the network: ${url}`);
-      const id = JSON.parse(init.body).authKey.replace(/^key-/, "");
-      return new Response(JSON.stringify({ result: { _id: id } }));
-    };
-    try {
-      await run(service, db, []);
-    } finally {
-      globalThis.fetch = realFetch;
-    }
-  }
-  const settle = async (devices, rounds = 4) => {
-    for (let i = 0; i < rounds; i++) for (const d of devices) await d.sync();
-  };
 
   test("another account on a device: the last account's key stays out of it, and comes back with it", () => accounts(async (service, db, log) => {
     const vaultKeys = { u1: "A".repeat(43), u2: "B".repeat(42) + "A" };
@@ -974,5 +978,143 @@ describe("Settings follow the account (patch section 17)", { skip }, () => {
     assert.equal(pc.data["cwDismissed:va"].v.tt7654321, 200, "incoming aliased cwDismissed remapped to kept id");
     assert.ok(pc.cloudSync.dirty.has("cwDismissed:va"), "remapped aliased cwDismissed marked dirty even when local va was empty");
     assert.ok(!pc.cloudSync.dirty.has("statsShare:vb_dev0000002"), "dropped alias key not left in dirty set");
+  }));
+});
+
+describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, () => {
+  /** What the diary is told, and what it says is waiting. */
+  const spy = () => {
+    const told = [], it = { told, waits: null, along: null };
+    const note = (name) => (...args) => { told.push([name, ...plain(args)]); };
+    it.veraStats = {
+      diaryWaiting: () => it.waits, diaryAlong: async () => it.along, diaryHeard: (body, answer) => { told.push(["heard", body === it.along, answer === undefined ? "none" : answer]); },
+      ...Object.fromEntries(["viewersSeen", "viewersPurged", "viewersMerged", "endpointChanged", "syncToggled", "accountReady"].map((name) => [name, note(name)])),
+    };
+    it.of = (name) => told.filter(([one]) => one === name).map(([, ...rest]) => rest);
+    return it;
+  };
+
+  test("its part is in the request, and it hears whatever came of that", () => accounts(async (service, db, log) => {
+    const it = spy();
+    let status = 200, old = false;
+    const answers = async (req, env) => {
+      if (status !== 200) return new Response("{}", { status });
+      const { diary, ...body } = await (await service.fetch(req, env)).json();
+      return new Response(JSON.stringify(old ? body : { ...body, diary }));
+    };
+    const pc = device("pc", { veraStats: it.veraStats }, { env: service.env, fetch: answers }, log);
+    pc.sharedSettings.start(); await settle([pc], 2);
+    assert.equal(log.some((one) => "diary" in one), false, "nothing to say, nothing in it");
+    it.along = { v: 1, salt: "", cursor: 0, sentAt: Date.now(), lines: [] };
+    it.told.length = 0;
+    await pc.sync();
+    assert.deepEqual([log.at(-1).diary, it.of("heard").map(([same, answer]) => [same, answer.v, answer.seq])], [it.along, [[true, 1, 0]]]);
+    status = 500;
+    it.told.length = 0;
+    await pc.sync();
+    assert.deepEqual(it.of("heard"), [[true, null]], "null: no answer came");
+    // A server from before the diary
+    status = 200;
+    pc.cloudSync.retryAt = 0;
+    old = true;
+    it.told.length = 0;
+    await pc.sync();
+    assert.deepEqual(it.of("heard"), [[true, "none"]]);
+  }));
+
+  test("lines that wait bring a sync on, as what was watched does", () => accounts(async (service, db, log) => {
+    const it = spy();
+    const pc = device("pc", { veraStats: it.veraStats }, service, log);
+    pc.sharedSettings.start(); await settle([pc], 2);
+    pc.cloudSync.dirty.clear();
+    pc.cloudSync.others = () => "known";
+    const soon = () => { const at = pc.cloudSync.sendAt(); return at === null ? null : Math.round((at - Date.now()) / 1000); };
+    assert.deepEqual([soon(), pc.cloudSync.worthSending()], [null, false]);
+    it.waits = { first: Date.now(), last: Date.now(), retryAt: 0 };
+    pc.cloudSync.changed("progress:main");
+    const watching = soon();
+    pc.cloudSync.dirty.clear();
+    assert.deepEqual([soon(), pc.cloudSync.worthSending()], [watching, true]);
+    it.waits.retryAt = Date.now() + 300000;
+    assert.equal(soon(), 300, "not before the diary may be asked again");
+    it.waits.retryAt = 0;
+    const before = pc.delays().length;
+    pc.cloudSync.diaryWaits();
+    assert.equal(pc.delays().length, before + 1);
+    pc.signOut();
+    pc.cloudSync.diaryWaits();
+    assert.equal(pc.delays().length, before + 1, "not without an account");
+  }));
+
+  test("it hears of viewers that merge, go and come back, of the account, and of Cloud sync", () => accounts(async (service, db, log) => {
+    const it = spy();
+    const pc = device("pc", { veraStats: it.veraStats }, service, log);
+    pc.sharedSettings.start(); await settle([pc], 2);
+    pc.cloudSync.reconcileAccount();
+    assert.ok(it.of("accountReady").length > 0);
+    pc.cloudSync.rekey({ v1: "v0" });
+    assert.deepEqual(it.of("viewersMerged"), [[{ v1: "v0" }]]);
+    pc.cloudSync.rekey({});
+    assert.equal(it.of("viewersMerged").length, 1);
+    pc.data.viewers = { t: 100, v: { list: [{ id: "va", name: "Alex" }], current: "va" } };
+    pc.cloudSync.merge([{ k: "viewers", t: 200, v: { list: [{ id: "va", name: "Alex" }, { id: "vb", name: "Sam" }], current: "va" } }]);
+    assert.deepEqual([...it.of("viewersSeen").at(-1)[0]].sort(), ["va", "vb"]);
+    pc.cloudSync.onToggle(false); pc.cloudSync.onToggle(true);
+    assert.deepEqual(it.of("syncToggled"), [[false], [true]]);
+    // One that was deleted, for good; one still in the list isn't
+    pc.data.viewers = { t: 300, v: { list: [{ id: "va", name: "Alex" }], removed: ["vb"], current: "va" } };
+    pc.data["statsHidden:vb"] = { t: 300, v: ["tt1"] };
+    pc.data["statsHidden:va"] = { t: 300, v: ["tt1"] };
+    pc.cloudSync.dirty.clear();
+    pc.cloudSync.savePurge(["va", "vb"]);
+    pc.cloudSync.purgeDeleted();
+    assert.deepEqual(it.of("viewersPurged"), [[["vb"]]]);
+    assert.deepEqual([pc.data["statsHidden:vb"].v, plain(pc.data["statsHidden:va"].v)], [null, ["tt1"]]);
+    // Another server: what the diary knows of the last one doesn't hold there
+    assert.equal(it.of("endpointChanged").length, 0);
+    assert.equal(pc.cloudSync.setEndpoint("https://own.example.test").ok, true);
+    pc.cloudSync.reconcileEndpoint();
+    assert.equal(it.of("endpointChanged").length, 1);
+  }));
+
+  test("titles hidden from Stats follow a viewer like the hidden ones", () => accounts(async (service, db, log) => {
+    const pc = device("pc", {}, service, log);
+    pc.sharedSettings.start(); await settle([pc], 2);
+    pc.data["statsHidden:v0"] = { t: 1000, v: ["tt1"] };
+    pc.data["statsHidden:v1"] = { t: 900, v: ["tt2", "tt1"] };
+    pc.cloudSync.rekey({ v1: "v0" });
+    assert.deepEqual([[...pc.data["statsHidden:v0"].v].sort(), pc.data["statsHidden:v1"]], [["tt1", "tt2"], undefined]);
+    // Hidden here and there at the same time: both stay
+    pc.cloudSync.dirty.add("statsHidden:v0");
+    pc.cloudSync.merge([{ k: "statsHidden:v0", t: Date.now() + 1000, v: ["tt3"] }]);
+    assert.deepEqual([...pc.data["statsHidden:v0"].v].sort(), ["tt1", "tt2", "tt3"]);
+  }));
+
+  test("the whole way: played on one device, there on the other after their next syncs", () => accounts(async (service, db, log) => {
+    const make = (name) => {
+      const parts = {}, io = diaryHost({
+        device: name, account: "u1", cloudSync: () => dev.cloudSync, adultTitleClass: () => "unknown", streamAdultMarked: () => false,
+        search: () => ({ metaAddons: async () => [], isAdultItem: () => false, allowAdult: () => false }), addonServes: () => false, metaUrl: () => null,
+        fetch: (url, init) => service.fetch(new Request(url.replace("example.test", "example"), { ...init, headers: { ...init.headers, Origin: "https://web.stremio.com" } }), service.env),
+      });
+      const stats = createVeraStats(io.host), dev = device(name, { veraStats: stats }, service, log);
+      return Object.assign(dev, { stats, io, parts });
+    };
+    const [phone, tv] = [make("phone"), make("tv")];
+    for (const one of [phone, tv]) one.sharedSettings.start();
+    await settle([phone, tv], 2);
+    phone.stats.diaryStart({ playbackId: "p", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    phone.stats.diaryClose({ playbackId: "p", timeMs: 3000000, durationMs: 6000000, playedMs: 3000000, finished: false });
+    const until = async (what, done) => { for (const end = Date.now() + 5000; !done(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, what); };
+    await until("the line waits", () => phone.stats.diaryWaiting());
+    assert.ok(phone.cloudSync.worthSending());
+    await phone.sync();
+    await until("it is sent", () => !phone.stats.diaryWaiting());
+    log.length = 0;
+    await tv.sync();
+    assert.equal(log.at(-1).diary.v, C.VERSION);
+    const lines = async (dev) => (await dump(dev.io.databases))?.lines || [];
+    await until("the TV has asked for it", () => tv.asked || (lines(tv).then((all) => { tv.asked = all.length > 0; }), false));
+    assert.deepEqual((await lines(tv)).map((line) => [line.titleId, line.seconds, line.device, line.adult]), [["tt1", 3000, "phone", "clean"]]);
   }));
 });
