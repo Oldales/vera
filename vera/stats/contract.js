@@ -270,7 +270,8 @@
 //       opinion    the newest one given on these lines, left out when that is a clear: the thumb. rating: the title's own now,
 //                  "like", "dislike" or ""; null: it can't have one here (a Kids viewer, or an id that isn't "tt…"), and then
 //                  there's no opinion
-//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film
+//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film, and
+//                  for an episode of a split that the merged show doesn't have
 //     days         { day: seconds } for the days in rows, the whole day, also when its rows go on in the next answer
 //     next         "" when there is no more. Only this file's callers read it as anything but a text to hand back
 //     watches      how many lines Delete all would delete: every one with a start, also what the filters leave out

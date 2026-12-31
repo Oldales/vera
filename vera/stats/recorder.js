@@ -6,7 +6,7 @@ import { veraFinished } from "./finished.js";
 // createDiaryRecorder(host, parts). The second and third are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics);
 // what window.__dxbi.diaryStart is told comes through plays.js.
 //   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub,
-//               streamStubCut, fromAdult })
+//               streamStubCut, from })
 //     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
 //     build the line. viewer is the one it started for, never the current one later on. streamMarked is
 //     veraStreamAdultMarked's answer, when it is the same whatever the title turns out to be or the title's meta was ready;
@@ -14,8 +14,8 @@ import { veraFinished } from "./finished.js";
 //     what was kept has no marker in it, the line stays "legacy". The stub is added to the line's streamStubs, never put
 //     over an earlier one: each stream a line was played from is checked, and one marked stream marks the line. More than
 //     STUBS of them: the last one kept is marked cut. veraAdult is only ever told as true, and the line waits as
-//     classPending until the title's details are there. fromAdult: a promise, whether an 18+ addon gave the stream or the
-//     title. true marks the line. No answer in ANSWER_MS: it stays "legacy".
+//     classPending until the title's details are there. from: the addresses of the addons that gave the stream and the title.
+//     An 18+ one marks the line. When nobody can say in ANSWER_MS, or there is no address, it stays "legacy".
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
 //     playedMs: what this playback has really played so far. When it is less than before, its counter started again.
 //     Ignored after that playbackId was closed.
@@ -45,6 +45,10 @@ import { veraFinished } from "./finished.js";
 //     (store.js, Class), so the recorder calls store.reclassify after it, with "adult". The next save is "over" then. The
 //     entry keeps that the line was marked, so an app killed in between does it at the next flush or closeStale.
 //     Accepted: that viewing is then two lines on this device, with the time split between them, and counts as two.
+//   A page behind the player goes to sleep: after five minutes Android's WebView still runs what the player tells it, but the
+//     database and the timers stand still until the page is seen again, so nothing told is saved. Once the first of it has
+//     waited for BEHIND_MS, all that waits is noted in localStorage, which does answer. A page that finds such a note at its
+//     start (the app was closed meanwhile) does what it says before anything else (WatchDiarySpec, last_is_enough).
 //   deleted(viewers, until = now) -> Promise<void>
 //                  Delete all, here or on another device: what is kept of sessions from before it goes too, with its titles.
 //                  What plays goes on in a new line.
@@ -59,17 +63,77 @@ import { veraFinished } from "./finished.js";
 // Answers are always undefined: nothing in playback may wait for the diary.
 export function createDiaryRecorder(host, parts) {
   const C = veraDiaryContract, { MIN_WATCH_SECONDS, JOIN_MS, GAVE_UP_MS, STUBS, STUB_CHARS, NAME_CHARS } = C.NUMBERS;
-  const DAY = 86400000, MISSED_MS = 30000, SAVE_MS = 30000, ANSWER_MS = 5000;
+  const DAY = 86400000, MISSED_MS = 30000, SAVE_MS = 30000, ANSWER_MS = 5000, BEHIND_MS = 10000, NOTE = "dxbi.diaryTold";
   const open = new Map(); // playbackId → what open:<playbackId> keeps (fresh, below)
   let changed = new Set(), over = new Set(), missed = new Map(), asked = new WeakMap();
   let era = 0, told = Promise.resolve(), savedAt = 0;
+  let waiting = [], notedAt = null; // what was told and isn't done yet
+  let left = null; // … to the page before this one; null: not looked at yet
 
   const on = () => !!host.settings()?.watchStats;
   // One after the other, each with the time it was told at
   const then = (body) => {
     const mine = era, at = host.now(), alive = () => era === mine;
+    if (!left) {
+      const kept = noteOf();
+      left = Array.isArray(kept?.told) && kept.account === parts.store.account() ? kept.told : [];
+      if (left.length) then((_at, still) => catchUp(still));
+    }
     told = told.then(() => (alive() ? body(at, alive) : null)).catch((error) => host.log("diary: the recorder:", error?.name, error?.message));
     return told;
+  };
+
+  const noteOf = (value) => {
+    try {
+      const storage = host.localStorage();
+      if (value === undefined) return JSON.parse(storage?.getItem(NOTE) ?? "null");
+      if (value) storage?.setItem(NOTE, JSON.stringify(value));
+      else storage?.removeItem(NOTE);
+    } catch (error) { host.log("diary: what waits isn't noted:", error?.name); }
+    return null;
+  };
+  const note = (at) => {
+    notedAt = at;
+    // Of a playback's ticks only the last one: each has the whole count
+    const later = new Set(), list = waiting.filter(Boolean).reverse().filter(({ what, about: { playbackId } }) => {
+      if (what === "progress" && later.has(playbackId)) return false;
+      if (what === "start") later.delete(playbackId);
+      else later.add(playbackId);
+      return true;
+    });
+    noteOf({ account: parts.store.account(), told: [...left || [], ...list.reverse()] });
+  };
+  const tell = (what, about) => {
+    const mine = era, one = { what, about, counts: on(), at: host.now() }, body = doing[what](about, one.counts);
+    waiting.push(one);
+    if (Math.abs(one.at - waiting[0].at) >= BEHIND_MS && (what !== "progress" || notedAt === null || Math.abs(one.at - notedAt) >= SAVE_MS)) note(one.at);
+    then(body).then(() => {
+      if (era !== mine) return;
+      waiting.shift();
+      if (waiting.length || notedAt === null) return;
+      notedAt = null;
+      if (!left.length) noteOf(null);
+    });
+  };
+  /** What an earlier page was told and never got to. Done twice it changes nothing: the same line, with the same count. */
+  const catchUp = async (alive) => {
+    const list = left.filter((one) => Object.hasOwn(doing, one?.what) && one.about?.playbackId && Number.isFinite(one.at));
+    const ids = new Set(list.map((one) => one.about.playbackId));
+    // (as they were saved: the count is the one of that page)
+    for (const [id, one] of await parts.store.sessions()) if (ids.has(id) && !one.closed && !one.retry) open.set(id, one);
+    for (const { what, about, counts, at } of list) {
+      if (!alive()) return;
+      await doing[what](about, counts)(at, alive);
+    }
+    await saveOpen(alive);
+    if (!alive()) return;
+    for (const id of ids) { open.delete(id); over.delete(id); }
+    missed.clear();
+    const failed = [...ids].some((id) => changed.has(id)); // (then the next page tries again)
+    changed = new Set([...changed].filter((id) => !ids.has(id)));
+    if (failed) return;
+    left = [];
+    if (notedAt === null) noteOf(null);
   };
 
   // ---- What is known of a line ----
@@ -136,8 +200,9 @@ export function createDiaryRecorder(host, parts) {
     if (answer !== "saved" || !alive()) return answer;
     const first = !one.saved;
     one.saved = true;
-    // (the old stats counted all of it too: from here on they only say what was before the diary)
-    host.stats().veraCutover(one.viewer, one.day, one.titleId, secondsOf(one));
+    // (the old stats go on counting it too: next to the diary only what they had before it says something)
+    host.stats().veraCutover(one.viewer, one.day, one.before);
+    one.before = null;
     // A save never makes a row's class cleaner, and "adult" is reclassify's to write
     if (adult === "adult" || one.unsure || (!first && one.said !== adult)) {
       // (not saved: this line isn't done, or an 18+ one would stay on the server)
@@ -152,7 +217,7 @@ export function createDiaryRecorder(host, parts) {
     if (!alive()) return;
     if (again?.adult === "adult") one.title = "adult";
     const start = Math.max(host.now(), after + 1);
-    Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false });
+    Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false, before: null });
     await parts.store.saveSession(id, one);
   };
   const forget = (id) => { open.delete(id); changed.delete(id); return parts.store.saveSession(id, null); };
@@ -208,11 +273,12 @@ export function createDiaryRecorder(host, parts) {
   // ---- What is told ----
 
   /** Whether an 18+ addon gave it; null when nobody could say. What is told after it waits, with the time it was told at. */
-  const inTime = async (asked) => {
-    if (asked === undefined) return false;
+  const adultOf = async (from) => {
+    if (from === undefined) return false;
+    if (!from.length) return null;
     let timer;
     const late = new Promise((resolve) => { timer = setTimeout(resolve, ANSWER_MS, null); });
-    const said = await Promise.race([Promise.resolve(asked).catch(() => null), late]);
+    const said = await Promise.race([(async () => host.adultAddons(from))().catch(() => null), late]);
     clearTimeout(timer);
     return typeof said === "boolean" ? said : null;
   };
@@ -262,17 +328,17 @@ export function createDiaryRecorder(host, parts) {
       timeMs: 0, durationMs: 0, finished: false,
       title: "unknown", marked: false, unsure: false, stubs: [], facts: null,
       saved: false, said: null, // whether the line is in the store, and as what class
+      before: session.before ?? null, // the old stats' titles when it began (legacy.js, veraBefore)
       at,
     };
   };
 
-  const self = {
-    diaryStart(session) {
-      const id = session?.playbackId;
-      if (!on() || !id || !session.metaId || !session.type || !session.viewer) return;
-      const fromAdult = inTime(session.fromAdult);
-      then(async (at, alive) => {
-        const adult = await fromAdult, there = await find(id, at);
+  // What each of the three does, in its turn. at: when it was told
+  const doing = {
+    start(session) {
+      const answer = adultOf(session.from);
+      return async (at, alive) => {
+        const id = session.playbackId, adult = await answer, there = await find(id, at);
         if (over.has(id) || !alive()) return;
         if (there) { heard(there, id, session, adult); changed.add(id); return; }
         const next = fresh(session, at);
@@ -294,23 +360,21 @@ export function createDiaryRecorder(host, parts) {
         }
         open.set(id, one);
         await parts.store.saveSession(id, one, before);
-      });
+      };
     },
-    diaryProgress(now) {
-      const id = now?.playbackId, counts = on();
-      if (!id) return;
-      then(async (at, alive) => {
+    progress(now, counts) {
+      const id = now.playbackId;
+      return async (at, alive) => {
         const one = await find(id, at);
         if (!one) return;
         tick(id, one, at, now, counts);
         ask(id, one);
         if (Math.abs(at - savedAt) >= SAVE_MS) await saveOpen(alive);
-      });
+      };
     },
-    diaryClose(end) {
-      const id = end?.playbackId, counts = on();
-      if (!id) return;
-      then(async (at, alive) => {
+    close(end, counts) {
+      const id = end.playbackId;
+      return async (at, alive) => {
         const one = await find(id, at);
         over.add(id);
         if (!one || !alive()) return;
@@ -322,10 +386,19 @@ export function createDiaryRecorder(host, parts) {
           await saveOpen(alive);
         } else await finish(id, one, alive);
         ask(id, one);
-      });
+      };
     },
+  };
+
+  const self = {
+    diaryStart(session) {
+      if (!on() || !session?.playbackId || !session.metaId || !session.type || !session.viewer) return;
+      tell("start", { ...session, before: host.stats().veraBefore(session.viewer) });
+    },
+    diaryProgress(now) { if (now?.playbackId) tell("progress", now); },
+    diaryClose(end) { if (end?.playbackId) tell("close", end); },
     flush() {
-      then((_at, alive) => saveOpen(alive));
+      if (changed.size || waiting.length) then((_at, alive) => saveOpen(alive));
     },
     closeStale() {
       return then(async (at, alive) => {
@@ -367,7 +440,8 @@ export function createDiaryRecorder(host, parts) {
     reset() {
       era++;
       open.clear();
-      [changed, over, missed, asked] = [new Set(), new Set(), new Map(), new WeakMap()];
+      [changed, over, missed, asked, waiting, notedAt, left] = [new Set(), new Set(), new Map(), new WeakMap(), [], null, []];
+      noteOf(null);
     },
   };
 

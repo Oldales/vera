@@ -218,14 +218,19 @@
     },
 
     // Vera: the watch diary has its first line of this viewer on this device. From that line's day on the lines count, so the
-    // titles' old totals are kept as they were before it, once, without its own seconds (WatchDiarySpec.lean section 11)
-    veraCutover(viewerId, day, titleId, seconds) {
+    // titles' old totals are kept as they were before it, once (WatchDiarySpec.lean section 11): before, what veraBefore said
+    // when that line began. The first save can come hours later, when more has been played (recorder.js, a page that sleeps)
+    veraBefore(viewerId) {
+      const d = this.viewerId === viewerId && this.data ? this.data : store.get("stats:" + viewerId, null);
+      if (d && d.old) return null;
+      const titles = Object.entries((d && d.v === 1 && d.titles) || {}).map(([id, t]) => [id, { n: t.n, type: t.type, s: Math.round(t.s) }]);
+      return Object.fromEntries(titles.filter(([, t]) => t.s > 0));
+    },
+    veraCutover(viewerId, day, before) {
       const key = "stats:" + viewerId, saved = this.viewerId === viewerId && this.data ? this.data : store.get(key, null);
       const d = saved && saved.v === 1 ? saved : this.empty();
       if (d.old) return;
-      const before = Object.entries(d.titles).map(([id, t]) => [id, { n: t.n, type: t.type, s: Math.round(t.s - (id === titleId ? seconds : 0)) }]);
-      // (the two count a little differently: seconds that are left over say nothing)
-      d.old = { day, titles: Object.fromEntries(before.filter(([, t]) => t.s >= 60)) };
+      d.old = { day, titles: before || {} };
       store.set(key, d);
       this.share(d, true, viewerId);
     },
@@ -274,14 +279,17 @@
       // (the most watched titles that fit in 40 KB with the rest, in UTF-8 bytes as the sync service counts them:
       // a title in Japanese takes three bytes a letter)
       const size = (o) => new TextEncoder().encode(JSON.stringify(o)).length;
-      let n = Math.min(Math.max(titles.length, old.length), 200);
-      for (;;) {
-        out.titles = Object.fromEntries(titles.slice(0, n));
-        if (out.old) out.old.titles = Object.fromEntries(old.slice(0, n));
-        if (size(out) <= 40000 || n === 0) break;
-        n = Math.floor(n * 0.7);
-      }
+      const fill = (into, list) => {
+        for (let n = Math.min(list.length, 200); ; n = Math.floor(n * 0.7)) {
+          into.titles = Object.fromEntries(list.slice(0, n));
+          if (size(out) <= 40000 || n === 0) return;
+        }
+      };
+      fill(out, titles);
       if (size(out) > 40000) return;
+      // (then what was before the diary, in the room that is left: the page of today adds up the others' titles. One with the
+      // same name there has only its seconds here)
+      if (out.old) fill(out.old, old.map(([id, t]) => [id, out.titles[id] && out.titles[id].n === t.n && out.titles[id].type === t.type ? { s: t.s } : t]));
       store.set(key, out);
       this.veraUnshared = false;
     },

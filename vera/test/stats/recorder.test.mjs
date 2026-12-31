@@ -203,6 +203,120 @@ describe("one playback", () => {
   }));
 });
 
+describe("the page sleeps behind the player", () => {
+  const NOTE = "dxbi.diaryTold";
+  /** From now on nothing of the database comes back, as Android's WebView does it. Gives what wakes it up. */
+  const sleeps = (dev) => {
+    let wake;
+    const awake = new Promise((r) => { wake = r; });
+    for (const name of ["patchSession", "saveSession", "sessions", "meta", "get", "reclassify"]) {
+      const real = dev.store[name];
+      dev.store[name] = async (...about) => { await awake; return real(...about); };
+    }
+    return async () => { wake(); await dev.quiet(); };
+  };
+  const episode = (n) => ({ metaId: "tt2", type: "series", name: "Show", videoId: `tt2:1:${n}`, season: 1, episode: n });
+  const said = async (dev) => (await dev.lines()).map((line) => [line.episode ?? line.name, line.seconds, line.finished, line.adult]);
+
+  test("the app is closed in the middle of the film: the next start has all of it", with_(async (dev) => {
+    dev.open("p1");
+    const played = dev.play("p1", 5 * M);
+    await dev.quiet();
+    assert.equal(dev.local.get(NOTE), undefined, "nothing waits");
+    sleeps(dev);
+    dev.play("p1", 85 * M, { from: played });
+    await dev.start();
+    dev.clock += 20 * M;
+    await dev.rec.closeStale();
+    await dev.quiet();
+    const [[, seconds, finished], ...more] = await said(dev);
+    assert.deepEqual(more, []);
+    assert.ok(seconds >= 5370 && seconds <= 5400, `${seconds} s: at most half a minute is gone`);
+    assert.deepEqual([finished, dev.local.has(NOTE)], [false, false]);
+  }));
+
+  test("episodes that begin and end while it sleeps", with_(async (dev) => {
+    dev.titles.set("tt2", { id: "tt2", type: "series", name: "Show" });
+    sleeps(dev);
+    for (const n of [1, 2]) {
+      dev.open(`p${n}`, episode(n));
+      dev.close(`p${n}`, dev.play(`p${n}`, 30 * M, { durationMs: 30 * M }), { durationMs: 30 * M, finished: true });
+    }
+    dev.open("p3", episode(3));
+    dev.play("p3", 20 * M, { durationMs: 30 * M });
+    const noted = JSON.parse(dev.local.get(NOTE)).told;
+    assert.deepEqual(noted.map((one) => `${one.what} ${one.about.playbackId}`), ["start p1", "close p1", "start p2", "close p2", "start p3", "progress p3"], "one tick each");
+    await dev.start();
+    dev.clock += 20 * M;
+    await dev.rec.closeStale();
+    await dev.quiet();
+    const lines = await said(dev);
+    assert.deepEqual(lines.map(([n, , finished]) => [n, finished]), [[1, true], [2, true], [3, false]]);
+    assert.deepEqual(lines.slice(0, 2).map(([, seconds]) => seconds), [1800, 1800]);
+    assert.ok(lines[2][1] >= 1170, String(lines[2][1]));
+    // The app was closed before it could clear the note: the same lines again, with the same time
+    dev.local.set(NOTE, JSON.stringify({ account: "a", told: noted }));
+    await dev.start();
+    await dev.rec.closeStale();
+    await dev.quiet();
+    assert.deepEqual(await said(dev), lines);
+  }));
+
+  test("it wakes up: everything once, and no note", with_(async (dev) => {
+    dev.open("p1");
+    let played = dev.play("p1", 4 * M);
+    await dev.quiet();
+    const wake = sleeps(dev);
+    played = dev.play("p1", 80 * M, { from: played });
+    assert.ok(dev.local.has(NOTE));
+    dev.close("p1", played, { finished: true });
+    await wake();
+    assert.deepEqual([await said(dev), dev.local.has(NOTE), await dev.entries()], [[["Film", 5040, true, "clean"]], false, []]);
+  }));
+
+  test("only the page was closed: the player goes on, in the same line", with_(async (dev) => {
+    dev.open("p1");
+    const played = dev.play("p1", 5 * M);
+    await dev.quiet();
+    sleeps(dev);
+    dev.play("p1", 40 * M, { from: played });
+    await dev.start();
+    dev.play("p1", 10 * M, { at: 45 * M }); // (the new page counts from nothing)
+    dev.close("p1", 10 * M, { timeMs: 55 * M });
+    await dev.quiet();
+    const [[, seconds], ...more] = await said(dev);
+    assert.deepEqual(more, []);
+    assert.ok(seconds >= 3270 && seconds <= 3300, `${seconds} s`);
+  }));
+
+  test("another account doesn't get it, and signing out takes it away", with_(async (dev) => {
+    sleeps(dev);
+    dev.open("p1");
+    dev.play("p1", 40 * M);
+    dev.signIn("b");
+    await dev.start();
+    await dev.rec.closeStale();
+    assert.deepEqual(await dev.rows(), []);
+    dev.rec.reset();
+    assert.equal(dev.local.has(NOTE), false);
+  }));
+
+  test("an 18+ addon is asked again, and the old stats are kept as they were when it began", with_(async (dev) => {
+    const cut = [];
+    dev.host.adultAddons = async (urls) => urls[0] === "https://adult.test";
+    dev.host.stats = () => ({ device: () => "phone", veraBefore: () => ({ tt1: { n: "Film", type: "movie", s: 5 } }), veraCutover: (...about) => cut.push(about) });
+    sleeps(dev);
+    dev.open("p1", { from: ["https://adult.test"] });
+    dev.play("p1", 40 * M);
+    await dev.start();
+    dev.clock += 20 * M;
+    await dev.rec.closeStale();
+    await dev.quiet();
+    assert.deepEqual((await said(dev)).map((one) => one[3]), ["adult"]);
+    assert.deepEqual(cut[0], ["main", "2026-12-20", { tt1: { n: "Film", type: "movie", s: 5 } }]);
+  }));
+});
+
 describe("one line over more than one playback", () => {
   test("a retry goes on in the same line, and the old playback has nothing to say any more", with_(async (dev) => {
     dev.open("p1");

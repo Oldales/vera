@@ -135,7 +135,7 @@ describe("a TV that plays for the phone", () => {
 describe("18+", () => {
   // Stremio has the stream, and its details never came
   const without = (name) => (hash) => (/^#\/player\//.test(hash) ? {
-    selected: { stream: { url: "https://files.test/a.mkv", name: "1080p", description: name }, metaRequest: { path: { type: "movie", id: videoOf(hash) } }, streamRequest: { path: { id: videoOf(hash) } } },
+    selected: { stream: { url: "https://files.test/a.mkv", name: "1080p", description: name }, metaRequest: { path: { type: "movie", id: videoOf(hash) } }, streamRequest: { base: "https://addon.test/manifest.json", path: { id: videoOf(hash) } } },
     stream: { type: "Ready", content: { url: "https://files.test/a.mkv" } }, metaItem: { type: "Loading" }, libraryItem: null, subtitles: [],
   } : { selected: null });
   const title = (name) => ({ tt99999901: { id: "tt99999901", type: "movie", name, releaseInfo: "2001" } });

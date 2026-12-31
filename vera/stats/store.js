@@ -274,6 +274,7 @@ import { createDiaryRows } from "./rows.js";
 //                                           no alias whose rekeyViewer still is. Without the Delete alls the new server
 //                                           would take deleted lines from a device that never heard of them
 //   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
+//   account() -> string                     whose diary this is, "" for the guest's
 //   sessions() -> Promise<[playbackId, entry][]>    every open:<playbackId>
 //   saveSession(playbackId, entry, instead?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
 //                                           playbackId whose entry goes in the same transaction
@@ -638,6 +639,7 @@ export function createDiaryStore(host, parts) {
     async setMeta(key, value, current) {
       return (await change((rows) => { rows.set(key, value); return true; }, { current })) === true;
     },
+    account() { return accountId(); },
     sessions() {
       return look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").getAll(IDBKeyRange.bound(OPEN, `${OPEN}\uffff`))))
         .map(({ key, value }) => [key.slice(OPEN.length), value]), []);

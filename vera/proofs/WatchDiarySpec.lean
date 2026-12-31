@@ -1607,28 +1607,66 @@ theorem old_titles_before_delete_gone (wiped started : Nat) (ts : List Nat) (h :
   have : ¬ wiped < started := by omega
   simp [oldTitles, after, this]
 
-/-! The old total of a title has no days, so it is frozen when the device's first line is saved (`veraCutover` in
-    `vera/stats/legacy.js`), without that line's own seconds: the old stats counted them too, and go on counting. -/
+/-! The old total of a title has no days, so it is frozen as it was when the device's first line began (`veraBefore` and
+    `veraCutover` in `vera/stats/legacy.js`): the old stats go on counting what the lines count. The line is saved later, after
+    hours even when the page slept behind the player, and other films can have been played by then. So each start brings the
+    total of that moment along, and the first one that is saved counts. -/
 
-/-- `total`: the old total at that moment. `line`: the seconds of the line that was just saved, for its title only. -/
-def freeze (kept : Option Nat) (total line : Nat) : Option Nat := some (kept.getD (total - line))
+/-- `before`: the old total when the line that is saved now began. -/
+def freeze (kept : Option Nat) (before : Nat) : Option Nat := some (kept.getD before)
 
-/-- What is frozen is the time from before the line. -/
-theorem frozen_is_before_the_line (before line : Nat) : freeze none (before + line) line = some before := by
-  simp [freeze]
-
-/-- Later saves, with ever larger totals, don't move it. -/
-theorem frozen_never_moves (kept : Nat) (saves : List (Nat × Nat)) :
-    saves.foldl (fun k s => freeze k s.1 s.2) (some kept) = some kept := by
+/-- Later saves don't move it. -/
+theorem frozen_never_moves (kept : Nat) (saves : List Nat) : saves.foldl freeze (some kept) = some kept := by
   induction saves with
   | nil => rfl
   | cons s saves ih => simpa [freeze] using ih
 
-/-- So the frozen total and the lines hold every second once, also what is played after it was frozen. The running old total
-    with the lines would hold `line + later` twice. -/
-theorem every_second_once (before line later : Nat) :
-    (freeze none (before + line) line).getD 0 + (line + later) = before + line + later := by
-  simp [freeze]; omega
+/-- What the old total was at each start, for lines of so many seconds one after the other. -/
+def startsAt (before : Nat) : List Nat → List Nat
+  | [] => []
+  | line :: lines => before :: startsAt (before + line) lines
+
+/-- However late the lines are saved, the frozen total and the lines hold every second once. The running old total has the
+    lines in it already. -/
+theorem every_second_once (before line : Nat) (lines : List Nat) :
+    ((startsAt before (line :: lines)).foldl freeze none).getD 0 + (line :: lines).sum = before + (line :: lines).sum := by
+  have : (startsAt before (line :: lines)).foldl freeze none = some before := by
+    simp only [startsAt, List.foldl_cons]
+    exact frozen_never_moves before _
+  rw [this]; rfl
+
+/-! What waits while the page sleeps is noted with only the last tick of a playback (`note` in `vera/stats/recorder.js`). `tick`:
+    the seconds so far and the count they are from; a count that is lower than before began again. -/
+
+def tick (one : Nat × Nat) (played : Nat) : Nat × Nat :=
+  if one.2 ≤ played then (one.1 + (played - one.2), played) else (one.1 + played, played)
+
+/-- The count goes up from `had` over these to `last`. -/
+def Up (had : Nat) (last : Nat) : List Nat → Prop
+  | [] => had ≤ last
+  | played :: rest => had ≤ played ∧ Up played last rest
+
+theorem up_le {had last : Nat} {ps : List Nat} (h : Up had last ps) : had ≤ last := by
+  induction ps generalizing had with
+  | nil => exact h
+  | cons p ps ih => exact Nat.le_trans h.1 (ih h.2)
+
+/-- The last tick alone gives what all of them do. -/
+theorem last_is_enough (sum had last : Nat) (ps : List Nat) (h : Up had last ps) :
+    tick (ps.foldl tick (sum, had)) last = tick (sum, had) last := by
+  induction ps generalizing sum had with
+  | nil => rfl
+  | cons p ps ih =>
+    have le := up_le h.2
+    have hp := h.1
+    have e : tick (sum, had) p = (sum + (p - had), p) := by simp [tick, hp]
+    rw [List.foldl_cons, e, ih _ _ h.2]
+    simp only [tick, le, Nat.le_trans hp le, ite_true, Prod.mk.injEq, and_true]
+    omega
+
+/-- Done a second time it adds nothing. -/
+theorem twice_is_once (sum had last : Nat) : tick (tick (sum, had) last) last = tick (sum, had) last := by
+  unfold tick; split <;> simp
 
 /-- An estimated line: `import:title[:S:E]`, or `legacy:title` with no video. -/
 structure Est where

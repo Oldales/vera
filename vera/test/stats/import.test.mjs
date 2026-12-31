@@ -276,6 +276,9 @@ describe("Vera's old totals", () => {
     for (let i = 0; i < 40 && Object.keys(await dev.store.meta("old-titles") || {}).length < 2; i++) await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual(only(await dev.imports.legacyLines("main"), "titleId", "adult", "year"), [[FILM, "clean", 2001], [SHOW, "adult", 2010]]);
     assert.deepEqual(dev.lookups, [FILM, SHOW], "each once");
+    dev.old = [{ ...phone, old: { ...phone.old, titles: { [FILM]: { s: 700 } } } }];
+    assert.deepEqual(only(await dev.imports.legacyLines("main"), "titleId", "name", "seconds"), [[FILM, "Quiet Harbour", 700]], "a shared copy says the name once");
+    dev.old = [phone, tv];
     await dev.store.patchSession("main", C.rawSession("tv", T - DAY, FILM), { titleId: FILM, type: "movie", name: "Quiet Harbour", day: day(1), start: T - DAY, end: T - DAY + 10 * M, seconds: 600, finished: false, adult: "adult" });
     assert.equal((await dev.imports.legacyLines("main"))[0].adult, "adult", "18+ wins over clean");
   });

@@ -248,7 +248,8 @@ export function createStatsImport(host, parts) {
       const { until, copies } = await oldOf(viewer), titles = new Map();
       for (const copy of copies) {
         if (until && host.dayKey(new Date(Number(copy.since) || 0)) <= until) continue;
-        for (const [id, { n, type, s }] of Object.entries((copy.old || copy).titles || {})) {
+        for (const [id, said] of Object.entries((copy.old || copy).titles || {})) {
+          const { n, type, s } = { ...copy.titles?.[id], ...said }; // (a shared copy has a name once: legacy.js, share)
           if (!type || !(s > 0)) continue;
           const one = titles.get(id) || { id, type, name: "", seconds: 0 };
           titles.set(id, { ...one, name: one.name || nameOf(n), seconds: one.seconds + Math.round(s) });
