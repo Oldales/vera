@@ -33,6 +33,7 @@ import { createDiaryRows } from "./rows.js";
 //             outbox             queued operations: Delete all with its ids and device time, rekeyViewer, hide, restore
 //                                and mark
 //             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
+//             series-merge       which shows are seasons of another one: id -> { verdict, until } (series-merge-client.js)
 //             poster:<titleId>   the poster cache
 //             class:<titleId>    "clean" or "adult": what the details of a title with an old total said (import.js, legacyLines)
 //

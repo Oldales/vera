@@ -217,7 +217,7 @@
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
 //   episodes counted as different ones are those with another videoOf (below), never just another season and episode: a
-//            split's episode that the merged show doesn't have keeps its own numbers, and those can be another one's there
+//            split's episode that the merged show doesn't have has neither
 //   estimated: true    some of it is from before the diary, an import or an old total, so the page says "about". Of a person:
 //            one of the titles is. Left out otherwise, as every "?" field
 //   order    equal ones in a list go by name, compared as plain text (a < b, not localeCompare), then by id
