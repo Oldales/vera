@@ -188,6 +188,41 @@ final class MPVTests: XCTestCase {
         }
     }
 
+    /** Borrowed sound may say nothing for a whole pause, so mpv opens it without its time limit, and only that */
+    func testBorrowedSoundIsOpenedWithoutATimeLimit() throws {
+        // a server that takes the call and says nothing
+        let listener = try NWListener(using: .tcp, on: .any)
+        let line = DispatchQueue(label: "dxbi.test.silent")
+        let ready = DispatchSemaphore(value: 0), asked = DispatchSemaphore(value: 0)
+        var held: [NWConnection] = []
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { held.append($0); $0.start(queue: line); asked.signal() }
+        listener.start(queue: line)
+        XCTAssertEqual(ready.wait(timeout: .now() + 5), .success)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let file = try tone()
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let player = MPV()
+        defer { player.quit() }
+        func limit() -> Double? { player.optionValue("network-timeout").flatMap(Double.init) }
+        func wait(_ seconds: Double, for done: () -> Bool) {
+            for _ in 0..<Int(seconds * 50) where !done() { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        XCTAssertEqual(limit(), 30)
+        player.pause()
+        player.load(file.path, start: 0, headers: [:], audioLanguage: nil)
+        wait(10) { player.optionValue("duration") != nil }
+        XCTAssertNotNil(player.optionValue("duration"), "the tone never opened")
+        player.addAudio("http://127.0.0.1:\(port)/a.mka", title: "Borrowed", lang: "es")
+        XCTAssertEqual(asked.wait(timeout: .now() + 10), .success, "mpv never asked for the sound")
+        XCTAssertEqual(limit(), 0)
+        listener.cancel()
+        line.sync { held.forEach { $0.cancel() } }
+        wait(20) { limit() == 30 }
+        XCTAssertEqual(limit(), 30, "the video's own streams need the limit back")
+    }
+
     // MARK: - Sound modes
 
     /** A second of a quiet tone, as a WAV file */

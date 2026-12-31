@@ -102,6 +102,10 @@ struct PlayerSettingsSheet: View {
         .onChange(of: playback.isGuestInParty) { _, isGuest in
             if isGuest && page == .episodes { page = .main }
         }
+        // (what other copies have, each time the page opens until something was found)
+        .task(id: page == .audio) {
+            if page == .audio { playback.borrowed.look() }
+        }
         // (the numbers move while they're being looked at)
         .task(id: page == .info) {
             while page == .info, !Task.isCancelled {
@@ -164,6 +168,13 @@ struct PlayerSettingsSheet: View {
         HStack(spacing: 0) {
             backButton(from: current)
             if current == .subtitles { subtitleSwitch }
+            if current == .audio, playback.borrowed.looking {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Dx.secondary)
+                    .padding(.trailing, VeraSpace.lg)
+                    .accessibilityLabel("Looking for more languages")
+            }
         }
     }
 
@@ -354,19 +365,26 @@ struct PlayerSettingsSheet: View {
     @ViewBuilder
     private func languageRows<Track>(
         _ all: [MenuLanguage<Track>], _ menu: LanguageMenu, more: Bool, to morePage: PlayerControlsModel.SheetPage,
-        plays: @escaping (Track) -> Bool, pick: @escaping (Track) -> Void
+        plays: @escaping (Track) -> Bool, getting: Bool = false, status: @escaping (Track) -> VersionStatus? = { _ in nil },
+        pick: @escaping (Track) -> Void
     ) -> some View {
         let playing = all.first { $0.versions.contains { plays($0.of) } }?.key
         let _ = menu.look(all, keep: playing)
         ForEach(more ? menu.more(all) : menu.main(all)) { language in
             let on = language.key == playing
             let open = on && openLanguage == language.key
-            languageRow(language.name, on: on, versions: language.versions.count, open: open) {
-                switch LanguageMenu.tap(plays: on, count: language.versions.count) {
+            let said = language.versions.compactMap { status($0.of) }
+            languageRow(
+                language.name, on: on, versions: language.versions.count, open: open,
+                status: said.contains(.getting) ? .getting : said.contains(.failed) && !on ? .failed : nil
+            ) {
+                switch LanguageMenu.tap(plays: on, getting: getting, count: language.versions.count) {
                 case .play:
                     withAnimation(versionsMotion) { openLanguage = nil }
                     menu.look(all, keep: language.key)
-                    pick(language.versions[0].of)
+                    pick(LanguageMenu.best(language.versions) { status($0) == .failed })
+                case .keep:
+                    if let playing = language.versions.first(where: { plays($0.of) }) { pick(playing.of) }
                 case .versions:
                     withAnimation(versionsMotion) { openLanguage = open ? nil : language.key }
                 case .nothing:
@@ -375,8 +393,8 @@ struct PlayerSettingsSheet: View {
             }
             if open {
                 ForEach(Array(language.versions.enumerated()), id: \.offset) { _, version in
-                    versionRow(version.title, version.detail, on: plays(version.of)) {
-                        if !plays(version.of) { pick(version.of) }
+                    versionRow(version.title, version.detail, on: plays(version.of), status: status(version.of)) {
+                        if !plays(version.of) || getting { pick(version.of) }
                     }
                 }
                 .transition(.opacity)
@@ -393,7 +411,7 @@ struct PlayerSettingsSheet: View {
 
     private static let tickWidth: CGFloat = 34
 
-    private func languageRow(_ name: String, on: Bool, versions: Int, open: Bool, action: @escaping () -> Void) -> some View {
+    private func languageRow(_ name: String, on: Bool, versions: Int, open: Bool, status: VersionStatus?, action: @escaping () -> Void) -> some View {
         Button {
             VeraHaptics.tick()
             action()
@@ -410,7 +428,9 @@ struct PlayerSettingsSheet: View {
                     .lineLimit(textSize.isAccessibilitySize ? 3 : 2)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: VeraSpace.sm)
-                if on, versions > 1 {
+                if let status {
+                    statusMark(status)
+                } else if on, versions > 1 {
                     Text("\(versions)")
                         .veraFont(.label)
                         .foregroundStyle(Dx.secondary)
@@ -426,12 +446,27 @@ struct PlayerSettingsSheet: View {
         .buttonStyle(VeraPressStyle(scale: 0.985))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)
-        .accessibilityValue(on && versions > 1 ? (open ? "Versions shown" : "\(versions) versions") : "")
+        .accessibilityValue(status?.words ?? (on && versions > 1 ? (open ? "Versions shown" : "\(versions) versions") : ""))
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
+    /** Another copy's sound: on its way, or not to be had */
+    @ViewBuilder
+    private func statusMark(_ status: VersionStatus) -> some View {
+        switch status {
+        case .getting:
+            ProgressView()
+                .controlSize(.small)
+                .tint(Dx.text)
+        case .failed:
+            Text(status.words)
+                .veraFont(.label)
+                .foregroundStyle(Dx.muted)
+        }
+    }
+
     /** One version, under its language: what sets it apart, then where it's from */
-    private func versionRow(_ title: String, _ detail: String, on: Bool, action: @escaping () -> Void) -> some View {
+    private func versionRow(_ title: String, _ detail: String, on: Bool, status: VersionStatus?, action: @escaping () -> Void) -> some View {
         Button {
             VeraHaptics.tick()
             action()
@@ -450,10 +485,14 @@ struct PlayerSettingsSheet: View {
                 .lineLimit(textSize.isAccessibilitySize ? 3 : 2)
                 .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                Image(systemName: "checkmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Dx.text)
-                    .opacity(on ? 1 : 0)
+                if let status {
+                    statusMark(status)
+                } else {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Dx.text)
+                        .opacity(on ? 1 : 0)
+                }
             }
             .padding(.leading, Self.tickWidth)
             .modifier(LanguageRowFrame())
@@ -461,6 +500,7 @@ struct PlayerSettingsSheet: View {
         .buttonStyle(VeraPressStyle(scale: 0.985))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([title, detail].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityValue(status?.words ?? "")
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -605,18 +645,43 @@ struct PlayerSettingsSheet: View {
 
     // MARK: - Audio
 
-    private var audioLanguages: (all: [MenuLanguage<MPV.Track>], menu: LanguageMenu) {
+    private var audioLanguages: (all: [MenuLanguage<AudioVersion>], menu: LanguageMenu) {
         let menu = menus.audio ?? LanguageMenu(wanted: playback.audioMenuLanguages)
         menus.audio = menu
-        return (LanguageMenu.audio(playback.audioTracks, wanted: menu.wanted), menu)
+        let borrowed = playback.borrowed!
+        return (
+            LanguageMenu.audio(
+                playback.audioTracks, borrowed: { playback.isBorrowedTrack($0) },
+                others: borrowed.possible ? borrowed.others(tracks: playback.tracks) : [], wanted: menu.wanted
+            ),
+            menu
+        )
     }
 
     @ViewBuilder
     private func audioRows(more: Bool) -> some View {
         let found = audioLanguages
         if found.all.isEmpty { emptyNote("No other audio") }
-        languageRows(found.all, found.menu, more: more, to: .audioMore, plays: \.selected) { track in
-            playback.pickAudio(track.id, lang: track.lang)
+        let borrowed = playback.borrowed!
+        languageRows(
+            found.all, found.menu, more: more, to: .audioMore,
+            plays: { if case let .track(track, _) = $0 { track.selected } else { false } },
+            getting: borrowed.getting != nil, status: { borrowed.status($0) }
+        ) { version in
+            switch version {
+            case let .track(track, _): playback.pickAudio(track.id, lang: track.lang)
+            case let .elsewhere(language): borrowed.pick(language)
+            }
+        }
+        // (last: that's where they come, so no row moves when it's gone. While it looks, the spinner at the top says so)
+        let note = more || borrowed.looking ? "" : borrowed.note
+        if !note.isEmpty {
+            Text(note)
+                .veraFont(.meta)
+                .foregroundStyle(Dx.muted)
+                .padding(.leading, VeraSpace.lg + VeraSpace.hair + Self.tickWidth)
+                .padding(.trailing, VeraSpace.lg)
+                .padding(.vertical, VeraSpace.sm)
         }
     }
 
