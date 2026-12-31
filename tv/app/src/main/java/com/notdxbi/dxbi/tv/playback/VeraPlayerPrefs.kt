@@ -35,6 +35,9 @@ class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
     /** How much later or earlier a borrowed language is in this film or episode, and for which files (BorrowTiming.kt) */
     fun borrowLater(video: String, language: String): String? = get("${everywhere}e:$video|later:$language")
     fun borrowLater(video: String, language: String, value: String?) = put("${everywhere}e:$video|later:$language", value)
+    /** Whether a copy's sound goes with this film or episode, and how (BorrowFit.kt), for those two files */
+    fun borrowFit(video: String, files: String): String? = get("${everywhere}e:$video|fit:$files")
+    fun borrowFit(video: String, files: String, value: String?) = put("${everywhere}e:$video|fit:$files", value)
     var speed: Float?
         get() = get(forTitle + "speed")?.toFloatOrNull()
         set(v) = put(forTitle + "speed", v?.takeIf { it != 1f }?.toString())

@@ -93,6 +93,8 @@ class LabPage(private val data: () -> LabData, private val player: (startingToke
         return when (method) {
             "phone.veraSearchBrowse" -> data.titles(asked?.optString("type").orEmpty()).let { items(it).put("more", false).put("total", it.size).put("hidden", 0).put("pending", false) }
             "phone.veraSearchSpotlight" -> items(data.titles(asked?.optString("type").orEmpty()).take(6)).put("incomplete", false)
+            // (one language is only in another stream, which the player asks about; the others are nowhere)
+            "phone.veraAudioFrom" -> JSONObject().put("copies", JSONArray()).put("link", if (args.optString(1) == "Italian") "#/player/made-up" else "")
             "phone.veraSearchEnrich" -> items(args.optJSONArray(0).let { list -> (0 until (list?.length() ?: 0)).mapNotNull { list?.optJSONObject(it) } })
             "phone.veraSearchMarks" -> JSONObject().put("marks", with(LabTmdb) { args.optJSONArray(0).strings() }.fold(JSONObject()) { marks, id ->
                 val saved = data.library.firstOrNull { it.optString("id") == id }

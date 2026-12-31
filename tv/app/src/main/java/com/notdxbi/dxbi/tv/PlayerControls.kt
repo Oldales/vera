@@ -653,7 +653,7 @@ class PlayerControls(
         getting = borrowed?.getting,
         failed = borrowed?.failed.orEmpty(),
         has = borrowed?.has,
-        note = borrowed?.note().orEmpty(),
+        note = borrowed?.note().orEmpty() + (borrowed?.offer?.language?.name ?: ""),
     )
 
     private fun audioRows(page: TrackPage) {
@@ -669,7 +669,7 @@ class PlayerControls(
             id = { TvAudioMenu.versionId(it, borrowed?.has) },
             getting = getting != null,
             failed = { it is AudioVersion.Elsewhere && it.language in failed },
-            value = { TvAudioMenu.statusText(it, getting, failed, borrowed?.has) },
+            value = { TvAudioMenu.statusText(it, getting, failed, borrowed?.has, borrowed?.offer?.language) },
         ) { v ->
             when (v) {
                 is AudioVersion.Track -> {
@@ -880,6 +880,8 @@ internal object TvAudioMenu {
     const val LOOKING = com.notdxbi.dxbi.tv.playback.BorrowNote.LOOKING
     const val GETTING = "Getting it…"
     const val FAILED = "Couldn't get it"
+    /** Only another stream has it: the player starts anew with that one */
+    const val OFFER = "In another stream · pick again to switch"
     const val EMPTY = "No other audio"
 
     fun build(
@@ -895,16 +897,18 @@ internal object TvAudioMenu {
     )
 
     /** [has]: the language that's borrowed now. Picked again, it's got ready like the first time. */
-    fun statusText(version: AudioVersion, getting: BorrowLanguage?, failed: Set<BorrowLanguage>, has: BorrowLanguage?): String =
+    fun statusText(version: AudioVersion, getting: BorrowLanguage?, failed: Set<BorrowLanguage>, has: BorrowLanguage?, offer: BorrowLanguage? = null): String =
         when (if (version is AudioVersion.Track && version.borrowed) has else (version as? AudioVersion.Elsewhere)?.language) {
             null -> ""
             getting -> GETTING
+            offer -> OFFER
             in failed -> FAILED
             else -> ""
         }
 
     fun rowStatus(statuses: List<String>, on: Boolean): String = when {
         GETTING in statuses -> GETTING
+        OFFER in statuses -> OFFER
         !on && FAILED in statuses -> FAILED
         else -> ""
     }

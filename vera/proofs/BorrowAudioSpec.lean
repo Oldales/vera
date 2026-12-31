@@ -1,7 +1,7 @@
 /- Audio from another copy of the same episode or film (phone player: BorrowRules.kt, BorrowedAudio.kt; page:
    vera/playback/borrow-audio.js). The viewer picks a language the video doesn't have. Another copy that does is looked
-   at: when its length matches, only its sound is read and played with the picture that's on; otherwise the player
-   switches to a copy with that language, as Quality does. The sound is read out of a file that mixes it with the
+   at: when its length matches, only its sound is read and played with the picture that's on (how: BorrowMixSpec.lean);
+   otherwise the viewer is asked, and only then the player switches to a copy with that language, as Quality does. The sound is read out of a file that mixes it with the
    picture, in many small pieces, and some hosts lock an address out that asks too often: how often it may ask is
    bounded here. Losing the borrowed sound always goes back to the video's own and never ends the video. -/
 namespace BorrowAudio
@@ -57,6 +57,29 @@ theorem sameLength_symm (a b : Nat) : sameLength a b = sameLength b a := by
   unfold sameLength
   cases decide (0 < a) <;> cases decide (0 < b) <;> cases decide (a ≤ b + closeMs) <;> cases decide (b ≤ a + closeMs) <;> rfl
 
+/-- On the phone a copy of another length may lend its sound too, since what plays was compared with the video first
+    (`BorrowSyncSpec.lean` section 5). Further off than this it's no longer worth a look: it's cut anew, or it isn't the film. -/
+def nearMs : Nat := 120000
+
+def nearLength (video copy : Nat) : Bool :=
+  decide (0 < video) && decide (0 < copy) && decide (video ≤ copy + nearMs) && decide (copy ≤ video + nearMs)
+
+/-- [compares]: this device can compare them -/
+def lengthFits (compares : Bool) (video copy : Nat) : Bool := if compares then nearLength video copy else sameLength video copy
+
+theorem nothing_new_without_comparing (a b : Nat) : lengthFits false a b = sameLength a b := rfl
+
+theorem same_is_near (a b : Nat) (h : sameLength a b = true) : nearLength a b = true := by
+  simp only [sameLength, nearLength, Bool.and_eq_true, decide_eq_true_eq] at *
+  unfold closeMs at h
+  unfold nearMs
+  omega
+
+theorem placeholder_never_looked_at (video : Nat) (h : 240001 ≤ video) (c : Bool) : lengthFits c video 120000 = false := by
+  have h1 : ¬ video ≤ 120000 + closeMs := by unfold closeMs; omega
+  have h2 : ¬ video ≤ 120000 + nearMs := by unfold nearMs; omega
+  cases c <;> simp [lengthFits, sameLength, nearLength, h1, h2]
+
 /-- An addon's two-minute "still downloading" video is no copy of an episode. -/
 theorem placeholder_never_fits (video : Nat) (h : 130000 ≤ video) : sameLength video 120000 = false := by
   have : ¬ video ≤ 120000 + closeMs := by unfold closeMs; omega
@@ -77,6 +100,7 @@ def fits (video : Nat) (f : Found) : Bool := f.opened && f.spoken && sameLength 
 inductive Answer
   | borrow (at_ : Nat)    -- the sound of the copy at this place in the list
   | switch                -- play a copy with the language instead
+  | ask                   -- it can't be told whether its sound fits the video (`BorrowSyncSpec.lean`, `outcome`)
   | stay                  -- nothing found: the video goes on as it was
   deriving DecidableEq
 
@@ -824,6 +848,8 @@ inductive Sound
 structure Player where
   sound : Sound := .own
   turn : Nat := 0
+  offer : Bool := false       -- "Only another stream has it": the viewer is asked
+  anyway : Bool := false      -- "Can't tell if it fits": the viewer is asked
   playing : Bool := true      -- the player is open
   moved : Bool := false       -- it closed to go on with another copy
   deriving DecidableEq
@@ -833,20 +859,27 @@ inductive Event
   | pickOwn                   -- one of the video's own tracks
   | found (turn : Nat) (a : Answer)
   | lost (turn : Nat)         -- the other copy's link failed, or its sound didn't keep up
+  | yes                       -- the viewer takes the offer, or plays it anyway
+  | expired                   -- they let it pass
   deriving DecidableEq
 
 def step (p : Player) : Event → Player
-  | .pick => { p with sound := match p.sound with | .borrowed t => .borrowed t | _ => .getting (p.turn + 1), turn := p.turn + 1 }
-  | .pickOwn => { p with sound := .own, turn := p.turn + 1 }
+  | .pick => { p with sound := match p.sound with | .borrowed t => .borrowed t | _ => .getting (p.turn + 1), turn := p.turn + 1, offer := false, anyway := false }
+  | .pickOwn => { p with sound := .own, turn := p.turn + 1, offer := false, anyway := false }
   | .found t a =>
     if t ≠ p.turn ∨ !p.playing then p else
     match a with
     | .borrow _ => { p with sound := .borrowed t }
-    | .switch => { p with playing := false, moved := true }
+    | .switch => { p with sound := match p.sound with | .getting _ => .own | s => s, offer := true }
+    | .ask => { p with sound := match p.sound with | .getting _ => .own | s => s, anyway := true }
     | .stay => { p with sound := match p.sound with | .getting _ => .own | s => s }
   | .lost t => match p.sound with
     | .borrowed u => if t = u then { p with sound := .own } else p
     | _ => p
+  | .yes =>
+    if p.anyway then { p with sound := match p.sound with | .borrowed t => .borrowed t | _ => .getting (p.turn + 1), turn := p.turn + 1, anyway := false }
+    else if p.offer && p.playing then { p with playing := false, moved := true, offer := false } else p
+  | .expired => { p with offer := false, anyway := false }
 
 /-- An answer that comes after the viewer chose something else changes nothing. -/
 theorem late_answer_ignored (p : Player) (t : Nat) (a : Answer) (h : t ≠ p.turn) : step p (.found t a) = p := by
@@ -861,18 +894,57 @@ theorem lost_goes_on (p : Player) (t : Nat) (h : p.playing = true) :
     · exact h
   · intro hs; simp [step, hs]
 
-/-- The player only closes for the answer to the viewer's own last pick. -/
-theorem closes_only_to_switch (p : Player) (e : Event) (h : p.playing = true) (hc : (step p e).playing = false) :
-    e = .found p.turn .switch := by
+/-- The player only closes when the viewer says yes to going on with another stream. -/
+theorem closes_only_on_yes (p : Player) (e : Event) (h : p.playing = true) (hc : (step p e).playing = false) :
+    e = .yes ∧ p.offer = true := by
   cases e with
   | pick => simp [step, h] at hc
   | pickOwn => simp [step, h] at hc
   | found t a =>
     by_cases ht : t = p.turn
     · subst ht
-      cases a <;> simp [step, h] at hc ⊢
+      cases a <;> simp [step, h] at hc
     · simp [step, ht, h] at hc
   | lost t => have := (lost_goes_on p t h).1; simp [this] at hc
+  | yes =>
+    cases ha : p.anyway <;> cases ho : p.offer <;> simp_all [step]
+  | expired => simp [step, h] at hc
+
+/-- It's only asked after the viewer's own last pick, and what was heard goes on meanwhile. -/
+theorem asked_for_the_last_pick (p : Player) (e : Event) (h : p.offer = false) (ho : (step p e).offer = true) :
+    e = .found p.turn .switch ∧ ∀ t, p.sound = .borrowed t → (step p e).sound = .borrowed t := by
+  cases e with
+  | pick => simp [step] at ho
+  | pickOwn => simp [step] at ho
+  | found t a =>
+    by_cases ht : t = p.turn
+    · subst ht
+      cases hp : p.playing <;> cases a <;> simp [step, h, hp] at ho ⊢
+      intro t hs; simp [hs]
+    · simp [step, ht, h] at ho
+  | lost t => simp only [step] at ho; split at ho <;> (try split at ho) <;> simp_all
+  | yes => cases ha : p.anyway <;> simp [step, h, ha] at ho
+  | expired => simp [step] at ho
+
+/-- Playing it anyway is a pick like any other: this picture goes on, and a later answer counts for that pick only. -/
+theorem anyway_keeps_the_picture (p : Player) (h : p.anyway = true) :
+    (step p .yes).playing = p.playing ∧ (step p .yes).turn = p.turn + 1 ∧ (step p .yes).anyway = false := by simp [step, h]
+
+/-- One that can't be told goes on being listened to since turn `t`. Once it's known to fit it comes on by itself, as if picked, but
+    only when the viewer has chosen nothing since. -/
+def comesOn (p : Player) (t : Nat) : Player :=
+  if t = p.turn ∧ p.playing then step (step p .pick) (.found (p.turn + 1) (.borrow 0)) else p
+
+theorem comes_on (p : Player) (h : p.playing = true) : (comesOn p p.turn).sound = .borrowed (p.turn + 1) ∧ (comesOn p p.turn).playing = true := by
+  simp [comesOn, h, step]
+
+theorem never_over_a_newer_choice (p : Player) :
+    comesOn (step p .pickOwn) p.turn = step p .pickOwn ∧ comesOn (step p .pick) p.turn = step p .pick := by
+  constructor <;> simp [comesOn, step]
+
+/-- Another choice takes the question away. -/
+theorem another_pick_ends_it (p : Player) : (step p .pick).offer = false ∧ (step p .pickOwn).offer = false ∧
+    (step p .pick).anyway = false ∧ (step p .pickOwn).anyway = false := ⟨rfl, rfl, rfl, rfl⟩
 
 /-- The video's own track is always one tap away. -/
 theorem own_always_works (p : Player) : (step p .pickOwn).sound = .own ∧ ∀ a, step (step p .pickOwn) (.found p.turn a) = step p .pickOwn := by
@@ -881,8 +953,8 @@ theorem own_always_works (p : Player) : (step p .pickOwn).sound = .own ∧ ∀ a
 
 /-! ## 6. The next episode
 
-  A borrowed language is remembered for the series. The next episode borrows it again on its own, but never switches the
-  video on its own. -/
+  A borrowed language is remembered for the series. The next episode borrows it again on its own, but never asks to switch
+  the video on its own. It may ask whether a sound is to play that can't be told to fit: that keeps the picture. -/
 
 def byItself (a : Answer) : Answer := match a with | .switch => .stay | a => a
 
@@ -1231,32 +1303,112 @@ theorem window_has_an_end (time : Nat → Nat) (n first till : Nat) (hf : first 
 
 /-! When it's given up (`BorrowRules.givenUp`). A host that says no is lost at once. One that can't be reached any more says
   nothing: it's asked again and again, so a clock decides. All in milliseconds; [silent] counts for as long as the sound has
-  nothing to play, whatever state the player says it's in. -/
+  nothing to play, whatever state the player says it's in.
+
+  [mixed]: on the phone the video's own sound is heard meanwhile, so nothing stands still. Without a spare it may take a minute then: the
+  sound comes back by itself once enough is loaded (`BorrowMixSpec.lean` section 11). With one there's no reason to go through that
+  again: it's tried when the sound ran out twice within a minute ([falls]), when nothing came for a while and little is left
+  ([thin]), before anything is heard of it, or when it ran out and the video's own is heard for that long ([out]) (`triesSpare`). -/
 
 def starvedMs : Nat := 10000
+def mixedStarvedMs : Nat := 60000
 def unreachableMs : Nat := 6000
 def spareAheadMs : Nat := 20000
+def fallsMost : Nat := 2
+def thinMs : Nat := 3000
+def littleMs : Nat := 6000
 
-def givenUp (silent unreachable ahead : Nat) (spare : Bool) : Bool :=
-  decide (starvedMs ≤ silent) || (spare && decide (unreachableMs ≤ unreachable) && decide (ahead < spareAheadMs))
+structure Trouble where
+  silent : Nat := 0
+  unreachable : Nat := 0
+  ahead : Nat := 0
+  spare : Bool := false
+  mixed : Bool := false
+  falls : Nat := 0
+  thin : Nat := 0
+  out : Nat := 0
 
-/-- The video never stands still for longer than that, whatever else is so. -/
-theorem silence_ends (silent unreachable ahead : Nat) (spare : Bool) (h : starvedMs ≤ silent) :
-    givenUp silent unreachable ahead spare = true := by simp [givenUp, h]
+def patience (t : Trouble) : Nat := if t.mixed && !t.spare then mixedStarvedMs else starvedMs
+
+def givenUp (t : Trouble) : Bool :=
+  decide (patience t ≤ t.silent) || (t.spare && decide (unreachableMs ≤ t.unreachable) && decide (t.ahead < spareAheadMs))
+
+def triesSpare (t : Trouble) : Bool :=
+  t.spare && t.mixed && (decide (fallsMost ≤ t.falls) || decide (thinMs ≤ t.thin) || decide (thinMs ≤ t.out))
+
+/-- The video never stands still for longer than ten seconds, whatever else is so. -/
+theorem silence_ends (t : Trouble) (hm : t.mixed = false) (h : starvedMs ≤ t.silent) : givenUp t = true := by
+  simp [givenUp, patience, hm, h]
+
+/-- Mixed in, the other language is waited for no longer than a minute. -/
+theorem waiting_ends (t : Trouble) (h : mixedStarvedMs ≤ t.silent) : givenUp t = true := by
+  have h2 : starvedMs ≤ t.silent := by unfold mixedStarvedMs at h; unfold starvedMs; omega
+  simp only [givenUp, patience]
+  split <;> simp [h, h2]
 
 /-- With a spare it doesn't come to a silence: a dead host is left with sound still to play. -/
-theorem spare_before_silence (unreachable ahead : Nat) (hu : unreachableMs ≤ unreachable) (ha : ahead < spareAheadMs) :
-    givenUp 0 unreachable ahead true = true := by simp [givenUp, hu, ha]
+theorem spare_before_silence (t : Trouble) (hs : t.spare = true) (hu : unreachableMs ≤ t.unreachable) (ha : t.ahead < spareAheadMs) :
+    givenUp t = true := by simp [givenUp, hs, hu, ha]
+
+/-- It ran out twice: the spare is tried, however quickly it recovered each time. -/
+theorem not_a_third_time (t : Trouble) (hs : t.spare = true) (hm : t.mixed = true) (h : fallsMost ≤ t.falls) : triesSpare t = true := by
+  simp [triesSpare, hs, hm, h]
+
+/-- With a spare nobody hears the video's own for longer than three seconds before something is done about it. -/
+theorem not_left_waiting (t : Trouble) (hs : t.spare = true) (hm : t.mixed = true) (h : thinMs ≤ t.out) : triesSpare t = true := by
+  simp [triesSpare, hs, hm, h]
+
+/-- A TV and a sound the player reads itself go on as before. -/
+theorem only_when_mixed (t : Trouble) (h : t.mixed = false) : triesSpare t = false := by simp [triesSpare, h]
+
+inductive Next | stay | spare | own deriving DecidableEq
+
+/-- What plays after that. `had`: the spare could be opened. `goesOn`: the one that plays hasn't been lost for good meanwhile. -/
+def after (t : Trouble) (had goesOn : Bool) : Next :=
+  if givenUp t then (if t.spare && had then .spare else .own)
+  else if triesSpare t then (if had then .spare else if goesOn then .stay else .own)
+  else .stay
+
+/-- Trying the spare early never costs the viewer a sound that still plays. -/
+theorem trying_costs_nothing (t : Trouble) (h : givenUp t = false) (had : Bool) : after t had true ≠ .own := by
+  unfold after; rw [h]; cases triesSpare t <;> cases had <;> simp
+
+/-- And it's tried once: there's only one. -/
+theorem tried_once (t : Trouble) : triesSpare { t with spare := false } = false := by simp [triesSpare]
 
 /-- A host that answers is kept, and so is one that only failed for a moment or while there's plenty loaded. -/
-theorem kept_while_it_can (silent unreachable ahead : Nat) (spare : Bool) (hs : silent < starvedMs)
-    (h : unreachable < unreachableMs ∨ spareAheadMs ≤ ahead) : givenUp silent unreachable ahead spare = false := by
-  have h1 : ¬ starvedMs ≤ silent := by omega
+theorem kept_while_it_can (t : Trouble) (hs : t.silent < starvedMs) (hf : t.falls < fallsMost) (ht : t.thin < thinMs) (ho : t.out < thinMs)
+    (h : t.unreachable < unreachableMs ∨ spareAheadMs ≤ t.ahead) (had goesOn : Bool) : after t had goesOn = .stay := by
+  have h1 : ¬ patience t ≤ t.silent := by unfold patience; unfold starvedMs at *; unfold mixedStarvedMs; split <;> omega
+  have h2 : ¬ fallsMost ≤ t.falls := by omega
+  have h3 : ¬ thinMs ≤ t.thin := by omega
+  have h5 : ¬ thinMs ≤ t.out := by omega
   rcases h with h | h
-  · have h2 : ¬ unreachableMs ≤ unreachable := by omega
-    simp [givenUp, h1, h2]
-  · have h2 : ¬ ahead < spareAheadMs := by omega
-    simp [givenUp, h1, h2]
+  · have h4 : ¬ unreachableMs ≤ t.unreachable := by omega
+    simp [after, triesSpare, givenUp, h1, h2, h3, h4, h5]
+  · have h4 : ¬ t.ahead < spareAheadMs := by omega
+    simp [after, triesSpare, givenUp, h1, h2, h3, h4, h5]
+
+/-- Without a spare a sound is never given up for running out: it's all there is of that language. -/
+theorem kept_without_a_spare (t : Trouble) (hs : t.spare = false) (hm : t.mixed = true) (h : t.silent < mixedStarvedMs) :
+    givenUp t = false := by
+  simp [givenUp, patience, hs, hm]; omega
+
+/-- For how long nothing came in with little left. Each look: `ahead` is there now, `before` at the last one. A film that needs the
+    line itself holds the sound back on purpose, so that doesn't count. `had`: there was enough once since the start or the last jump. -/
+def thinNext (had : Bool) (ahead before film thin tick : Nat) : Nat :=
+  if had = true ∧ ahead < littleMs ∧ 0 < ahead ∧ ahead < before ∧ filmLowMs ≤ film then thin + tick else 0
+
+theorem not_while_it_begins (ahead before film thin tick : Nat) : thinNext false ahead before film thin tick = 0 := by simp [thinNext]
+
+theorem anything_that_comes_counts_anew (had : Bool) (ahead before film thin tick : Nat) (h : before ≤ ahead) : thinNext had ahead before film thin tick = 0 := by
+  unfold thinNext; rw [ite_eq_right]; omega
+
+theorem not_with_plenty (had : Bool) (ahead before film thin tick : Nat) (h : littleMs ≤ ahead) : thinNext had ahead before film thin tick = 0 := by
+  unfold thinNext; rw [ite_eq_right]; omega
+
+theorem the_film_comes_first (had : Bool) (ahead before film thin tick : Nat) (h : film < filmLowMs) : thinNext had ahead before film thin tick = 0 := by
+  unfold thinNext; rw [ite_eq_right]; omega
 
 /-! ## 8. Small MKVs from single-piece hosts
 

@@ -152,6 +152,22 @@ describe("The page's answers to the player", () => {
     assert.equal(h.loads.length, 1);
   });
 
+  test("got ready before it's asked for: only from a list that's there, only what says it's ready, and nothing is remembered", async () => {
+    const now = copy(["English"]), ready = copy(["Spanish"]), unsaid = copy(["Spanish"], { instant: false });
+    const early = { ...what(now), early: true };
+    const h = harness([now, unsaid, ready]);
+    assert.deepEqual(plain(await h.phone.veraAudioElsewhere(early)), [{ name: "Spanish", code: "spa", region: "" }]);
+    assert.deepEqual(plain(await h.phone.veraAudioFrom(early, "Spanish")), { copies: [{ url: ready.st.url, headers: {} }], link: "" });
+    assert.equal(h.ctx.quickPlay.veraAudioWish, undefined);
+    const plainNow = copy(["English"], { instant: false });
+    const none = harness([plainNow, unsaid]);
+    assert.deepEqual(plain(await none.phone.veraAudioFrom({ ...what(plainNow), early: true }, "Spanish")), { copies: [], link: "" });
+    assert.equal(plain(await none.phone.veraAudioFrom(what(plainNow), "Spanish")).copies.length, 1, "asked for, it's opened");
+    const away = harness([now, ready], { open: { selected: null, streams: [] }, shown: false });
+    assert.equal(await away.phone.veraAudioElsewhere(early), null);
+    assert.equal(away.loads.length, 0);
+  });
+
   test("another title's page that's open isn't loaded over", async () => {
     const now = copy(["English"]);
     const h = harness([now], { open: { selected: { metaPath: { id: "tt2", type: "movie" } }, streams: [] }, shown: false });

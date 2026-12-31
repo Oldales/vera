@@ -344,7 +344,7 @@ class PlayerActivity : AppCompatActivity() {
                 .setEnableFloatOutput(false) // (Dialogue boost works on 16-bit sound)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioProcessors(listOfNotNull(extras?.soundShift, sound).toTypedArray())
-                .build()
+                .build().let { extras?.soundOutput(it) ?: it }
     }
 
     private val phone get() = (getSystemService(UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType != Configuration.UI_MODE_TYPE_TELEVISION &&
@@ -1987,7 +1987,7 @@ class PlayerActivity : AppCompatActivity() {
         if (extras?.isBorrowedSubtitle(chosen.url) == true) extras?.borrowedSubtitlePicked(chosen.url)
         // (all of them stay to choose from)
         if (lateSubtitles.none { it.url == chosen.url }) lateSubtitles = candidates
-        switch.show(chosen)
+        switch.show(chosen, byViewer = ::controls.isInitialized && controls.tracks.asksForViewer)
     }
 
     private fun attachLateSubtitlesByReload(chosen: LateSubtitle, candidates: List<LateSubtitle>) {

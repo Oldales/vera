@@ -61,6 +61,8 @@ class TvAudioMenuTest {
         assertEquals("Getting it…", TvAudioMenu.statusText(vAgain, getting = spa, failed = emptySet(), has = spa))
         assertEquals("", TvAudioMenu.statusText(vAgain, getting = null, failed = emptySet(), has = spa))
         assertEquals("", TvAudioMenu.statusText(vOwn, getting = spa, failed = emptySet(), has = spa))
+        assertEquals("In another stream · pick again to switch", TvAudioMenu.statusText(vSpa, getting = null, failed = emptySet(), has = null, offer = spa))
+        assertEquals("", TvAudioMenu.statusText(vFra, getting = null, failed = emptySet(), has = null, offer = spa))
 
         assertEquals("Getting it…", TvAudioMenu.rowStatus(listOf("", "Getting it…"), on = false))
         assertEquals("Getting it…", TvAudioMenu.rowStatus(listOf("Couldn't get it", "Getting it…"), on = true))

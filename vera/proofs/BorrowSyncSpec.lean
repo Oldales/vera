@@ -7,7 +7,8 @@ namespace BorrowSync
 
 /-! ## 1. How far -/
 
-def most : Int := 5000
+/-- As far as a copy is looked for either way (`wideMs`) -/
+def most : Int := 30000
 def clamp (x : Int) : Int := if x < -most then -most else if most < x then most else x
 
 theorem clamp_within (x : Int) : -most ≤ clamp x ∧ clamp x ≤ most := by
@@ -272,5 +273,290 @@ theorem may_write_iff (cls : AdultClass) (allowed titled : Bool) :
 theorem nothing_unless_clean {α : Type} (cls : AdultClass) (allowed titled : Bool) (line : α) (h : cls ≠ .clean) :
     written (!mayWrite cls allowed titled) line = none := by
   simp [written, mayWrite, h]
+
+/-! ## 5. Whether it fits, before it's heard (phone: `BorrowFitRules`)
+
+  Three places far apart are compared: near the start, in the middle and near the end. `none`: nothing stood out there. Three
+  close together aren't enough: two episodes share their opening (Andor and Arcane passed for the episode before that way). -/
+
+inductive Fit
+  | fits (off : Int)   -- the copy has everything this much later
+  | moves              -- the right film, but cut differently or at another speed
+  | nowhere            -- none of it was found
+  | unsure             -- found in one place or two, which isn't enough
+  deriving DecidableEq
+
+/-- Two places closer than this are the same shift, in milliseconds -/
+def sameMs : Int := 100
+
+def near (a b : Int) : Bool := decide (a - b ≤ sameMs) && decide (b - a ≤ sameMs)
+
+def middle (a b c : Int) : Int :=
+  if a ≤ b then (if b ≤ c then b else if a ≤ c then c else a) else (if a ≤ c then a else if b ≤ c then c else b)
+
+def judge : Option Int → Option Int → Option Int → Fit
+  | some a, some m, some z => if near a m && near m z && near a z then .fits (middle a m z) else .moves
+  | some a, some m, none => if near a m then .unsure else .moves
+  | some a, none, some z => if near a z then .unsure else .moves
+  | none, some m, some z => if near m z then .unsure else .moves
+  | none, none, none => .nowhere
+  | _, _, _ => .unsure
+
+/-- It only fits with all three places found, and then it's no further off in any of them. -/
+theorem fits_everywhere (a m z : Option Int) (off : Int) (h : judge a m z = .fits off) :
+    ∃ x y w, a = some x ∧ m = some y ∧ z = some w ∧ near off x = true ∧ near off y = true ∧ near off w = true := by
+  unfold judge at h
+  split at h <;> (try split at h) <;> try cases h
+  rename_i x y w hn
+  refine ⟨x, y, w, rfl, rfl, rfl, ?_⟩
+  simp only [near, Bool.and_eq_true, decide_eq_true_eq] at *
+  unfold middle
+  have : (0 : Int) ≤ sameMs := by decide
+  refine ⟨⟨?_, ?_⟩, ⟨?_, ?_⟩, ⟨?_, ?_⟩⟩ <;> (repeat' split) <;> omega
+
+/-- An episode with the same opening agrees near the start only. -/
+theorem a_shared_opening_never_fits (a : Option Int) (off : Int) : judge a none none ≠ .fits off := by
+  cases a <;> simp [judge]
+
+/-- What is cut out or put in (adverts, a logo) adds up in one direction. With both ends alike there's none in between, so the
+    whole of it is in time and not just the three places. -/
+theorem in_time_between (shift : Int → Int) (up : ∀ s t, s ≤ t → shift s ≤ shift t) (a m z off : Int)
+    (h : judge (some (shift a)) (some (shift m)) (some (shift z)) = .fits off) (t : Int) (h1 : a ≤ t) (h2 : t ≤ z) :
+    shift t - off ≤ sameMs ∧ off - shift t ≤ sameMs := by
+  obtain ⟨x, y, w, hx, _, hw, nx, _, nw⟩ := fits_everywhere _ _ _ off h
+  cases hx; cases hw
+  have := up a t h1
+  have := up t z h2
+  simp only [near, Bool.and_eq_true, decide_eq_true_eq] at nx nw
+  omega
+
+theorem in_time_between_down (shift : Int → Int) (down : ∀ s t, s ≤ t → shift t ≤ shift s) (a m z off : Int)
+    (h : judge (some (shift a)) (some (shift m)) (some (shift z)) = .fits off) (t : Int) (h1 : a ≤ t) (h2 : t ≤ z) :
+    shift t - off ≤ sameMs ∧ off - shift t ≤ sameMs := by
+  obtain ⟨x, y, w, hx, _, hw, nx, _, nw⟩ := fits_everywhere _ _ _ off h
+  cases hx; cases hw
+  have := down a t h1
+  have := down t z h2
+  simp only [near, Bool.and_eq_true, decide_eq_true_eq] at nx nw
+  omega
+
+/-- A copy that was looked at. [both]: the compared tracks are in one language, so nothing found means it's something else; a dub
+    alone can be too much talk to tell. [anyway]: the viewer said to play it although that isn't known. [heardAll]: every place could
+    be read and had sound in it. -/
+structure Looked where
+  fit : Fit
+  both : Bool
+  heardAll : Bool
+  anyway : Bool
+  deriving DecidableEq
+
+/-- It's another film or episode: never played, nor offered as a stream to switch to -/
+def another (c : Looked) : Bool := decide (c.fit = .nowhere) && c.both && c.heardAll
+
+def knownNot (c : Looked) : Bool := another c || decide (c.fit = .moves)
+
+def asks (c : Looked) : Bool :=
+  !knownNot c && (decide (c.fit = .unsure) || decide (c.fit = .nowhere))
+
+def isPlayed (c : Looked) : Bool :=
+  match c.fit with
+  | .fits _ => true
+  | _ => asks c && c.anyway
+
+theorem never_unchecked (c : Looked) (h : isPlayed c = true) : (∃ off, c.fit = .fits off) ∨ c.anyway = true := by
+  unfold isPlayed at h
+  split at h
+  · rename_i off e; exact .inl ⟨off, e⟩
+  · simp only [Bool.and_eq_true] at h; exact .inr h.2
+
+theorem another_never_plays (c : Looked) (h : another c = true) : isPlayed c = false := by
+  have hf : c.fit = .nowhere := by
+    simp only [another, Bool.and_eq_true, decide_eq_true_eq] at h; exact h.1.1
+  simp [isPlayed, hf, asks, knownNot, h]
+
+theorem cut_never_plays (c : Looked) (h : c.fit = .moves) : isPlayed c = false := by simp [isPlayed, h, asks, knownNot]
+
+/-- The viewer is only asked about what isn't known. -/
+theorem asks_only_without_an_answer (c : Looked) (h : asks c = true) : knownNot c = false ∧ ∀ off, c.fit ≠ .fits off := by
+  simp only [asks, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, decide_eq_true_eq] at h
+  refine ⟨h.1, fun off e => ?_⟩
+  rcases h.2 with h | h <;> rw [e] at h <;> cases h
+
+inductive Outcome | play (at_ : Nat) | ask (at_ : Nat) | switch | stay deriving DecidableEq
+
+/-- The first that fits, in the pool's order. Only when none does is the viewer asked about one that isn't known, and only without
+    one of those about another stream. -/
+def outcome (l : List Looked) (link : Bool) : Outcome :=
+  match l.findIdx? isPlayed with
+  | some i => .play i
+  | none => match l.findIdx? asks with
+    | some i => .ask i
+    | none => if link then .switch else .stay
+
+theorem one_that_fits_is_played (l : List Looked) (link : Bool) (c : Looked) (hc : c ∈ l) (off : Int) (h : c.fit = .fits off) :
+    ∃ i, outcome l link = .play i := by
+  have hp : isPlayed c = true := by simp [isPlayed, h]
+  unfold outcome
+  cases hf : l.findIdx? isPlayed with
+  | some i => exact ⟨i, rfl⟩
+  | none => have := List.findIdx?_eq_none_iff.mp hf c hc; simp [hp] at this
+
+/-! The spare has the first one's place in the player, so it's held to the same: until it was compared it isn't one. One that is
+  the same file on another host has its answer already. -/
+
+/-- [known]: what was found of this file before. [looked]: what comparing it says, once that's done -/
+def spareReady (known looked : Option Fit) : Bool := match known <|> looked with | some (.fits _) => true | _ => false
+
+theorem spare_was_compared (known looked : Option Fit) (h : spareReady known looked = true) :
+    ∃ off, known = some (.fits off) ∨ looked = some (.fits off) := by
+  unfold spareReady at h
+  cases known <;> cases looked <;> simp at h <;> split at h <;> simp_all
+
+/-- Giving up the picture comes last. -/
+theorem switch_is_last (l : List Looked) (link : Bool) (h : outcome l link = .switch) : ∀ c ∈ l, isPlayed c = false ∧ asks c = false := by
+  unfold outcome at h
+  split at h
+  · cases h
+  · rename_i hp
+    split at h
+    · cases h
+    · rename_i ha
+      exact fun c hc => ⟨List.findIdx?_eq_none_iff.mp hp c hc, List.findIdx?_eq_none_iff.mp ha c hc⟩
+
+/-- What was found and what the viewer sets are two numbers: the menu only shows and saves theirs, and a reset takes only theirs away. -/
+structure Placed where
+  found : Int     -- the copy has it this much later
+  viewer : Int    -- they want it this much later than that
+  deriving DecidableEq
+
+def later (p : Placed) : Int := p.viewer - p.found
+def nudge (p : Placed) (viewer : Int) : Placed := { p with viewer }
+
+/-- The sound of the video's moment `t` is at `t + found` in the copy, and is heard at `t` when the viewer moved nothing. -/
+theorem in_place (found t : Int) : (t + found) + later { found, viewer := 0 } = t := by simp [later]; omega
+
+theorem reset_keeps_what_was_found (p : Placed) (v : Int) : later (nudge (nudge p v) 0) = -p.found := by simp [later, nudge]
+
+/-! How much is read. The narrow look is at all three places at once; a wide one only when nothing stood out, the lengths say
+  that it's shifted, or the third place isn't near the other two, and then two of them at the most. -/
+
+def narrowMs : Nat := 2000
+def wideMs : Nat := 30000
+def pieceMs (both : Bool) : Nat := if both then 5000 else 15000
+def lookMs (reach piece : Nat) : Nat := 2 * reach + piece
+
+/-- Three narrow looks, each once more a bit further on, and before that, with another length or nothing found (or after it, for the third place), up to two wide ones -/
+def mostMs (both : Bool) : Nat := 3 * lookMs narrowMs (pieceMs both) + 2 * lookMs wideMs (pieceMs both) + 6 * lookMs narrowMs (pieceMs both)
+
+theorem same_length_is_cheap : 3 * lookMs narrowMs (pieceMs true) = 27000 := rfl
+theorem never_more_than (both : Bool) : mostMs both ≤ 321000 := by cases both <;> decide
+
+/-! ## 6. Listening on (phone: `BorrowListen`)
+
+  What three places couldn't tell, more of them may. The video goes on with its own sound meanwhile. A place alone says nothing,
+  as a chance likeness is one place: only shifts that a second place has too are counted. And they have to be found near the start,
+  in the middle and near the end, as in section 5, so an opening two episodes share is still not enough however often it's heard. -/
+
+structure Hit where
+  place : Nat
+  third : Nat      -- 0: near the start, 1: in the middle, 2: near the end
+  off : Int
+  deriving DecidableEq
+
+def backed (hs : List Hit) (h : Hit) : Bool := hs.any fun g => decide (g.place ≠ h.place) && near g.off h.off
+def counted (hs : List Hit) : List Hit := hs.filter (backed hs)
+def covers (hs : List Hit) : Bool := hs.any (·.third = 0) && hs.any (·.third = 1) && hs.any (·.third = 2)
+def alike (hs : List Hit) : Bool := hs.all fun a => hs.all fun b => near a.off b.off
+
+inductive Heard | fits | moves | on deriving DecidableEq
+
+def verdict (hs : List Hit) : Heard :=
+  if covers (counted hs) then (if alike (counted hs) then .fits else .moves) else .on
+
+/-- It's held to what section 5 asks: three places far apart that agree. -/
+theorem listening_asks_no_less (hs : List Hit) (h : verdict hs = .fits) :
+    ∃ a ∈ hs, ∃ m ∈ hs, ∃ z ∈ hs, a.third = 0 ∧ m.third = 1 ∧ z.third = 2 ∧
+      judge (some a.off) (some m.off) (some z.off) = .fits (middle a.off m.off z.off) := by
+  unfold verdict at h
+  split at h
+  · rename_i hc
+    split at h
+    · rename_i ha
+      simp only [covers, Bool.and_eq_true, List.any_eq_true, decide_eq_true_eq] at hc
+      obtain ⟨⟨⟨a, ha', h0⟩, ⟨m, hm', h1⟩⟩, ⟨z, hz', h2⟩⟩ := hc
+      simp only [alike, List.all_eq_true] at ha
+      have am := ha a ha' m hm'
+      have mz := ha m hm' z hz'
+      have az := ha a ha' z hz'
+      exact ⟨a, (List.mem_filter.mp ha').1, m, (List.mem_filter.mp hm').1, z, (List.mem_filter.mp hz').1, h0, h1, h2,
+        by simp [judge, am, mz, az]⟩
+    · cases h
+  · cases h
+
+/-- Places in one part of the video never decide anything, however many: an opening, or the credits. -/
+theorem one_part_never_decides (hs : List Hit) (k : Nat) (h : ∀ x ∈ hs, x.third = k) : verdict hs = .on := by
+  have hc : covers (counted hs) = false := by
+    cases hv : covers (counted hs) with
+    | false => rfl
+    | true =>
+      simp only [covers, Bool.and_eq_true, List.any_eq_true, decide_eq_true_eq] at hv
+      obtain ⟨⟨⟨a, ha, h0⟩, ⟨m, hm, h1⟩⟩, _⟩ := hv
+      have := h a (List.mem_filter.mp ha).1
+      have := h m (List.mem_filter.mp hm).1
+      omega
+  simp [verdict, hc]
+
+/-- A likeness that no other place has isn't counted, so it can't stand in the way either. -/
+theorem chance_isnt_counted (hs : List Hit) (h : Hit) (hn : backed hs h = false) : h ∉ counted hs := by
+  intro hm; have := (List.mem_filter.mp hm).2; simp [hn] at this
+
+/-- It ends: after so many places the viewer is asked, as before. On data that's counted it's fewer. -/
+def mostPlaces (free : Bool) : Nat := if free then 15 else 5
+def goesOn (free : Bool) (looked : Nat) (hs : List Hit) : Bool := decide (verdict hs = .on) && decide (looked < mostPlaces free)
+
+theorem it_ends (free : Bool) (looked : Nat) (hs : List Hit) (h : mostPlaces free ≤ looked) : goesOn free looked hs = false := by
+  simp [goesOn]; omega
+
+/-- What was found takes the place of what the viewer set by ear while it wasn't known: the two don't add up. -/
+def landed (_ : Placed) (found : Int) : Placed := { found, viewer := 0 }
+
+theorem lands_in_place (p : Placed) (found t : Int) : (t + found) + later (landed p found) = t := in_place found t
+
+/-! *Play anyway* is for a copy that may still be the right one. What was found to be another episode meanwhile isn't offered any
+  more, whichever was offered first, and one that is known to be cut only when there's no other. All have one time together. -/
+
+inductive Kind | maybe | cut | another
+  deriving DecidableEq
+
+def firstOf (k : Kind) : List Kind → Option Nat
+  | [] => none
+  | x :: rest => if x = k then some 0 else (firstOf k rest).map (· + 1)
+
+def offers (l : List Kind) : Option Nat := match firstOf .maybe l with
+  | some n => some n
+  | none => firstOf .cut l
+
+theorem firstOf_is (k : Kind) : ∀ (l : List Kind) (n : Nat), firstOf k l = some n → l[n]? = some k
+  | [], n, h => by simp [firstOf] at h
+  | x :: rest, n, h => by
+    unfold firstOf at h
+    split at h
+    · next hx => cases h; simp [hx]
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨m, hm, rfl⟩ := h
+      simpa using firstOf_is k rest m hm
+
+theorem never_another (l : List Kind) (n : Nat) (h : offers l = some n) : l[n]? = some .maybe ∨ l[n]? = some .cut := by
+  unfold offers at h
+  split at h
+  · next m hm => cases h; exact .inl (firstOf_is _ _ _ hm)
+  · exact .inr (firstOf_is _ _ _ h)
+
+theorem a_cut_one_waits (l : List Kind) (n : Nat) (h : firstOf .maybe l = some n) : offers l = some n := by simp [offers, h]
+
+/-- When the listening ends, for a copy begun with at `now`, with all of them begun at `began` -/
+def endsAt (began now most : Nat) : Nat := max now (began + most)
+
+theorem one_time_for_all (began now most : Nat) (h : now ≤ began + most) : endsAt began now most = began + most := Nat.max_eq_right h
 
 end BorrowSync

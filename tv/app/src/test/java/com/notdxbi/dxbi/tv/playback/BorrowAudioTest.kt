@@ -275,8 +275,10 @@ class BorrowAudioTest {
         assertTrue(t.lost(second))
         assertEquals(BorrowTurns.Sound.OWN, t.sound)
         assertFalse(t.lost(second))
-        assertTrue(t.found(t.pick(), BorrowTurns.Answer.STAY))
-        assertEquals(BorrowTurns.Sound.OWN, t.sound)
+        for (a in listOf(BorrowTurns.Answer.STAY, BorrowTurns.Answer.SWITCH)) {
+            assertTrue(t.found(t.pick(), a))
+            assertEquals("only another stream has it: that's asked, and this one goes on", BorrowTurns.Sound.OWN, t.sound)
+        }
         for (a in BorrowTurns.Answer.entries) assertTrue(BorrowTurns.byItself(a) != BorrowTurns.Answer.SWITCH)
     }
 
