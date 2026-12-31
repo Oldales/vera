@@ -2,6 +2,7 @@
 // counted is in answers.test.mjs and answers-rules.test.mjs; here is whose it is, and what is left out.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { IDBDatabase } from "fake-indexeddb";
 import { veraAdultGenres, veraAdultStored, veraAdultTitleClass } from "../../core/adult-safety.js";
 import { createTaste } from "../../reco/taste.js";
 import { createWatch } from "../../reco/watch.js";
@@ -22,11 +23,12 @@ const splitOf = (id, season) => ({
 function device({ splits = [], ...more } = {}) {
   const dev = {
     clock: T, settings: { watchStats: true }, viewer: { id: "main", stremioId: "" }, adultToo: false, kids: false, refused: new Set(), unjudged: new Set(),
-    saved: new Map(), signals: [], sends: true, syncs: false, rated: [], genres: new Map(), browse: [], metas: {}, fetched: [], addon: false, ...more,
+    saved: new Map(), signals: [], sends: true, syncs: false, rated: [], genres: new Map(), browse: [], metas: {}, fetched: [], addon: false, old: [], ...more,
   };
   const taste = createTaste({ watch: {} }), watch = createWatch({});
   const io = diaryHost({
     now: () => dev.clock, dayKey: (date) => dayOf(date), settings: () => dev.settings,
+    stats: () => ({ device: () => "phone", veraForget() {}, veraCutover() {}, veraBefore: () => null, veraOld: () => dev.old }),
     viewers: () => ({ current: () => dev.viewer, key: (name) => `${name}:${dev.viewer.id}` }),
     storage: () => ({ get: (key, none) => dev.saved.get(key) ?? none, set: (key, value) => dev.saved.set(key, value) }),
     cloudSync: () => ({ on: () => dev.syncs, diaryWaits() {} }), stremio: () => ({ on: () => false }), viewerLibrary: () => ({ raw: () => new Map(), mine: () => true }),
@@ -113,6 +115,8 @@ describe("the page's answers", () => {
     dev.syncs = false;
     await dev.watched(FILM, T - DAY);
     assert.equal((await dev.stats.statsV3({})).loading, undefined, "there is something");
+    const before = await device({ syncs: true, old: [{ v: 1, since: T - 90 * DAY, days: { [dayOf(T - 80 * DAY)]: 600 }, titles: {} }] }).start();
+    assert.equal((await before.stats.statsV3({})).loading, undefined, "Vera's old totals are something too");
     dev.settings.watchStats = false;
     const off = await dev.stats.statsV3({});
     assert.deepEqual([off.off, off.totals.films, (await dev.stats.statsHistory({})).off], [true, 1, true]);
@@ -207,6 +211,22 @@ describe("what is left out of every number and list", () => {
     assert.deepEqual([(await slow.stats.statsV3({ year: 2026 })).totals.films, waits], [11, [8000]]);
   });
 
+  test("a Kids viewer's decade: the ratings of both lists together are waited for once", async (t) => {
+    const slow = await full({ kids: true, browse: [{ _imdbId: "tt1000001", title: "Later", release_date: "1994-05-05" }] }), real = globalThis.setTimeout, now = Date.now, waits = [];
+    let late = 0;
+    for (const id of [OTHER, "tt1000001"]) slow.unjudged.add(id);
+    slow.rating = () => new Promise(() => {});
+    t.mock.method(Date, "now", () => now() + late);
+    t.mock.method(globalThis, "setTimeout", (run, ms, ...rest) => {
+      if (ms !== 8000 && slow.rated.length < 2) return real(run, ms, ...rest);
+      waits.push(ms);
+      late += ms;
+      return real(run, 0, ...rest);
+    });
+    assert.deepEqual((await slow.stats.statsDecadeTitles({ decade: 1990 })).items, []);
+    assert.deepEqual([waits[0], Math.max(0, ...waits.slice(1))], [8000, 0]);
+  });
+
   test("18+ off: every class but clean. On: all of it", async () => {
     for (const otherIs of ["adult", "legacy"]) {
       const dev = await full({ otherIs });
@@ -231,8 +251,10 @@ describe("what is left out of every number and list", () => {
     const dev = await full({ otherIs: "legacy" });
     await dev.stats.statsHide({ id: OTHER, hidden: true });
     await dev.stats.statsHide({ id: "tt77777777", hidden: true });
-    assert.deepEqual((await dev.stats.statsHistory({})).hidden, [{ id: "tt77777777", type: "movie", name: "" }]);
-    dev.kids = true;
+    assert.deepEqual((await dev.stats.statsHistory({})).hidden, [], "nor one that nothing here knows: its id leads to a picture");
+    dev.adultToo = true;
+    assert.deepEqual((await dev.stats.statsHistory({})).hidden.map(({ id, name }) => [id, name]), [[OTHER, NAMES[OTHER]], ["tt77777777", ""]]);
+    [dev.adultToo, dev.kids] = [false, true];
     assert.deepEqual((await dev.stats.statsHistory({})).hidden, []);
     dev.adultToo = true;
     dev.refused.add(OTHER);
@@ -352,11 +374,16 @@ describe("a deleted line", () => {
     assert.equal((await dev.stats.statsV3({ year: "all" })).totals.films, 0);
   });
 
-  test("the lines of a row together, all or none", async () => {
+  test("the lines of a row together, all or none", async (t) => {
     const dev = await device().start(), ids = [await dev.watched(FILM, T - DAY), await dev.watched(FILM, T - DAY + 2 * H)];
     assert.deepEqual([await dev.stats.statsDeleteLine({ ids: [ids[0], "0".repeat(64)] }), (await dev.live()).length], [FAILED, 2]);
     assert.deepEqual([await dev.stats.statsDeleteLine({ ids }), await dev.live()], [OK, []]);
     assert.deepEqual([await dev.stats.statsDeleteLine({ ids: [] }), await dev.stats.statsDeleteLine()], [FAILED, FAILED]);
+    // One that a server can have and one that it can't: one save, so nothing can come between them
+    const [shared, own] = [await dev.watched(FILM, T - 3 * DAY), await dev.watched(FILM, T - 3 * DAY + H, { adult: "legacy" })];
+    const real = IDBDatabase.prototype.transaction, saves = [];
+    t.mock.method(IDBDatabase.prototype, "transaction", function (names, mode, ...rest) { if (mode === "readwrite") saves.push(names); return real.call(this, names, mode, ...rest); });
+    assert.deepEqual([await dev.stats.statsDeleteLine({ ids: [shared, own] }), await dev.live(), saves.length], [OK, [], 1]);
   });
 });
 

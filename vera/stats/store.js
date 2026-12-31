@@ -215,13 +215,15 @@ import { createDiaryRows } from "./rows.js";
 //                                           which can come before the next pull. A hide or restore: the id's
 //                                           record says hidden or restored, until a pull brings the Worker's. A mark: the
 //                                           marker gets answer.at. An app killed before it sends the operation again
-//   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
+//   remove(viewer, ...deletes) -> Promise<boolean>    all of them in one transaction, or none. Each is a list of raw ids, like
+//                                           the patches: turns rows into tombstones, and writes one
 //                                           for an id with no row yet. The first is the deleted line, which can have
 //                                           several rows, the others what it covers (the estimated ids: import.js,
 //                                           tombsForLine). Each row of those ids is veraDiaryContract.written(row,
 //                                           "delete", …), and judged on its own: its tombstone is local only when no
 //                                           server can have the deleted line or the id's own row: neither is clean, has a
-//                                           seq, or has a deletedAt without local
+//                                           seq, or has a deletedAt without local. An id that several lines cover: of any
+//                                           of them, whatever their order (WatchDiarySpec, deletes_together)
 //   reclassify(viewer, rawId, adult) -> Promise<boolean>    each live row of the line. One that a server can have, clean or
 //                                           with a seq, and that isn't clean after all: a tombstone that is sent
 //                                           under its id, and the row as it was under rawAgain(rawId), with class adult, no
@@ -581,10 +583,12 @@ export function createDiaryStore(host, parts) {
     },
     family(viewer) { return look((rows) => rows.family(viewer), [viewer]); },
     async addOp(op) { return (await change((rows) => { rows.addOp(op); return true; })) === true; },
-    async remove(viewer, rawIds) {
-      const out = await named(rawIds, async (rows, load, lines) => {
+    async remove(viewer, ...deletes) {
+      const out = await named(deletes.flat(), async (rows, load, lines) => {
         await load.ids(lines.map(({ id }) => [viewer, id]));
-        return rows.remove(viewer, lines);
+        let from = 0;
+        for (const { length } of deletes) if (!rows.remove(viewer, lines.slice(from, from += length))) return REFUSED;
+        return true;
       });
       return told(out, viewer) === true;
     },

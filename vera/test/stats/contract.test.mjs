@@ -383,7 +383,7 @@ describe("veraStats", () => {
       assert.equal(await stats[name]({ v: 3, id: "tt1" }), null, name);
       assert.equal(VERA_FILTERED_DX_METHODS.includes(`phone.${name}`), true, name);
     }
-    for (const name of edits) if (name !== "statsDeleteAll") assert.deepEqual(await stats[name]({ id: "tt1" }), { ok: false, reason: "failed" }, name);
+    for (const name of edits) assert.deepEqual(await stats[name]({ id: "tt1" }), { ok: false, reason: "failed" }, name);
     const rest = Object.keys(stats).filter((name) => !answers.includes(name) && !edits.includes(name));
     assert.deepEqual(rest.sort(), [
       "accountReady", "accountSwitched", "diaryAlong", "diaryClose", "diaryHeard", "diaryProgress", "diaryStart", "diaryWaiting",

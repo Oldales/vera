@@ -192,9 +192,33 @@ describe("a run that doesn't get to the end", () => {
         const late = await device({ library: [item(FILM, 100)], metas: { [FILM]: film() } }).start();
         late.store[method] = async () => { stop(late); return answer; };
         assert.equal((await late.imports.importTitles()).done, false);
-        assert.deepEqual([await late.store.meta("import:main"), late.markers.size], [null, 0], method);
+        // (what was chosen is kept from before the first write, and isn't done)
+        assert.deepEqual([Array.isArray((await late.store.meta("import:main"))?.[FILM]), late.markers.size], [method === "patchSession", 0], method);
       }
     }
+  });
+
+  test("closed right after the one line of a series: its episodes, known by then, don't come on top", async () => {
+    const meta = show(SHOW, 4), dev = await device({ library: [series(SHOW, 160, "broken")], metas: { [SHOW]: meta } }).start();
+    const { patchSession, setMeta } = dev.store;
+    let closed = false;
+    dev.store.patchSession = async (...line) => { const out = await patchSession(...line); closed = true; return out; };
+    dev.store.setMeta = async (...what) => !closed && setMeta(...what);
+    assert.equal((await dev.imports.importTitles()).done, false);
+    Object.assign(dev.store, { patchSession, setMeta });
+    dev.library[0].state.watched = seen(meta, 4);
+    dev.imports.reset();
+    assert.equal((await dev.imports.importTitles()).done, true);
+    assert.deepEqual(only(await dev.lines(), "rawId", "seconds"), [[`import:${SHOW}`, 9600]]);
+  });
+
+  test("the viewer changed during a run: the new one's own starts after it", async () => {
+    const dev = device({ library: [item(FILM, 100)], metas: {} });
+    let asked;
+    dev.metas[FILM] = async () => { delete dev.metas[FILM]; dev.metas[FILM] = film(); dev.viewer = { id: "other" }; asked = dev.imports.importTitles(); return film(); };
+    await dev.start();
+    assert.deepEqual([await dev.imports.importTitles(), await dev.lines()], [{ added: 0, done: false }, []]);
+    assert.deepEqual([await asked, (await dev.store.lines("other")).length, [...dev.markers.keys()]], [{ added: 1, done: true }, 1, ["other import"]]);
   });
 
   test("two at once are one run", async () => {
@@ -246,6 +270,22 @@ describe("what was deleted stays so", () => {
 
   test("a Remove on another device ends the run here", async () => {
     const ids = ["tt99999960", "tt99999961", "tt99999962"];
+    const other = await device({ library: [item(FILM, 100)], metas: { [FILM]: film() } }).start();
+    await other.imports.importTitles();
+    await other.imports.remove("main");
+    // Halfway: what it added goes too, though the other device never had it
+    for (const when of ["halfway", "at the next launch"]) {
+      const late = device({ library: ids.map((id) => item(id, 100)), metas: Object.fromEntries(ids.map((id) => [id, film(id)])) });
+      if (when === "halfway") late.metas[ids[1]] = async () => { for (const [key, at] of other.markers) late.markers.set(key, at); return film(ids[1]); };
+      await late.start();
+      const first = await late.imports.importTitles();
+      if (when !== "halfway") {
+        assert.deepEqual([first.added, (await late.lines()).length], [3, 3]);
+        for (const [key, at] of other.markers) late.markers.set(key, at);
+        assert.equal((await late.imports.importTitles()).done, true);
+      }
+      assert.deepEqual([await late.lines(), await late.store.meta("import:main")], [[], null], when);
+    }
     const dev = device({ library: ids.map((id) => item(id, 100)), metas: Object.fromEntries(ids.map((id) => [id, film(id)])) });
     dev.metas[ids[1]] = async () => {
       dev.markers.set("main import", T);
@@ -281,6 +321,21 @@ describe("what the diary covers", () => {
     await dev.watched(T - DAY, SHOW, episode(SHOW, 1, 2));
     await dev.watched(T - 2 * DAY, SPLIT, episode(SPLIT, 1, 7));
     assert.deepEqual(names(await dev.imports.imported("main")), [[`import:${FILM}`, `import:${SHOW}:1:1`], [`import:${SHOW}:1:2`, `import:${SPLIT}`]]);
+  });
+
+  test("two devices chose differently for one series: its time counts once", async () => {
+    const meta = show(SHOW, 4), put = (dev, rows) => Promise.all(rows.map(({ id, rawId, viewer, ...fields }) => dev.store.patchSession("main", rawId, fields)));
+    const a = await device({ library: [series(SHOW, 160, "broken")], metas: { [SHOW]: meta } }).start();
+    const b = await device({ library: [series(SHOW, 160, seen(meta, 4))], metas: { [SHOW]: meta } }).start();
+    for (const dev of [a, b]) await dev.imports.importTitles();
+    const [whole, episodes] = [await a.lines(), await b.lines()];
+    await put(a, episodes);
+    await put(b, whole);
+    const four = [1, 2, 3, 4].map((n) => `import:${SHOW}:1:${n}`);
+    for (const dev of [a, b]) assert.deepEqual(names(await dev.imports.imported("main")), [four, [`import:${SHOW}`]]);
+    // One of them is deleted, with what it covers: the whole title doesn't come back for it
+    await a.store.remove("main", [four[0], ...(await a.imports.tombsForLine(episodes[0], false))]);
+    assert.deepEqual(names(await a.imports.imported("main")), [four.slice(1), []]);
   });
 
   test("a split's episode covers the whole show's import, and the other way round", async () => {
@@ -333,6 +388,17 @@ describe("Vera's old totals", () => {
     dev.old = [phone, tv];
     await dev.store.patchSession("main", C.rawSession("tv", T - DAY, FILM), { titleId: FILM, type: "movie", name: "Quiet Harbour", day: day(1), start: T - DAY, end: T - DAY + 10 * M, seconds: 600, finished: false, adult: "adult" });
     assert.equal((await dev.imports.legacyLines("main"))[0].adult, "adult", "18+ wins over clean");
+  });
+
+  test("their lookups and the library's together: 300 a launch", async () => {
+    const titles = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`tt8${String(i).padStart(7, "0")}`, { n: "Quiet Harbour", type: "movie", s: 600 }]));
+    const dev = await device({ library: [item(FILM, 100)], metas: { [FILM]: film() }, old: [{ v: 1, since: T - 90 * DAY, days: {}, titles }] }).start();
+    await dev.imports.importTitles();
+    for (let round = 0; round < 3; round++) {
+      await dev.imports.legacyLines("main");
+      for (let was = -1; was !== dev.lookups.length;) { was = dev.lookups.length; await new Promise((r) => setTimeout(r, 15)); }
+    }
+    assert.equal(dev.lookups.length, C.NUMBERS.IMPORT_TITLES);
   });
 
   test("a deleted title is out, and after a Delete all so is what is from before it", async () => {
