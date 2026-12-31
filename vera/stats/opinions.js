@@ -1,5 +1,6 @@
 import { veraDiaryContract } from "./contract.js";
 import { veraDiaryMerge } from "./merge.js";
+import { veraSeriesMerge } from "./series-merge.js";
 
 // Mirrors likes and dislikes into the diary.
 //
@@ -24,21 +25,21 @@ import { veraDiaryMerge } from "./merge.js";
 //     viewer (MARKERS.OPINIONS), on whichever device comes first. None that a Delete all covers (copied_opinion_respects_delete).
 //     Called once the diary knows whether another device did it: after a sync, or with Cloud sync off at the start and when
 //     something plays.
-//   set({ viewer, id, type, kind }) -> Promise<{ ok, reason? }>
-//     STUB: Stream I writes it, with History.
+//   set({ viewer, id, type, name, kind }) -> Promise<{ ok, reason? }>
 //     A change made in History: through veraSearch.noteForYouSignal, and straight to the diary for an opinion the 60-day
-//     signal has forgotten. Only "tt…" ids can have one.
+//     signal has forgotten. Only "tt…" ids can have one. Also while Watch stats is off: what the page shows can be changed.
 //     id is the merged show's for a split series, and the opinion that History shows is the newest over all of its ids
 //     (veraSeriesMerge.idsOf over the diary's). So it is that one the change is compared with, not the one saved under id. A
 //     like or dislike is written on id's own row and the show's latest line. A clear goes to the signal of every one of its
 //     ids, and in the diary, with one stamp, for every id that has an opinion on the rows that rated clears for it, and on
 //     the show's latest line. On id alone nothing would be written, and a like made on the split would stay, here, on the
 //     split's title page and in For You (WatchDiarySpec, clearShow).
+//     A clear of what the newest opinion isn't changes nothing.
 //   reset() -> void      account switch
 //   idle() -> Promise<void>      once everything told so far is done
 export function createStatsOpinions(host, parts) {
   const C = veraDiaryContract, KINDS = ["like", "dislike", "clearLike", "clearDislike"];
-  let era = 0, told = Promise.resolve(), copied = new Set();
+  let era = 0, told = Promise.resolve(), copied = new Set(), own = false; // own: set() tells the signals, and writes it itself
   const on = () => !!host.settings()?.watchStats;
   const then = (body) => {
     const mine = era, alive = () => era === mine;
@@ -84,12 +85,49 @@ export function createStatsOpinions(host, parts) {
     if (known !== "unknown") await then(async (alive) => { if (await waits() && alive()) await parts.store.reclassify(viewer, raw, known); });
   };
 
+  const change = async ({ viewer, id, type, name, kind }, alive) => {
+    const FAILED = { ok: false, reason: "failed" }, cleared = { clearLike: "like", clearDislike: "dislike" }[kind], rating = cleared ? "" : kind;
+    const [all, skew, ownOne] = [await parts.store.lines(viewer), await parts.store.meta("skew"), await ownRow(viewer, id)];
+    if (!alive()) return FAILED;
+    const rows = all.filter((row) => live(row) && row.titleId), ids = new Set([id, ...veraSeriesMerge.idsOf(rows.map((row) => row.titleId), id, parts.series.known)]);
+    const show = rows.filter((row) => ids.has(row.titleId)), was = newest(show, skew || 0)?.opinion || "";
+    if (cleared ? was !== cleared : was === rating) return { ok: true };
+    // (the split's own like would go on in For You and on its title page)
+    own = true;
+    try {
+      for (const one of cleared ? ids : [id]) if (!host.search().noteForYouSignal(viewer, { kind, type, id: one, name })?.ok) return FAILED;
+    } finally { own = false; }
+    const latest = show.filter((row) => row.source === "vera").reduce((a, b) => (a && a.start >= b.start ? a : b), null);
+    const given = cleared ? [...ids].flatMap((one) => {
+      const its = show.filter((row) => row.titleId === one && row.opinion);
+      return [...its.filter((row) => row.source === "opinion"), newest(its, skew || 0) || []].flat();
+    }) : [];
+    const writes = new Map([latest, ...given].filter(Boolean).map((row) => [row.rawId || row.id, row]));
+    if (!cleared) writes.set(ownOne.raw, ownOne.row || {});
+    if (!writes.size) return { ok: true };
+    const [first, ...others] = writes.values(), stamp = C.nextStamp(first, "opinion", host.now(), others);
+    let kept = true;
+    for (const [raw, row] of writes) {
+      kept = alive() && await parts.store.patchOpinion(viewer, raw, {
+        opinion: rating, opinionAt: stamp, titleId: row.titleId || id, type: row.type || type,
+        name: Array.from(row.name || name || "").slice(0, C.NUMBERS.NAME_CHARS).join(""),
+      }) && kept;
+    }
+    if (alive() && !cleared) classify(viewer, ownOne.raw, { type, titleId: id });
+    return kept ? { ok: true } : FAILED;
+  };
+
   const self = {
     rated({ viewer, title, kind, rating, stamp } = {}) {
-      if (!on() || !KINDS.includes(kind) || !C.OPINIONS.includes(rating) || !viewer || !title?.id) return;
+      if (own || !on() || !KINDS.includes(kind) || !C.OPINIONS.includes(rating) || !viewer || !title?.id) return;
       then((alive) => save({ viewer, title, rating, stamp: Math.max(host.now(), Number(stamp) || 0) }, alive));
     },
-    async set(_change) { return { ok: false, reason: "off" }; },
+    async set({ viewer, id, type, name, kind } = {}) {
+      if (!viewer || !KINDS.includes(kind) || !/^tt\d+$/.test(id || "") || !["movie", "series"].includes(type)) return { ok: false, reason: "off" };
+      let answer = { ok: false, reason: "failed" };
+      await then(async (alive) => { answer = await change({ viewer, id, type, name, kind }, alive); });
+      return answer;
+    },
     copyOnce(viewer) {
       if (!viewer || copied.has(viewer) || !on()) return told;
       copied.add(viewer);
