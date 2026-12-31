@@ -13,6 +13,10 @@ object Assert {
     fun assertEquals(a: Double, b: Double, d: Double) = kotlin.test.assertEquals(a, b, d)
     fun assertEquals(m: String?, a: Double, b: Double, d: Double) = kotlin.test.assertEquals(a, b, d, m)
     fun assertEquals(a: Float, b: Float, d: Float) = kotlin.test.assertEquals(a, b, d)
+    fun assertArrayEquals(a: FloatArray, b: FloatArray, d: Float) {
+        kotlin.test.assertEquals(a.size, b.size)
+        for (i in a.indices) kotlin.test.assertEquals(a[i], b[i], d, "at $i")
+    }
     fun assertNotEquals(a: Any?, b: Any?) = kotlin.test.assertNotEquals(a, b)
     fun assertNotEquals(m: String?, a: Any?, b: Any?) = kotlin.test.assertNotEquals(a, b, m)
     fun assertTrue(b: Boolean) = kotlin.test.assertTrue(b)

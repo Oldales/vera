@@ -1,0 +1,17 @@
+{
+  "from": "player-controls.json",
+  "dx": {
+    "phone.veraFixturePlayer": {
+      "_veraAutoSync": { "words": "You set the timing. Reset gives it back to Vera", "held": true, "delayMs": 250 },
+      "_veraTracks": [
+        { "id": 1, "type": "audio", "lang": "eng", "title": "English", "codec": "eac3", "channels": 6, "external": false, "forced": false, "selected": true },
+        { "id": 2, "type": "audio", "lang": "fra", "title": "French", "codec": "aac", "channels": 2, "external": false, "forced": false, "selected": false },
+        { "id": 10, "type": "sub", "lang": "eng", "title": "English Full", "external": false, "forced": false, "selected": false },
+        { "id": 11, "type": "sub", "lang": "eng", "title": "English SDH", "external": true, "file": "sub-eng-stream", "source": "stream", "forced": false, "selected": true },
+        { "id": 12, "type": "sub", "lang": "fra", "title": "French", "external": true, "file": "sub-fra-addon", "source": "addon", "forced": false, "selected": false },
+        { "id": 13, "type": "sub", "lang": "spa", "title": "Spanish", "external": true, "file": "sub-spa-addon", "source": "addon", "forced": false, "selected": false },
+        { "id": 14, "type": "sub", "lang": "jpn", "title": "Japanese", "external": true, "file": "sub-jpn-addon", "source": "addon", "forced": false, "selected": false }
+      ]
+    }
+  }
+}

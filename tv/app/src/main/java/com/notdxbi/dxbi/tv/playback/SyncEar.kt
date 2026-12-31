@@ -7,6 +7,9 @@ import kotlin.math.floor
 import kotlin.math.roundToLong
 import kotlin.math.sin
 
+/** Decoded sound: [channels] samples for each moment, one moment after the other */
+class CastPcm(val timeUs: Long, val rate: Int, val channels: Int, val samples: ShortArray)
+
 /**
  * Vera: the sound of a video, as how much speech there is at each moment. It's cut in pieces of [PIECE_S] seconds of the
  * video, each [LOOKS] levels from 0 (nobody speaks) to 7. A piece the sound jumped into isn't told.

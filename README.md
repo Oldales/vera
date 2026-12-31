@@ -15,7 +15,7 @@
 
 **Forty streams, all called something like `2160p.WEB-DL.DV.HEVC`.** Press Play. Vera takes the best one your device can handle, in your language. If the link is dead, it goes to the next. The list is still there if you like lists.
 
-**Subtitles that are two seconds late.** Vera listens to the voices and moves the subtitles to match. We tried it on seven episodes: 15% of the lines were on time before, 88% after. [Here's the test.](tv/README.md#subtitles-that-sync-themselves-phone-player-and-casts) *(Android phone)*
+**Subtitles that are two seconds late.** Vera listens to the voices and moves the subtitles to match. We tried it on seven episodes: 15% of the lines were on time before, 88% after. [Here's the test.](tv/README.md#subtitles-that-sync-themselves-phone-player-and-casts) *(Android phone, iPhone and iPad)*
 
 **You change the subtitles and the film starts loading again.** Pick another one and it just shows up, while the film plays on. *(Android phone and TV)*
 
@@ -67,7 +67,7 @@ New things come to Android phones and tablets first.
 | Profiles, Kids, PINs | ✓ | ✓ | ✓ | ✓ |
 | Moods and watch parties | ✓ | ✓ | ✓ | ✓ |
 | Downloads | ✓ | | ✓ | ✓ |
-| Subtitles that sync themselves | ✓ | | | |
+| Subtitles that sync themselves | ✓ | | | ✓ |
 | Sound from another copy | ✓ | ✓ (beta) | | |
 | Subtitles from another copy | ✓ | | | |
 | Pictures while you drag the seek bar | ✓ | | | |

@@ -10,5 +10,6 @@ kotlin {
             binaryOption("bundleId", "com.oldales.vera.engine")
         }
     }
+    compilerOptions { optIn.add("kotlinx.cinterop.ExperimentalForeignApi") }
     sourceSets { iosMain.dependencies { implementation(project(":")) } }
 }

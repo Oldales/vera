@@ -315,8 +315,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   other videos never pay for it. Dialogue never goes to libass: it keeps the
   viewer's look. The emulator is too slow to judge a sign's timing by; the ARM build there also can't see the font settings.
 - **Subtitles that sync themselves** (the phone's player and its casts, `SubtitleSyncSpec.lean`, how it works and its results in
-  [tv/README.md](tv/README.md)): `SyncSpeech`, `SyncEar`, `SyncMatch`, `SyncRules` and `SyncDirector` have nothing of Android in
-  them, `SubtitleSync.kt` joins them to the player. `VeraSubtitleLead` shows a file at Vera's timing: the renderer goes on
+  [tv/README.md](tv/README.md)): `SyncSpeech`, `SyncEar`, `SyncMatch`, `SyncRules`, `SyncDirector` and `SyncHearing` are in `main` and the
+  iPhone app runs them too (`front/Sync.kt`, [ios/README.md](ios/README.md)), `SubtitleSync.kt` joins them to Android's player. `VeraSubtitleLead` shows a file at Vera's timing: the renderer goes on
   reading its own track and what it draws is dropped, so a change needs no seek. What the viewer adds with − and + stays the
   player's own delay, on top. The numbers in `SyncMatch` were set by tests on real episodes: don't tune them on one video.
   It starts from `PhonePlayer`'s `listener`; the TV app has none, so nothing of it runs there.
