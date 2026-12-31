@@ -59,6 +59,7 @@ import { syncPack } from "../sync/pack.js";
 //                                                 (its time + skew). A viewer others were merged into: 0 until all of those ids
 //                                                 have it, then the latest of them.
 //                                                 device: for the cutover, which is one per device
+//   ownMarker(viewer, name) -> Promise<number>    the same for this id alone, whoever was merged into it
 //   mark(viewer, name, device?) -> Promise<{ at, first }>
 //                                                 one operation for the outbox, which is enough for marker(). first: this device
 //                                                 didn't know of one (another can have set it earlier). at 0: it wasn't kept
@@ -73,7 +74,8 @@ import { syncPack } from "../sync/pack.js";
 //                          new server is a copy with the same salt. When its salt is another one, the first answer says so
 //                          and run() re-hashes once more. Operations go before lines, as always
 //   syncToggled(on)        Cloud sync switched. The /sync that goes then takes along what waited
-//   accountReady()         after every reconcileAccount(): once for an account, the sweep, and what waits from an earlier start
+//   accountReady()         after every reconcileAccount(), and when nobody is signed in and this device is no account's: once for
+//                          an account or a guest, what waits from an earlier start. For an account the sweep before it
 //   reset()                account switch: synchronous
 export function createDiarySync(host, parts) {
   const C = veraDiaryContract, { ALONG_LINES, UPLOAD_LINES } = C.NUMBERS;
@@ -169,6 +171,12 @@ export function createDiarySync(host, parts) {
         viewersAre(back, false);
         await told;
       }
+      // (Delete all on another device takes this one's old stats along: legacy.js, only what they counted before it)
+      const skew = await meta("skew", 0);
+      if (isCurrent(snapshot)) for (const { viewer, deletedAt } of viewers) if (deletedAt) {
+        host.stats().veraForget(viewer, { until: deletedAt - skew });
+        await parts.recorder.deleted([viewer], deletedAt - skew);
+      }
       return done;
     }
     return broken();
@@ -221,8 +229,11 @@ export function createDiarySync(host, parts) {
     return false;
   };
 
-  // Nothing waits, here or there
-  const upToDate = () => { lastAt = host.now(); };
+  // Nothing waits, here or there. What other devices did for a viewer once is known now
+  const upToDate = () => {
+    lastAt = host.now();
+    parts.opinions.copyOnce(host.viewers().current()?.id);
+  };
 
   // ---- Markers ----
 
@@ -322,6 +333,7 @@ export function createDiarySync(host, parts) {
       const times = await Promise.all((await parts.store.family(viewer)).map((id) => markOf(id, name, device)));
       return times.every(Boolean) ? Math.max(0, ...times) : 0;
     },
+    ownMarker(viewer, name) { return markOf(viewer, name); },
     async mark(viewer, name, device) {
       const there = await markOf(viewer, name, device);
       if (there) return { at: there, first: false };
@@ -366,12 +378,13 @@ export function createDiarySync(host, parts) {
     },
     accountReady() {
       const id = session().auth()?.id || "";
-      if (!id || swept === id) return;
-      swept = id;
+      if (swept === (id || "guest")) return;
+      swept = id || "guest";
       then(async (alive) => {
-        await parts.store.sweep();
+        if (id) await parts.store.sweep();
         if (alive()) await parts.recorder.closeStale();
-        if (alive()) await parts.queue.check();
+        if (alive() && id) await parts.queue.check();
+        if (alive() && !on()) parts.opinions.copyOnce(host.viewers().current()?.id);
       });
     },
     reset() {

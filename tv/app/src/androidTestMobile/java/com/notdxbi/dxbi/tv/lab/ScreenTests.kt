@@ -446,6 +446,18 @@ class ScreenTests : ScreenCase() {
     }
 
     @Test
+    fun deleteAllHistory() {
+        openSettings()
+        scrollTo("Privacy & sync")
+        tap("Privacy & sync")
+        gone("Search settings")
+        tap("Delete all history")
+        waitFor("Delete all history?")
+        SystemClock.sleep(700)
+        shot("settings-delete-history")
+    }
+
+    @Test
     fun whoIsWatching() {
         open("android-viewers")
         waitFor("Alexandria")

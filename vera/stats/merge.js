@@ -65,6 +65,8 @@ import { veraDiaryContract } from "./contract.js";
 //     The lines to count: overlapping playback of one video by one viewer counts once. Sorted by start, then one sweep
 //     that carries the latest end, because pairs alone miss A-B-C where only the neighbours touch. A group
 //     comes back as its first line, with the time that all of them played together.
+//   timeOf(line, "session" | "opinion" | "delete", skew) -> number | null
+//     When that part was written, in server time, or the guess of contract.js (TIMES). null: the line has no such part.
 export const veraDiaryMerge = (() => {
   const C = veraDiaryContract;
   const OPINION = ["opinion", "opinionAt", "opinionBy", "serverOpinionAt", "opinionAfter"];
@@ -302,5 +304,5 @@ export const veraDiaryMerge = (() => {
     return out;
   };
 
-  return Object.freeze({ mergeLines, asOne, overlaps, countOnce });
+  return Object.freeze({ mergeLines, asOne, overlaps, countOnce, timeOf });
 })();

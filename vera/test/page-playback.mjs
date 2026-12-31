@@ -56,7 +56,7 @@ export function pagePlayback({
     if (!/^#\/player\//.test(location.hash)) return { selected: null };
     const stream = { url: `https://files.test/${location.hash.slice(9)}.mkv`, name: "1080p" };
     return {
-      selected: { stream, metaRequest: { path: { type, id } }, streamRequest: { path: { id } } },
+      selected: { stream, metaRequest: { path: { type, id } }, streamRequest: { base: "https://addon.test/manifest.json", path: { id } } },
       stream: { type: "Ready", content: { url: stream.url } },
       metaItem: { type: "Ready", content: { id, type, name: "Quiet Harbour", videos: [{ id, season: 1, episode: 1 }] } },
       libraryItem: { state: { video_id: id, timeOffset: libraryMs } },

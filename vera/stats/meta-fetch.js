@@ -21,7 +21,7 @@ import { veraDiaryContract } from "./contract.js";
 // open. Two callers asking for one title share it. The start times of the last minute are saved (store meta
 // "recent-fetches"), or a reload would allow another full minute's worth. A saved start later than now (the clock was set
 // back) is dropped, or it would hold every lookup until the clock got there.
-// What can take its time (import, reclassify) lets the others go first.
+// What can take its time (import, reclassify, series) lets the others go first.
 export function createStatsMetaFetch(host, parts) {
   const { META_AT_ONCE, META_PER_MINUTE, RECLASSIFY_PER_LAUNCH, POSTER_LOOKUPS, CAST, DIRECTORS, GENRES } = veraDiaryContract.NUMBERS;
   const MINUTE = 60000, TIMEOUT = 8000, LOOK_AGAIN = 2000;
@@ -29,7 +29,7 @@ export function createStatsMetaFetch(host, parts) {
   const STUCK_MS = 60000; // a page that says it loads for longer than this is one addon that never answers
   const SAVED = "recent-fetches", CINEMETA = "https://v3-cinemeta.strem.io";
   const PAGE_CALLS = /^phone\.(?:billboard|veraUpgradeBillboard|forYou|veraNewForYou|veraMoodRows|veraMoodSeeds|airing|veraSearch\w*|veraLibrarySearch|streams|play)$/;
-  const canWait = (why) => why === "import" || why === "reclassify";
+  const canWait = (why) => why === "import" || why === "reclassify" || why === "series";
 
   const since = (at) => { const ms = host.now() - at; return ms < 0 ? Infinity : ms; };
   let waiting = [], starts = [], flying = 0, known = false, pumping = false, timer = null;

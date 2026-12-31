@@ -33,8 +33,11 @@ import { createDiaryRows } from "./rows.js";
 //             outbox             queued operations: Delete all with its ids and device time, rekeyViewer, hide, restore
 //                                and mark
 //             recent-fetches     when meta-fetch.js made its last lookups, so a reload can't start the minute over
+//             series-merge       which shows are seasons of another one: id -> { verdict, until } (series-merge-client.js)
 //             poster:<titleId>   the poster cache
-//             class:<titleId>    "clean" or "adult": what the details of a title with an old total said (import.js, legacyLines)
+//             old-titles         { titleId: { adult: "clean" or "adult", year, cast, … } }: what the details of the titles with
+//                                an old total said (import.js, legacyLines)
+//             import:<viewer>    { titleId: "done", or how many runs couldn't look it up }, while an import isn't finished
 //
 // THE ROWS OF ONE LINE
 // Two viewers that are merged stay two sets of rows here. The aliases say which are read together: the rows of one id whose
@@ -212,13 +215,15 @@ import { createDiaryRows } from "./rows.js";
 //                                           which can come before the next pull. A hide or restore: the id's
 //                                           record says hidden or restored, until a pull brings the Worker's. A mark: the
 //                                           marker gets answer.at. An app killed before it sends the operation again
-//   remove(viewer, rawIds) -> Promise<boolean>    raw ids, like the patches: turns rows into tombstones, and writes one
+//   remove(viewer, ...deletes) -> Promise<boolean>    all of them in one transaction, or none. Each is a list of raw ids, like
+//                                           the patches: turns rows into tombstones, and writes one
 //                                           for an id with no row yet. The first is the deleted line, which can have
 //                                           several rows, the others what it covers (the estimated ids: import.js,
 //                                           tombsForLine). Each row of those ids is veraDiaryContract.written(row,
 //                                           "delete", …), and judged on its own: its tombstone is local only when no
 //                                           server can have the deleted line or the id's own row: neither is clean, has a
-//                                           seq, or has a deletedAt without local
+//                                           seq, or has a deletedAt without local. An id that several lines cover: of any
+//                                           of them, whatever their order (WatchDiarySpec, deletes_together)
 //   reclassify(viewer, rawId, adult) -> Promise<boolean>    each live row of the line. One that a server can have, clean or
 //                                           with a seq, and that isn't clean after all: a tombstone that is sent
 //                                           under its id, and the row as it was under rawAgain(rawId), with class adult, no
@@ -246,6 +251,7 @@ import { createDiaryRows } from "./rows.js";
 //                                           pulled record's. A tombstone stays as it is, a clear on it too. Whenever it
 //                                           takes a session or an opinion that was unsent off a row with a seq, the
 //                                           cursor goes back to 0 (apply says why)
+//   cutOf(viewer) -> Promise<number>        until when everything of the viewer was deleted (Delete all), in server time; 0: never
 //   merged(from, to) -> Promise<void>       two viewers merged on this device: the alias, not heard, and the queued
 //                                           rekeyViewer, in one transaction. No row changes. Nothing at all when from is
 //                                           merged already, or when to leads to it: the Worker does nothing then either
@@ -270,9 +276,10 @@ import { createDiaryRows } from "./rows.js";
 //                                           no alias whose rekeyViewer still is. Without the Delete alls the new server
 //                                           would take deleted lines from a device that never heard of them
 //   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
+//   account() -> string                     whose diary this is, "" for the guest's
 //   sessions() -> Promise<[playbackId, entry][]>    every open:<playbackId>
-//   saveSession(playbackId, entry, instead?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
-//                                           playbackId whose entry goes in the same transaction
+//   saveSession(playbackId, entry, instead?, trace?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
+//                                           playbackId whose entry goes in the same transaction, or becomes trace
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
 export function createDiaryStore(host, parts) {
@@ -576,10 +583,12 @@ export function createDiaryStore(host, parts) {
     },
     family(viewer) { return look((rows) => rows.family(viewer), [viewer]); },
     async addOp(op) { return (await change((rows) => { rows.addOp(op); return true; })) === true; },
-    async remove(viewer, rawIds) {
-      const out = await named(rawIds, async (rows, load, lines) => {
+    async remove(viewer, ...deletes) {
+      const out = await named(deletes.flat(), async (rows, load, lines) => {
         await load.ids(lines.map(({ id }) => [viewer, id]));
-        return rows.remove(viewer, lines);
+        let from = 0;
+        for (const { length } of deletes) if (!rows.remove(viewer, lines.slice(from, from += length))) return REFUSED;
+        return true;
       });
       return told(out, viewer) === true;
     },
@@ -607,6 +616,8 @@ export function createDiaryStore(host, parts) {
       });
       return out === REFUSED ? 0 : out;
     },
+    /** Everything of the viewer until then was deleted, in server time; 0: never. */
+    cutOf(viewer) { return look((rows) => Math.max(0, ...rows.family(viewer).map((id) => rows.cutOf(id))), 0); },
     async merged(from, to) { await change((rows) => { rows.merged(from, to); }); },
     async rehash(salt, current) {
       const by = guard(), ids = new Map();
@@ -632,13 +643,14 @@ export function createDiaryStore(host, parts) {
     async setMeta(key, value, current) {
       return (await change((rows) => { rows.set(key, value); return true; }, { current })) === true;
     },
+    account() { return accountId(); },
     sessions() {
       return look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").getAll(IDBKeyRange.bound(OPEN, `${OPEN}\uffff`))))
         .map(({ key, value }) => [key.slice(OPEN.length), value]), []);
     },
-    async saveSession(playbackId, entry, instead) {
+    async saveSession(playbackId, entry, instead, trace = null) {
       return (await change((rows) => {
-        if (instead) rows.set(OPEN + instead, null);
+        if (instead) rows.set(OPEN + instead, trace);
         rows.set(OPEN + playbackId, entry);
         return true;
       })) === true;
