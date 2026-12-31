@@ -184,7 +184,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, `StatsHeldSpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -216,6 +216,12 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 ## Android notes
 
+- **Your stats and History** (`mobile/.../phone/ui/stats/`, routes in `StatsRoutes.kt`): one `StatsModel`, kept with Your stats on
+  the back stack, asks the page (`phone.statsV3`, `phone.statsHistory`, …: shapes in `vera/stats/contract.js`). Reading an answer and
+  every sentence are plain functions in `main/` that the iPhone runs too (`VeraStatsAnswer.kt`, `VeraStatsLines.kt`). A delete or Hide
+  is off the page at once and sent only when its Undo has gone, or the page is left (`VeraStatsHeld.kt`, `StatsHeldSpec.lean`,
+  `VeraNotice.offer(onGone = …)`): the server never takes a delete back. The pages take the time from `VeraLab.now`, so the lab's
+  pictures stay the same every day; its made-up numbers are the approved sample (`tools/android-lab-stats.mjs`).
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
   merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
   the typed words through `Title.searchName`. The watch diary has the same rule in

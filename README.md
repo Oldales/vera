@@ -48,7 +48,7 @@
 - **Share your setup:** give a friend your addons with an 8-character code. Nothing leaves until you say yes.
 - **Lumi**, up there, who keeps you company while things load and owns several hats.
 
-And what you'd hope for: downloads by the episode or the season, skip intro and credits, watch parties, and watch stats you may not want to see.
+And what you'd hope for: downloads by the episode or the season, skip intro and credits, watch parties, and a history of everything you watched, with stats you may not want to see.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="./.github/readme-images/in-motion-still.webp" />
