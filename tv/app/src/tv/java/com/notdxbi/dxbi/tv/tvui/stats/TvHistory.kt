@@ -77,7 +77,7 @@ internal class TvHistoryLists(days: List<StatsHistoryDay>, today: String, more: 
  * day that was opened from the chart, or its top; [gone] once it's there. [header]: over both.
  */
 @Composable
-internal fun TvHistory(route: TvRoute, model: StatsModel, lists: TvHistoryLists, clock: StatsClock, goes: TvHistoryGoes?, gone: () -> Unit, header: @Composable () -> Unit) {
+internal fun TvHistory(route: TvRoute, model: StatsModel, lists: TvHistoryLists, clock: StatsClock, online: Boolean, goes: TvHistoryGoes?, gone: () -> Unit, header: @Composable () -> Unit) {
     val host = LocalTvShell.current.host
     val rail = rememberLazyListState()
     val list = rememberLazyListState()
@@ -132,7 +132,7 @@ internal fun TvHistory(route: TvRoute, model: StatsModel, lists: TvHistoryLists,
 
     Column(Modifier.fillMaxSize().padding(top = 134.px)) {
         header()
-        if (lists.rows.items.isEmpty()) return@Column TvHistoryMessage(model)
+        if (lists.rows.items.isEmpty()) return@Column TvHistoryMessage(model, online)
         Row(Modifier.fillMaxSize().padding(start = 72.px, top = 8.px), Arrangement.spacedBy(56.px)) {
             TvColumn("months", Modifier.width(352.px).fillMaxHeight(), TvLand.Within(20.px, 60.px), PaddingValues(start = 4.px, end = 4.px, top = 8.px, bottom = 120.px), rail) {
                 lines(lists.months, pane = "hrail", right = "hist", up = "stabs") { item, name ->

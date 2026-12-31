@@ -2435,13 +2435,6 @@ class Stremio(
     /** Vera settings, as the TV lists them */
     suspend fun settings(): List<Setting> = (ask("settings") as? JSONArray).objects().map(Setting::from)
 
-    /** Your stats (dx.bi's Watch stats): { off: true } when they're switched off, null when the page didn't answer.
-     *  Vera: the week starts on the day this phone's region starts it */
-    suspend fun stats(): JSONObject? {
-        val weekStart = java.util.Calendar.getInstance().firstDayOfWeek - java.util.Calendar.SUNDAY // (0 Sunday … 6)
-        return dx("phone.stats", JSONObject().put("v", 2).put("weekStart", weekStart)) as? JSONObject
-    }
-
     // Vera: the watch diary's answers and edits (vera/stats/api.js), as JSON text both ways, so a change of shape stays
     // in StatsBridge.kt and StoryBridge.kt. [viewer]: ask only while they are the one watching. null: no answer
     private val veraStatsBridge = StatsBridge { method, args, viewer -> dx(method, args, veraViewer = viewer) }
