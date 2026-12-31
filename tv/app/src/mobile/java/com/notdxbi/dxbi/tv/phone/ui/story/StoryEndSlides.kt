@@ -111,7 +111,8 @@ internal class GenresArt(parts: StoryParts, slide: StorySlide.Genres) : StoryArt
         }
         val p = race(t)
         open = io(part(t, opens, 760f))
-        val full = lanes[0].all[STEPS].coerceAtLeast(1f)
+        // (the first one is the longest, unless some of its titles are kept from this viewer)
+        val full = lanes.maxOf { it.all[STEPS] }.coerceAtLeast(1f)
         lanes.forEachIndexed { i, lane ->
             val end = if (i == 0) TOP + 26f else TOP + 26f + BIG + 34f + (i - 1) * 62f
             lane.y = mix(TOP + spots[i] * 108f + 26f, end, open)
@@ -185,10 +186,12 @@ internal class GenresArt(parts: StoryParts, slide: StorySlide.Genres) : StoryArt
             if (lane.rest > .3f) pen.rect((lane.x.lastOrNull() ?: STORY_SIDE) + (lane.w.lastOrNull() ?: 0f), lane.y, lane.rest, lane.high, 0f, NAVY, a)
             val hours = value(lane.all, race(t)) / lane.all[STEPS].coerceAtLeast(1f) * lane.hours
             val near = lanes.minOf { if (it === lane) 999f else abs(it.y - lane.y) }
-            val shows = a * unit(hours / 1.5f) * if (open > 0f) 1f else unit((near - 62f) / 34f)
+            val shows = a * unit(hours / min(1.5f, max(.01f, lane.hours * .5f))) * if (open > 0f) 1f else unit((near - 62f) / 34f)
             val size = mix(17f, if (i == 0) 20f else 15f, open)
             pen.label(lane.name, STORY_SIDE, lane.y - 8f, size, if (i == 0 && open > .5f) RED else NAVY, shows, Paint.Align.LEFT, true)
-            if (hours >= .5f) pen.label("${Math.round(hours)}h", STORY_SIDE + pen.width(lane.name, size, true) + 8f, lane.y - 8f, 14f, NAVY, shows * .72f, Paint.Align.LEFT)
+            // (as the small text above has it: under two hours in minutes)
+            val time = if (lane.hours < 2f) StatsWords.time((hours * 3600f).toLong()) else "${Math.round(hours)}h"
+            if (lane.hours < 2f || hours >= .5f) pen.label(time, STORY_SIDE + pen.width(lane.name, size, true) + 8f, lane.y - 8f, 14f, NAVY, shows * .72f, Paint.Align.LEFT)
         }
         pen.label(months[(race(t) * STEPS).toInt()], STORY_W - STORY_SIDE, TOP + 18f, 17f, NAVY, a * (1f - part(t, opens - 100f, 260f)), Paint.Align.RIGHT, true)
     }
