@@ -74,9 +74,12 @@ internal object StatsWords {
         return when (now.number - date.number) {
             0 -> "Today"
             1 -> "Yesterday"
-            else -> "${WEEKDAYS[date.weekday]} ${date(day, now.year)}"
+            else -> fullDate(day, now.year)
         }
     }
+
+    /** "Saturday 17 January", with its year when that isn't [shown] */
+    fun fullDate(day: String, shown: Int?): String = StatsDate.of(day)?.run { "${WEEKDAYS[weekday]} ${date(day, shown)}" } ?: day
 
     /** "21:59" or "9:59 pm" */
     fun clock(minute: Int, hours24: Boolean): String {

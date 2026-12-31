@@ -27,6 +27,7 @@ class LabStats {
             "phone.statsV3" -> state(stats, if (gone) nothing() else JSONObject(page(stats, args.optString("year")).toString()).also { weekFrom(it, args.optInt("weekStart")) })
             "phone.statsHistory" -> state(stats, history(stats.optJSONObject("history") ?: JSONObject(), args.optString("before").toIntOrNull() ?: 0, gone))
             "phone.statsDecadeTitles" -> stats.optJSONObject("decade")
+            "phone.statsStory" -> stats.optJSONObject("story")
             else -> {
                 Thread.sleep(stats.optLong("slow"))
                 if (stats.optBoolean("refuses")) return JSONObject().put("ok", false).put("reason", "storage")
@@ -88,7 +89,7 @@ class LabStats {
     private companion object {
         const val ROWS = 40
         val METHODS = setOf(
-            "phone.statsV3", "phone.statsHistory", "phone.statsDecadeTitles", "phone.statsDeleteLine", "phone.statsSetOpinion", "phone.statsHide",
+            "phone.statsV3", "phone.statsHistory", "phone.statsStory", "phone.statsDecadeTitles", "phone.statsDeleteLine", "phone.statsSetOpinion", "phone.statsHide",
             "phone.statsDeleteAll", "phone.statsRemoveImport",
         )
     }

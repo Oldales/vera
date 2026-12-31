@@ -15,7 +15,7 @@ const steps = read("tv/app/src/androidTestMobile/java/com/notdxbi/dxbi/tv/lab/Sc
 const workflow = read(".github/workflows/android-screens.yml");
 const tool = read("tools/android-screens.py");
 
-// Each page of the NavHost (PhoneApp.kt, and StatsRoutes.kt for Your stats), and the test of ScreenTests.kt that opens it. null: it draws nothing yet
+// Each page of the NavHost (PhoneApp.kt, and StatsRoutes.kt for Your stats), and the test of ScreenTests.kt that opens it
 const PAGES = {
   "Tab.Home.route": "home",
   "search": "search",
@@ -35,7 +35,7 @@ const PAGES = {
   "statsList/{list}": "statsYears",
   "statsDecade/{decade}": "statsYears",
   "statsHidden": "statsHistory",
-  "story": null,
+  "story/{year}": "statsStory",
 };
 
 test("every page of the phone app is in the pictures", () => {
@@ -47,7 +47,7 @@ test("every page of the phone app is in the pictures", () => {
   assert.ok(pages.length > 10, "PhoneApp.kt's pages aren't found any more");
   assert.deepEqual([...new Set(pages)].sort(), Object.keys(PAGES).sort(), "a new page needs a step in ScreenTests.kt, and its line here");
   for (const [page, step] of Object.entries(PAGES)) {
-    if (step) assert.match(steps, new RegExp(`@Test\\s+fun ${step}\\(`), `${page}: no test ${step}`);
+    assert.match(steps, new RegExp(`@Test\\s+fun ${step}\\(`), `${page}: no test ${step}`);
   }
 });
 

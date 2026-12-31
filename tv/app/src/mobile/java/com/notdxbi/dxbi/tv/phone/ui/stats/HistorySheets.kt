@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.StatsClock
@@ -148,11 +149,11 @@ private fun HistoryThumb(up: Boolean, said: String, on: Boolean, onClick: () -> 
 
 /** One thing to do: 51 dp, in the row's sheet and in the ⋮ menu */
 @Composable
-private fun StatsMenuRow(icon: ImageVector, label: String, red: Boolean = false, onClick: () -> Unit) {
+internal fun StatsMenuRow(icon: ImageVector, label: String, red: Boolean = false, tall: Dp = 51.dp, onClick: () -> Unit) {
     val ink = if (red) VeraTokens.Destructive else Dx.Text
     Row(
         Modifier.fillMaxWidth().veraPress(0.982f).clickable(remember { MutableInteractionSource() }, null, role = Role.Button, onClick = onClick)
-            .heightIn(min = 51.dp).padding(vertical = VeraSpace.xs),
+            .heightIn(min = tall).padding(vertical = VeraSpace.xs),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(VeraSpace.lg),
     ) {
         Icon(icon, contentDescription = null, tint = if (red) ink else Dx.Muted, modifier = Modifier.size(VeraSize.icon))
