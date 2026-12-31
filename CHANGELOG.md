@@ -6,6 +6,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **First-time setup guide (iPhone and iPad):** ported the Android guided setup natively to SwiftUI (`UI/Setup/`):
+  checking playable stream addons (with *Use a Share setup code* and *Browse addons*), editing or adding profiles with
+  optional Kids age limits and parental PINs, optional free TMDB, TVDB and MDBList API keys (stored via Keychain), and
+  customising Lumi. Returning Vera accounts on a new iPhone or iPad see the one-step *Welcome back* summary with
+  *Review setup*; notices, What's new, and update offers wait until setup finishes; per-account completion keys are
+  SHA-256 hashed on disk; and *Profile → Setup guide* reopens it anytime (gated by the parental PIN on Kids profiles;
+  `SetupRules.swift`, `SetupStore.swift`, `SetupWizardView.swift`, `SetupWizardSpec.lean`).
 - **Your stats and History on TV (Vera TV Beta):** the same numbers as the phone's new page, made for the remote: the last 30 days as
   bars you walk along (OK opens that day in History, Back returns to the bar), top titles, the ones you liked, people,
   genres, films by decade, your moments and what you dropped, for this year, last year or all time. *History* has the months on the left

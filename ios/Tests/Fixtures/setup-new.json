@@ -1,0 +1,35 @@
+{
+  "from": "settings.json",
+  "states": {
+    "addons": {
+      "viewer": "main",
+      "stremioProfileId": "",
+      "settled": true,
+      "addons": [
+        {
+          "transportUrl": "https://cinemeta.invalid/manifest.json",
+          "manifest": {
+            "id": "com.linvo.cinemeta",
+            "name": "Cinemeta",
+            "types": ["movie", "series"],
+            "resources": ["catalog", "meta"]
+          }
+        },
+        {
+          "transportUrl": "https://stream.invalid/manifest.json",
+          "manifest": {
+            "id": "fixture.stream",
+            "name": "First Stream Addon",
+            "types": ["movie", "series"],
+            "resources": [
+              {"name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt"]}
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "dx": {
+    "phone.veraShareState": {"signedIn": true, "addons": 1, "hasHome": false, "options": {"home": false, "settings": false, "keep": true}, "links": [], "from": []}
+  }
+}

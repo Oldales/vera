@@ -418,8 +418,9 @@ struct KidsPinGateView: View {
     @State private var verifyTask: Task<Void, Never>?
     @FocusState private var focused: Bool
 
+    /** (a page that comes back is asked again, without a tap on Try again) */
     private var sessionKey: String {
-        "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? "")"
+        "\(stremio.profilesLane.generation):\(stremio.veraTag(stremio.viewer) ?? ""):\(stremio.ready)"
     }
 
     var body: some View {
