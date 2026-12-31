@@ -20,6 +20,8 @@ object BorrowSubtitleRules {
     /** Rows that came in moved the others: a tap this soon after was meant for another one */
     const val SETTLE_ROWS_MS = 600L
     fun tapCounts(nowMs: Long, movedMs: Long): Boolean = nowMs - movedMs >= SETTLE_ROWS_MS
+    /** When rows last moved: only ones that weren't there before move the others. Most files are of a language the menu has already. */
+    fun movedAt(before: List<String>, after: List<String>, wasMs: Long, nowMs: Long): Long = if (before == after) wasMs else nowMs
 
     // Whole within these, or refused: never a part of a file as if it were all
     const val MOST_BLOCK = 1 shl 20

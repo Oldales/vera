@@ -51,6 +51,11 @@ class BorrowTrack(
      *  told. The rest is [BorrowShift]'s to do (`BorrowSyncSpec.lean`, section 2). [samples] keep the file's own times. */
     private var wantUs = 0L
     private var usedUs = 0L
+    /** How the file goes with the video ([BorrowFit]): [wantUs] is that where the video is, and the viewer's own on top */
+    private var goes = BorrowMap.NONE
+    private var ownUs = 0L
+    /** What the subtitles were told last */
+    private var toldUs = 0L
     /** Counts how often the player began to read anew */
     @Volatile var turn = 0
         private set
@@ -72,6 +77,9 @@ class BorrowTrack(
     private var resetReader = false
     private var playingFromUs = Long.MAX_VALUE
     private var firstReadUs = Long.MAX_VALUE
+    /** Where in the video it was last asked to begin, without the viewer's part: [map]'s times */
+    @Volatile var askedUs = 0L
+        private set
     private var begun = false
     private var ended = false
     private var closed = false
@@ -118,16 +126,37 @@ class BorrowTrack(
         !closed && timeUs > maxOf(playingFromUs, firstReadUs)
     }
 
+    /** All of it: `later` in the proof */
     val laterUs: Long get() = synchronized(lock) { wantUs }
+    /** What the menu shows and saves of that */
+    val viewerUs: Long get() = synchronized(lock) { ownUs }
+    val map: BorrowMap get() = synchronized(lock) { goes }
 
-    /** The viewer wants it this much later than its file says. Nothing is asked for again: what's loaded stays. */
-    fun move(laterUs: Long) {
-        synchronized(lock) {
-            if (laterUs != wantUs) retell = true
-            wantUs = laterUs
+    /** The viewer wants it this much later than it was found to fit. Nothing is asked for again: what's loaded stays. */
+    fun move(viewerUs: Long) = put { ownUs = viewerUs }
+
+    /** Comparing it said that it has to be heard this much later than its file says. The viewer's own stays. [prime] brings it to its place. */
+    fun fit(laterUs: Long) = fit(BorrowMap.shift(laterUs))
+
+    /** The same, in pieces or at another speed. Only what mixes ([BorrowMix]) can play that. */
+    fun fit(map: BorrowMap) = put { goes = map }
+
+    private fun put(what: () -> Unit) {
+        val now = synchronized(lock) {
+            val before = goes
+            what()
+            wantUs = ownUs + goes.laterAt(place - ownUs)
+            if (wantUs != toldUs || goes !== before) retell = true
+            toldUs = wantUs
+            wantUs
         }
-        subtitles?.shift(laterUs)
+        subtitles?.shift(now)
     }
+
+    /** The place in the file that's heard when the video is at [timeUs] */
+    private fun inFile(timeUs: Long) = goes.toFile(timeUs - ownUs)
+    /** When this one is heard; null: never */
+    private fun heardUs(s: BorrowSample): Long? = goes.toVideo(s.timeUs)?.plus(ownUs)
 
     /**
      * How much later than the player was told it should sound, with [doneUs] of that done already. Earlier leaves out sound: until
@@ -139,14 +168,17 @@ class BorrowTrack(
         if (goal >= doneUs || ended || left - (doneUs - goal) >= START_US) goal else doneUs
     }
 
-    /** The sound from [fromUs] to [toUs] of its file, if all of that is loaded now */
+    /** The sound from [fromUs] to [toUs] of the video, without what the viewer moved it by, if all of that is loaded now */
     fun window(fromUs: Long, toUs: Long): BorrowWindow? = synchronized(lock) {
-        val first = samples.indexOfLast { it.timeUs <= fromUs }
-        if (closed || jump != null || first < 0 || samples.last().timeUs < toUs) null
+        val from = goes.toFile(fromUs)
+        val to = goes.toFile(toUs)
+        val by = fromUs - from
+        val first = samples.indexOfLast { it.timeUs <= from }
+        if (closed || jump != null || first < 0 || samples.last().timeUs < to || !goes.whole(fromUs, toUs)) null
         else { // (looked for from there on: a file's times aren't always in order, `window_has_an_end`)
             var last = first
-            while (samples[last].timeUs < toUs) last++
-            BorrowWindow(format, samples.subList(first, last + 1).toList())
+            while (samples[last].timeUs < to) last++
+            BorrowWindow(format, samples.subList(first, last + 1).let { all -> if (by == 0L) all.toList() else all.map { BorrowSample(it.timeUs + by, it.data) } })
         }
     }
 
@@ -157,6 +189,31 @@ class BorrowTrack(
         firstReadUs = Long.MAX_VALUE
         resetRead()
     }
+
+    /** The next one for a decoder beside the player ([BorrowMix]), which reads instead of [Stream]; null: not there yet, or it began
+     *  anew since [of]. What ends before [fromUs] of the file is passed over. [going]: it still has sound to play, so it takes whatever
+     *  there is, and a stall that ends in time isn't heard (`gets` in the proof). */
+    fun take(of: Int, fromUs: Long, going: Boolean = false): BorrowSample? = synchronized(lock) {
+        if (of != turn || !serves() && !(going && jump == null)) return null
+        while (at < samples.size - 1 && samples[at + 1].timeUs <= fromUs) {
+            behindBytes += sampleBytes(samples[at].data.size)
+            at++
+        }
+        val s = samples.getOrNull(at)?.takeIf { !past(it) } ?: return null
+        firstReadUs = minOf(firstReadUs, s.timeUs + usedUs)
+        behindBytes += sampleBytes(s.data.size)
+        at++
+        trimBehindLocked()
+        s
+    }
+
+    /** All of it was taken */
+    fun finished(of: Int): Boolean = synchronized(lock) {
+        of == turn && jump == null && (ended && at >= samples.size || samples.getOrNull(at)?.let(::past) == true)
+    }
+
+    /** What was taken has to be read once more, from where the video is */
+    fun again() = synchronized(lock) { go(place) } // (in one step: a jump in between would be undone)
 
     /** Called under [lock], before the loader can start another request. */
     private fun resetRead() {
@@ -171,9 +228,18 @@ class BorrowTrack(
      */
     fun follow(timeUs: Long) = follow(timeUs, Long.MAX_VALUE)
 
-    fun follow(timeUs: Long, filmBufMs: Long) = synchronized(lock) {
-        place = timeUs
-        this.filmBufMs = filmBufMs
+    fun follow(timeUs: Long, filmBufMs: Long) {
+        val now = synchronized(lock) {
+            place = timeUs
+            this.filmBufMs = filmBufMs
+            if (goes.simple) return
+            // (over a cut, or a little further every minute)
+            wantUs = ownUs + goes.laterAt(timeUs - ownUs)
+            if (kotlin.math.abs(wantUs - toldUs) < TELL_US) return
+            toldUs = wantUs
+            wantUs
+        }
+        subtitles?.shift(now)
     }
 
     /** The player reads from here on */
@@ -191,8 +257,10 @@ class BorrowTrack(
             playingFromUs = timeUs
             firstReadUs = Long.MAX_VALUE
             // (before its own beginning it starts there, and [BorrowShift] puts the silence in front)
-            val inFile = (timeUs - wantUs).coerceAtLeast(0)
+            val inFile = inFile(timeUs).coerceAtLeast(0)
+            wantUs = timeUs - inFile(timeUs)
             usedUs = timeUs - inFile
+            askedUs = (timeUs - ownUs).coerceAtLeast(0)
             // (it's on its way there)
             if (!seeking && samples.isEmpty() && !ended && kotlin.math.abs(inFile - from) < NEAR_US && (jump != null || begun)) {
                 lock.notifyAll()
@@ -222,9 +290,12 @@ class BorrowTrack(
 
     /** Sound without a gap after [timeUs] of the video, in microseconds; everything there is counts as a day */
     fun aheadUs(timeUs: Long): Long = synchronized(lock) {
-        val inFile = (timeUs - wantUs).coerceAtLeast(0)
+        val inFile = inFile(timeUs).coerceAtLeast(0)
         if (jump != null) 0 else if (ended) C.MICROS_PER_SECOND * 86_400 else ((samples.lastOrNull()?.timeUs ?: inFile) - inFile).coerceAtLeast(0)
     }
+
+    /** The same from where the video was last ([follow]) */
+    val aheadUs: Long get() = synchronized(lock) { aheadUs(place) }
 
     /** The player waits for sound that isn't there yet */
     val starving: Boolean get() = synchronized(lock) { wanted && !serves() }
@@ -239,7 +310,7 @@ class BorrowTrack(
     }
 
     /** It would only be heard after the video's end */
-    private fun past(s: BorrowSample) = wantUs > 0 && s.timeUs + wantUs >= filmUs
+    private fun past(s: BorrowSample) = wantUs > 0 && heardUs(s).let { it != null && it >= filmUs }
 
     private fun load() {
         try {
@@ -309,7 +380,7 @@ class BorrowTrack(
     /** Sound the player still has in front of it: `ahead` in the proof */
     private fun ahead(): Long {
         val last = samples.lastOrNull() ?: return 0
-        return (last.timeUs - maxOf(place - wantUs, samples[minOf(at, samples.size - 1)].timeUs)).coerceAtLeast(0)
+        return (last.timeUs - maxOf(inFile(place), samples[minOf(at, samples.size - 1)].timeUs)).coerceAtLeast(0)
     }
 
     private fun fail(e: IOException) {
@@ -360,7 +431,7 @@ class BorrowTrack(
             listener.jumped()
         }
         val to = minOf(samples.size, heard + TELL)
-        for (i in heard until to) samples[i].let { listener.sound(ID, format, it.timeUs + wantUs, it.data) }
+        for (i in heard until to) samples[i].let { listener.sound(ID, format, heardUs(it) ?: return@let, it.data) }
         heard = to
     }
 
@@ -437,5 +508,7 @@ class BorrowTrack(
         private const val AGAIN_MS = 2000L
         internal const val START_US = 2_000_000L
         private const val TELL = 2000
+        /** The copy's subtitles are moved along when they'd be this far off */
+        private const val TELL_US = 50_000L
     }
 }

@@ -428,6 +428,28 @@ def tapCounts (now moved : Nat) : Bool := decide (moved + settleMs ≤ now)
 theorem not_while_they_move (moved d : Nat) (h : d < settleMs) : tapCounts (moved + d) moved = false := by simp [tapCounts]; omega
 theorem always_again (moved d : Nat) (h : settleMs ≤ d) : tapCounts (moved + d) moved = true := by simp [tapCounts]; omega
 
+/-- Only rows that weren't there move the others. Most files that come in are of a language the menu has already: with those the
+    time stays what it was, and no tap is lost. -/
+def movedAt (before after : List String) (was now : Nat) : Nat := if before = after then was else now
+
+theorem same_rows_lose_no_tap (rows : List String) (was arrives tap : Nat) (h : tapCounts tap was = true) :
+    tapCounts tap (movedAt rows rows was arrives) = true := by simpa [movedAt] using h
+
+/-! A file the viewer tapped can take a while. What turns on by itself meanwhile (the subtitles that come with other sound) makes way
+  for it once it's there; their next tap is another turn. One that nobody tapped makes way instead. -/
+
+def showsOnceThere (byViewer sameTurn sameChoice : Bool) : Bool := sameTurn && (byViewer || sameChoice)
+
+theorem a_tap_isnt_lost (c : Bool) : showsOnceThere true true c = true := rfl
+theorem the_last_tap_counts (v c : Bool) : showsOnceThere v false c = false := rfl
+theorem by_itself_it_gives_way : showsOnceThere false true false = false := rfl
+
+/-- What wants to turn on by itself while a tapped one is on its way is kept for when that can't be had, and ends nothing. -/
+def shows (tappedComing tappedThere : Bool) (tapped byItself : α) : α := if tappedComing && tappedThere then tapped else byItself
+
+theorem the_tapped_one (a b : α) : shows true true a b = a := rfl
+theorem else_the_other (a b : α) : shows true false a b = b := rfl
+
 /-! ## 11. One-pass cluster header length inference (`inferHeaderLen`)
 
   An EBML Cluster header is always 5..12 bytes (4-byte ID `0x1F43B675` + 1..8-byte VINT size).

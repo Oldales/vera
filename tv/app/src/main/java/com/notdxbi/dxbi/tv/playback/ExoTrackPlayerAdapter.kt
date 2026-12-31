@@ -26,6 +26,8 @@ class ExoTrackPlayerAdapter(
     private val onStateChangedCallback: () -> Unit = {},
     private val onNoSubtitlesCallback: (String) -> Unit = {},
     private val standbyFormat: (String) -> Format? = { null },
+    /** Borrowed sound is laid over the video's own ([BorrowedAudio.mixed]): it's what plays, though the player says the other */
+    private val mixed: () -> Boolean = { false },
 ) : TrackPlayerPort {
 
     private fun resolveFormat(raw: Format): Format? =
@@ -39,6 +41,7 @@ class ExoTrackPlayerAdapter(
         val groups = exo.currentTracks.groups
         val on = subtitlesOn()
         val audio = ArrayList<AudioTrackOption>()
+        val mixed = mixed()
         val subtitles = ArrayList<SubtitleChoice>()
         for (gIndex in groups.indices) {
             val g = groups[gIndex]
@@ -59,7 +62,7 @@ class ExoTrackPlayerAdapter(
                             mimeType = f.sampleMimeType,
                             bitrate = f.bitrate,
                             isCommentary = commentary,
-                            isSelected = g.isTrackSelected(i),
+                            isSelected = if (mixed) f.id == VeraStandbySlots.BORROWED_AUDIO_ID else g.isTrackSelected(i),
                             detail = PlayerTrackController.audioDetail(f.channelCount, f.sampleMimeType, supported),
                             isSupported = supported,
                         )
@@ -104,6 +107,8 @@ class ExoTrackPlayerAdapter(
     }
 
     override fun selectAudio(option: AudioTrackOption) {
+        // (the player stays with the video's own)
+        if (option.id == VeraStandbySlots.BORROWED_AUDIO_ID && mixed()) return
         selectByPositionOrId(C.TRACK_TYPE_AUDIO, option.groupIndex, option.trackIndex, option.id)
     }
 
@@ -231,6 +236,7 @@ fun createExoTrackController(
     onStateChanged: () -> Unit = {},
     onNoSubtitles: (String) -> Unit = {},
     standbyFormat: (String) -> Format? = { null },
+    mixed: () -> Boolean = { false },
 ): PlayerTrackController = PlayerTrackController(
     player = ExoTrackPlayerAdapter(
         exo = exo,
@@ -239,6 +245,7 @@ fun createExoTrackController(
         onStateChangedCallback = onStateChanged,
         onNoSubtitlesCallback = onNoSubtitles,
         standbyFormat = standbyFormat,
+        mixed = mixed,
     ),
     prefs = VeraTrackPrefsAdapter(prefs),
     clock = MonotonicTrackClock,

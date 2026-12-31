@@ -216,7 +216,8 @@
       // Audio from another copy (vera/playback/borrow-audio.js): the player's own title and episode. The list made for the
       // title page is used when it's this one's; a video started from Continue watching has none, so the page looks its
       // streams up here, as opening its title would. Not while another title's page is open: that one is on screen.
-      async veraAudioList({ type, metaId, videoId, hash } = {}) {
+      // [early]: the player gets the viewer's other language ready by itself. Nobody asked, so nothing is looked up for it.
+      async veraAudioList({ type, metaId, videoId, hash, early } = {}) {
         const viewer = window.__dxbi?.veraViewer?.();
         const of = (all, state, options) => {
           const meta = veraReadyMeta(state);
@@ -238,7 +239,7 @@
         if (videoId && shown === videoId) return of(ps.items, ps.state, ps.options);
         const kept = quickPlay.veraAudioKept;
         if (kept && kept.videoId === videoId && kept.viewer === viewer) return of(kept.items, kept.state, kept.options);
-        if (!type || !metaId || !videoId) return null;
+        if (early || !type || !metaId || !videoId) return null;
         const read = () => core().getState("meta_details").catch(() => null);
         const is = (s) => s?.selected?.metaPath?.id === metaId && s.selected.streamPath?.id === videoId;
         let state = await read();
@@ -282,6 +283,8 @@
       async veraAudioFrom(what, name, without) {
         const list = await this.veraAudioList(what);
         if (!list) return { copies: [], link: "" };
+        // (and only what the list says is ready: opening another link could start a download)
+        if (what.early) return { copies: veraAudioCopies(list.items, name, { ...list.opts, ready: true }), link: "" };
         const lacking = veraAudioLacking(list.items, without, list.opts.dedupe);
         const item = veraAudioSwitch(list.items, name, { ...list.opts, lacking, choose: (pool) => veraPick.choose(pool, null, { ...list.options, desiredLangs: [name] }) });
         const link = item ? item.st.deepLinks.player : "";

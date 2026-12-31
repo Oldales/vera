@@ -35,6 +35,17 @@ internal object BorrowLog {
         val failoverReason: String = "none",
         val outcome: String,
         val winnerSequential: Boolean = false,
+        /** Mixed in: how often it ran out within a minute, for how long the video's own was heard then, and holes in the copy so far */
+        val falls: Int = 0,
+        val ownMs: Long = 0,
+        val holes: Int = 0,
+        /** Compared with the video before it was heard ([BorrowFit]): what came of the one that plays or that was asked about, by how much it's
+         *  shifted, how many copies were compared, how long that took and how many requests */
+        val fit: String = "none",
+        val fitLaterMs: Long = 0,
+        val compared: Int = 0,
+        val compareWallMs: Long = 0,
+        val compareRequests: Int = 0,
     ) {
         fun toJson(): String {
             fun num(v: Double): String = if (v.isFinite()) String.format(Locale.ROOT, "%.3f", v) else "0.000"
@@ -61,6 +72,14 @@ internal object BorrowLog {
                 append("\"openBytes\":").append(openBytes).append(',')
                 append("\"failoverReason\":\"").append(safeWord(failoverReason)).append("\",")
                 append("\"winnerSequential\":").append(winnerSequential).append(',')
+                append("\"falls\":").append(falls).append(',')
+                append("\"ownMs\":").append(ownMs).append(',')
+                append("\"holes\":").append(holes).append(',')
+                append("\"fit\":\"").append(safeWord(fit)).append("\",")
+                append("\"fitLaterMs\":").append(fitLaterMs).append(',')
+                append("\"compared\":").append(compared).append(',')
+                append("\"compareWallMs\":").append(compareWallMs).append(',')
+                append("\"compareRequests\":").append(compareRequests).append(',')
                 append("\"outcome\":\"").append(safeWord(outcome)).append('"')
                 append('}')
             }

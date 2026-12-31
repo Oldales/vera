@@ -34,20 +34,31 @@ class VeraTextSwitch(
     var loading = false
         private set
 
+    /** The one on its way was tapped, and what wanted to turn on by itself since: that shows when the tapped one can't be had */
+    private var tapped = false
+    private var instead: LateSubtitle? = null
+
     /** The file read last, also when it came too late to show: the next jump back has it at once */
     @Volatile private var lastRead: Pair<String, List<VeraSubtitleFile.EncodedCue>>? = null
     /** The file on its way for a replay, and whether it may still show */
     private var replay: Pair<String, () -> Boolean>? = null
 
-    /** [mayShow]: for a replay, asked again when the file is there. One that can't be had is then left out without a word. */
-    fun show(sub: LateSubtitle, mayShow: (() -> Boolean)? = null) {
+    /** [byViewer]: they tapped it, so what turned on by itself meanwhile makes way (`showsOnceThere` in `BorrowSubtitleSpec.lean`).
+     *  [mayShow]: for a replay, asked again when the file is there. One that can't be had is then left out without a word. */
+    fun show(sub: LateSubtitle, byViewer: Boolean = false, mayShow: (() -> Boolean)? = null) {
         if (mayShow?.invoke() == false) return
         if (mayShow != null && replay?.first == sub.url) {
             // (the jump before this one asked for it)
             replay = sub.url to mayShow
             return
         }
+        // (what turns on by itself doesn't end what they tapped: `shows` in the proof)
+        if (tapped && loading && !byViewer && mayShow == null) {
+            instead = sub
+            return
+        }
         cancel()
+        tapped = byViewer
         val mine = turn
         (slots.cuesOf(sub) ?: lastRead?.takeIf { it.first == sub.url }?.second)?.let { return turnOn(sub, it) }
         loading = mayShow == null
@@ -59,10 +70,15 @@ class VeraTextSwitch(
                 // (another subtitle was turned on meanwhile, or all of them off)
                 if (mine != turn) return@execute
                 val may = replay?.second
+                val other = instead
                 loading = false
                 replay = null
-                if (chosen() != before || may?.invoke() == false) return@execute
-                if (cues != null) turnOn(sub, cues) else if (may == null) failed(sub)
+                instead = null
+                if (!byViewer && chosen() != before || may?.invoke() == false) return@execute
+                if (cues != null) turnOn(sub, cues) else if (may == null) {
+                    failed(sub)
+                    other?.let { show(it) }
+                }
             }
         }
     }
@@ -72,6 +88,7 @@ class VeraTextSwitch(
         turn++
         loading = false
         replay = null
+        instead = null
     }
 
     /** The viewer's timing changed, which the renderer sees by itself when it draws ([com.notdxbi.dxbi.tv.DelayedText]) */

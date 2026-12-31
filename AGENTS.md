@@ -185,7 +185,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `BorrowPiecesSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvStatsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, `StatsHeldSpec`, `StorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -357,7 +357,7 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   made): it looks at each piece FFmpeg decoded and makes the same channels of it as before. And where the samples say it themselves,
   `VeraShapedRenderer` and `CastFfmpegDecoder` go on with a new decoder, so a film that turns to 5.1 plays as 5.1. The headers in `cpp/ffmpeg`
   are of the FFmpeg inside Jellyfin's `media3-ffmpeg-decoder`: when that moves on, change them and `VeraFfmpeg.VERSION` with it.
-- **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, how it works in [tv/README.md](tv/README.md)):
+- **Audio from another copy** (phone and native TV beta; shared in `src/main/.../playback/`, `BorrowAudioSpec.lean`, `BorrowMixSpec.lean`, how it works in [tv/README.md](tv/README.md)):
   `BorrowedAudio.kt` decides, `BorrowPool.kt` opens up to four copies side by side (on a small TV two are held at a time, and a bad one makes room for the next), `BorrowRules.kt` has the pure rules (which one
   plays, which is the spare), `BorrowTrack.kt` loads. On Android TV `VeraMediaCodecAudioRenderer` (`VeraStandbySlots.kt`) keeps
   `BORROW_FF_IDS` off `MediaCodecAudioRenderer` so HDMI passthrough never steals a standby slot, while the TV's own tracks stay untouched.
@@ -397,6 +397,13 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   `VeraAudioTracks`) is never dropped from memory and has the playing track's limit, so going back needs no reload.
   `BorrowSource` must not lower the buffered position: Media3 calls a player stuck that has under 500 ms and loads nothing.
   The track holds back its own readiness instead.
+  **On the phone it's mixed in** (`BorrowMixSpec.lean`): `BorrowMixer.sink` wraps the player's sound output, `MixBlend` is the sum (no Android in it),
+  `BorrowDonor` decodes. The player then never selects the borrowed slot: ask `BorrowedAudio.mixed`, not `currentTracks`, for what is heard,
+  and tell whoever goes by the tracks through `onMixed`. As many samples must come out of `mix` as went in, and one the output
+  didn't take has to be offered again as the same buffer. A new language or timing is one more voice that rises while the last sinks: never change a voice's place.
+  `MixRing` goes by frames of the copy's own file; `laterUs` is only added where it's read. With the mixer the page's
+  answer SWITCH only sets `offer`: nothing but `takeOffer` closes the player. What loads before it's asked for passes `early`, and the page then looks nothing up.
+  A borrowed track has one reader: call `BorrowMix.close()` before the player selects its slot, `own()` only mutes it.
 - **Subtitles on jump back** (`ReplaySubtitles.kt`, `PlayerTrackController.replayJump`, `ReplaySubtitlesSpec.lean`): only the ±10 s
   step starts one, and it ends at a place in the video. Nothing in it may save a choice or load the video again
   (`mayReloadText`). `subtitleFileOn` leaves a replay's file out, so sync and casting don't take it for the viewer's
@@ -418,7 +425,15 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   nothing is moved twice. The player resets its line of sound after `BorrowSource` said which sound it reads, and flushes it whenever its clock begins
   again: `onReset` may not forget the sound, `onFlush` starts at nothing. The number on the screen says nothing about what is heard: record the
   sound inside Android (scrcpy's `--audio-source=output`), as the emulator's own recorder is often silent. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
-  The TV has neither: its `soundShift` is null, and only `PhonePlayer` hands `BorrowedAudio` a `BorrowCheck`.
+  **Whether it fits** (phone, `BorrowSyncSpec.lean` section 5, table in [tv/README.md](tv/README.md)): with a `BorrowProof` nothing is heard that `BorrowCompare` didn't pass or the
+  viewer didn't ask for (*Play anyway*). `BorrowTrack.map` is what was found and `move` the viewer's part: keep them apart. An exception, a timeout or silence is `Unsure`, never `Another`.
+  What's `Unsure` is listened to further (`BorrowListen`, section 6): each third of the video needs a shift that a second place has too. Fewer is a shared opening. Only `BorrowedAudio.listen` and `listenOn` start it, and every new pick ends it (`stop`).
+  In the menus, a tap may only be ignored when rows really moved (`BorrowSubtitleRules.movedAt`), never because something arrived.
+  **In pieces** (`BorrowPiecesSpec.lean`): `BorrowMap` says which place of the copy belongs to which place of the video. The track keeps the file's times and everything in
+  `MixRing` has the video's. A map that isn't `simple` can only be mixed, and what isn't `known` in it plays the video's own sound: never fill it with a guess.
+  Begin loading a copy only once a place agreed (`likely`): all copies can be on one host, and `BorrowPace` runs out. `BorrowFitRules`' numbers are from 25 files: don't tune them on one.
+  `sameLength` stays 500 ms for subtitles, seek previews and TV; only `lengthFits` lets more in.
+  The TV has none of these: its `soundShift` is null, and only `PhonePlayer` hands `BorrowedAudio` a `BorrowCheck` and a `BorrowProof`.
   `BorrowSyncCheck` only writes numbers down (`borrow-sync.jsonl`): nothing may read them to move or choose a sound, and a line may hold nothing that
   could tell which film it was. `BorrowSyncMatch`'s numbers come from a prototype on 122 pairs: don't tune them on one film.
 - **The dialogue's edge** is a hairline and a soft shade, parts of the text's size (`VeraSubtitleEdge.kt`); Media3's own

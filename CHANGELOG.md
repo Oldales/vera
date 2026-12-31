@@ -6,6 +6,38 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy syncs by itself (Android phone and tablet):** when Vera couldn't tell whether another copy's sound fits, it only offered *Play anyway*, and
+  the viewer had to move it by hand. Now the video goes on with its own sound, the *Audio* menu says *Syncing…*, and Vera listens to up to 15 more places (5 on mobile data). Once
+  the beginning, middle and end agree it moves the sound and fades it in. *Play anyway* stays there meanwhile, and the sound still moves into place after that tap.
+  When it can't be told it says *Couldn't sync*, and *Timing* has *Try again*. *Timing*'s − and + go to 30 seconds instead of 5, faster when held
+  (`BorrowListen.kt`, `BorrowedAudio.listen`, `BorrowSyncSpec.lean` section 6).
+- **A tap on audio or subtitles counts the first time (Android phone and tablet):** the *Subtitles* menu ignored every tap for 0.6 seconds each time a file arrived, also when no row had
+  moved. Now only when rows were added. A subtitle file picked while it loads shows once it's there, and another copy's language isn't listed before
+  the video's own tracks are known, so a tap on it no longer ends in "Couldn't get it" (`BorrowSubtitleRules.movedAt`, `VeraTextSwitch.kt`, `BorrowedAudio.others`,
+  `BorrowSubtitleSpec.lean` section 10).
+- **Audio from another copy plays in sync when that copy was cut differently (Android phone and tablet):** a copy that lacks a few seconds here and there, has
+  scenes the video hasn't, or runs a thousandth faster or slower was refused. Vera now finds out where the cuts are and moves the sound at each one. Where
+  the other copy has nothing, or it can't be told, the video's own sound is heard for that stretch. It starts as soon as it knows the part you're at and checks the
+  rest while you watch, also for copies that seemed to fit all along. On Wi-Fi only (`BorrowPieces.kt`, `BorrowMap.kt`, `BorrowDonor.kt`,
+  `BorrowPiecesSpec.lean`).
+- **Audio from another copy is checked before you hear it (Android phone and tablet):** Vera listens to a few seconds of both files at three
+  places far apart and only plays the other sound when all three agree. A copy that starts a few seconds earlier or later is moved into place, so
+  copies up to 2 minutes longer or shorter can be used now, not only those of the same length. Another episode's sound isn't played, and the next copy is tried. When it can't tell, it goes on listening (above).
+  It takes 4 to 7 seconds the first time, and is remembered for those two files. The spare copy is checked the same way before it may take over
+  (`BorrowFit.kt`, `BorrowCompare.kt`, `BorrowProver.kt`, `BorrowSyncSpec.lean` section 5, `BorrowAudioSpec.lean`).
+- **Audio from another copy no longer flips back and forth (Android phone and tablet):** on a slow connection the sound could change
+  between the two languages every few seconds. A short stall is no longer heard. After a longer one the video's own sound stays until
+  8 seconds of the other are loaded (12 the second time within a minute), and a piece that got lost is a tenth of a second of silence at the most
+  instead of the other language. The spare copy takes over sooner, and the first one stays when the spare can't be opened
+  (`BorrowMixRules.backMs`, `BorrowRules.triesSpare`, `BorrowMixSpec.lean` section 11).
+- **Audio from another copy without a hitch (Android phone and tablet):** the other copy's sound is now mixed into the video's own just
+  before the speaker instead of replacing the track the player reads, so the picture doesn't stop and there's no gap: a fade of
+  20 ms, about half a second after the tap (`BorrowMixer.kt`, `BorrowDonor.kt`, `BorrowMixSpec.lean`). Where the other copy has no sound the video's own
+  fades back in. On Wi-Fi the viewer's other language gets ready before they ask, only from streams the title page already has
+  and marks as ready. Opus and Vorbis, sound that goes to a receiver as Dolby or DTS, and Android TV still change the track.
+- **Asks before it goes on with another stream (Android phone and TV):** when no copy can lend its sound, the player no longer closes by itself to go on with another
+  stream. It says that only another stream has the language, and switches when that's tapped, or when the language is picked again
+  (`BorrowedAudio.offer`, `BorrowAudioSpec.lean` section 5).
 - **Your year in slides (Android phone and tablet):** from December to 15 January, *Your stats* has a card that opens a story of
   your year: up to 13 slides, drawn from everything you played. Every play is one block, and the same blocks build each slide: the
   year itself, your hours as days without a break, your film night, the hour you press play, your top title, your biggest binge,
