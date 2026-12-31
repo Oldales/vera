@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -123,9 +124,12 @@ internal fun StoryScreen(stremio: Stremio, year: Int, onClose: () -> Unit) {
     val context = LocalContext.current
     var ready by remember { mutableStateOf<StoryReady?>(null) }
     val close by rememberUpdatedState(onClose)
-    LaunchedEffect(year) {
+    // (after Android closed the app the profile isn't known at once, and a story is one profile's only)
+    val viewer = stremio.viewer.collectAsState().value?.id
+    LaunchedEffect(year, viewer) {
+        ready = null
         storyForget(context)
-        val answer = stremio.veraStatsStory(JSONObject().put("year", year).toString(), stremio.viewer.value?.id)
+        val answer = stremio.veraStatsStory(JSONObject().put("year", year).toString(), viewer)
         val story = withContext(Dispatchers.Default) { StoryAnswer.of(answer) }
         if (story == null) {
             VeraNotice.say(context, "Your year didn't load. Try again in a moment.")
