@@ -151,7 +151,7 @@ internal val TV_SETTINGS_SECTIONS: List<TvSettingSection> = listOf(
         icon = TvIcons.Lock,
         subtitle = "Cloud sync, watch stats, problem logs",
         groups = listOf(
-            TvSettingGroup("Sync", listOf("profileSync", "go.syncServer", "watchStats", "veraProblemLog")),
+            TvSettingGroup("Sync", listOf("profileSync", "go.syncServer", "watchStats", "go.deleteHistory", "veraProblemLog")),
             TvSettingGroup("Help", listOf("go.reportProblem")),
         ),
     ),

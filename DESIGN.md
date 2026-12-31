@@ -207,6 +207,7 @@ External marketing, splash, and the brand mark stay locked to **Cinema Amber (`#
 | `--vera-ok` | `#34D374` | `rgba(52, 211, 116, 0.14)` | Synced, cached stream, download complete |
 | `--vera-warn` | `#E5A93C` | `rgba(229, 169, 60, 0.14)` | Transient fallback, unverified route, caution |
 | `--vera-danger` | `#F05252` | `rgba(240, 82, 82, 0.14)` | Destructive action, permanent route failure, error |
+| `VeraTokens.DestructiveFill` (Android) | `#C93A3A` | | The filled button that deletes for good (*Delete all history*), with white words |
 | `--vera-imdb` | `#F5C518` | — | Official IMDb score badge only |
 
 ---
@@ -338,6 +339,19 @@ Android phone uses one value per role from `VeraMotion.Dur`: `Press 100`, `Exit 
 
 - **Tab bar gestures (phone):** the first tap never waits for a second. A double tap (`300ms`, Android's double-tap timeout) or a long press may add exactly one action to a tab (Search: ready to type; Library: its Filter and Sort sheet; Profile: Settings), and each is also a TalkBack custom action on that tab. Tapping the tab you're on glides it to the top: two rows' worth jump, then `Move 320` ease-out (reduced motion: a `Calm 120` fade), and the header returns with it so nothing overlaps.
 - **Picking titles motion:** start (`320ms`): tabs and avatar leave (`Exit`, Accelerate, up `8dp` / scale `0.6`), Confirm arrives (`Ui`, scale `0.69 → 1`), ✕ and the count rise from `+8dp`, ticks fade in. Leave (`300ms`) runs the reverse with the tabs back over `Ui`. The count's digits roll up as it grows and down as it shrinks. Reduced motion: one `Calm 120` cross-fade; haptics stay.
+
+### The December Story (Android phone and tablet)
+
+Every slide has one flat, calm ground, one text colour and one key colour (`StoryInk`), and no gradient, glow or glass: the
+posters and stills are the strongest colours on it. A slide about one title or person takes both from the artwork (`StoryColours.kt`): its
+strongest hue and the one there is most of beside that, the cooler for the ground and the warmer for the headline, or the other way around when
+the slide beside it needs it. Grounds are a pale tint (OKLCH lightness `.915`, strength `.03`) or a deep one (`.3`, `.05`), and take turns.
+Never a dark yellow (brown), a dark lime (olive) or a light orange (salmon): those go to rust, green and gold. Text has `9:1`, the headline's
+colour `4:1`; artwork without colour leaves the slide its own. What moves is the year itself: one block for every play, the same blocks on every slide, filled with the posters and
+stills of what was played. The ground opens from where the finger was (`560 ms`), the blocks fly to their next place in `860 ms`, and the
+headline comes up line by line from behind an edge. Headlines are Bricolage Grotesque 700 at `48`, small text Inter 500 at `17`, on a stage of
+`412 × 860`. Lumi stands on the slide's shapes, never on a poster. It wears the viewer's own look, with an extra only on four slides
+(headphones, reading glasses, nightcap, beret), and always just its own on the last.
 
 ### Cast Screen (Android)
 

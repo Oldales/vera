@@ -1228,6 +1228,15 @@ enum PlayerControlsModel {
             }
         }
 
+        /** The language whose sound comes from another copy (`BorrowedAudio`): `"name|code|region"`. */
+        var borrowedAudio: String? {
+            get { defaults.string(forKey: titlePrefix + "borrowed") }
+            set {
+                if let newValue, !newValue.isEmpty { defaults.set(newValue, forKey: titlePrefix + "borrowed") }
+                else { defaults.removeObject(forKey: titlePrefix + "borrowed") }
+            }
+        }
+
         var subtitleChoice: String? {
             get { defaults.string(forKey: titlePrefix + "subs") }
             set {
@@ -1242,6 +1251,12 @@ enum PlayerControlsModel {
                 return v > 0 ? v : 1.0
             }
             set { defaults.set(newValue, forKey: everywherePrefix + "subSize") }
+        }
+
+        /** Subtitles sync themselves, unless the viewer switched that off */
+        var autoSync: Bool {
+            get { defaults.object(forKey: everywherePrefix + "autoSync") as? Bool ?? true }
+            set { defaults.set(newValue, forKey: everywherePrefix + "autoSync") }
         }
 
         var soundMode: SoundMode {

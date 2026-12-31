@@ -746,3 +746,15 @@ test("REV 164: saved watchLists entries never serialize in-memory anchor index m
   assert.ok(entry, "series list was saved");
   assert.deepEqual(Object.keys(entry).sort(), ["at", "ended", "p", "u"], "saved list must contain only at, ended, p, u (no _anchorIdx)");
 });
+
+test("which videos Stremio has as watched, for the import of the stats", () => {
+  const { w } = load(), meta = series("tt5", [3, 2], { specials: 1 });
+  const videos = w.videosOf(meta), ids = (list) => list && Array.from(list, (one) => one.id);
+  assert.deepEqual(ids(videos), ["tt5:0:1", ...range("tt5", 1, 1, 3), ...range("tt5", 2, 1, 2)]);
+  assert.deepEqual([videos[4].s, videos[4].e], [2, 1]);
+  assert.deepEqual(ids(w.watchedOf(field(meta, ["tt5:1:2", "tt5:2:1"]), videos)), ["tt5:1:2", "tt5:2:1"]);
+  const later = w.videosOf(series("tt5", [3, 4], { specials: 1 }));
+  assert.deepEqual(ids(w.watchedOf(field(meta, ["tt5:1:1", "tt5:2:2"]), later)), ["tt5:1:1", "tt5:2:2"], "more episodes since");
+  for (const bad of [undefined, "", "broken", field(meta, ["tt5:1:1"]).replace("tt5:1:1", "tt9:1:1")]) assert.equal(w.watchedOf(bad, videos), null);
+  for (const none of [null, {}, { id: "tt5", videos: [] }, { id: "tt5", videos: [{ id: 5 }] }]) assert.equal(w.videosOf(none), null);
+});

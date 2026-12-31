@@ -993,7 +993,7 @@ private struct ShareCodeView: View {
 
 // MARK: - Use a code -> Preview -> Setting you up
 
-private struct ShareEnterView: View {
+struct ShareEnterView: View {
     @Environment(Stremio.self) private var stremio
 
     var generation: Int

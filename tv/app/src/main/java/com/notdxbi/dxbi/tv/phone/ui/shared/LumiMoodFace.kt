@@ -46,6 +46,13 @@ internal class LumiMoodFace {
         /** Progress since this mood took over, which starts at 0 even when some of its last visit is still showing. */
         private fun arrival(lag: Float): Float = smoothstep((ms / enterMs - lag) / (1f - lag))
 
+        /** Exactly this far, for a scene that says itself how its faces come and go */
+        fun place(eye: Float, lift: Float, mouth: Float) {
+            this.eye = eye
+            this.lift = lift
+            this.mouth = mouth
+        }
+
         fun set(active: Boolean) {
             on = active
             next = null

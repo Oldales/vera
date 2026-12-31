@@ -1,5 +1,6 @@
 // node tools/android-lab-data.mjs --out <folder>: what the page answers in the Android app's made-up account (the "lab"
 // build, tv/app/src/lab), where the answer is Vera's own rather than the account's: the Settings list and the Moods.
+// (and Your stats, from the approved sample diary: android-lab-stats.mjs)
 // Taken from the plugin as it is now, at every build, so a setting or Mood added there is in the pictures too.
 // Writes plugin.json; tv/app/src/lab/assets/android.json goes over it, and it goes over the iPhone's home.json.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -8,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { DESKTOP_ONLY_SETTINGS, forDeviceText } from "../vera/bridge/plugin-loader.js";
 import { moodApp } from "../vera/test/mood-app.mjs";
+import { statsAnswers } from "./android-lab-stats.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -46,6 +48,7 @@ export async function pluginAnswers() {
   return {
     from: "home.json",
     settings: settingsList(),
+    stats: statsAnswers(),
     dx: {
       ...Object.fromEntries(await Promise.all(["movie", "series", "all"].map(async (type) => [`phone.veraSearchConfig ${type}`, await search.config(type)]))),
       "phone.veraMoodsState": await search.moodsState(),

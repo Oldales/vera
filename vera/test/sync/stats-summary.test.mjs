@@ -49,7 +49,7 @@ function device(nowIso, { getState, watchStats = true } = {}) {
   const stats = vm.runInNewContext(source.slice(a, b + 5) + '\nstats', ctx);
   stats.load();
   // the phone app's phone.stats, over this device's stats
-  const p = source.indexOf('      stats(opts) {');
+  const p = source.indexOf('      stats() {\n        if (!settings.watchStats) return null;');
   const q = source.indexOf('\n      },\n', p);
   assert.ok(p >= 0 && q > p, 'phone.stats is in the plugin');
   ctx.stats = stats;
@@ -102,16 +102,11 @@ test('early January with nothing from last year shows this year', { skip }, () =
   assert.deepEqual([...s.top.map((t) => t.id)], [dune.id]);
 });
 
-test('the week starts on the day given, Monday when none is', { skip }, () => {
-  // Sunday December 20 2026: 1 h each on Mon 14 … Sun 20
+test('a week starts on Monday, also on a Sunday', { skip }, () => {
+  // Sunday December 20 2026: 1 h each on Sun 13 … Sun 20
   const { stats } = device('2026-12-20T20:00:00');
-  for (let day = 14; day <= 20; day++) stats.data.days[key(new Date(2026, 11, day))] = 3600;
-  const week = (opts) => stats.summary(opts).tiles[1][1] / 3600;
-  assert.equal(week(), 7);
-  assert.equal(week({ weekStart: 1 }), 7);
-  assert.equal(week({ weekStart: 0 }), 1); // a Sunday-start week began today
-  assert.equal(week({ weekStart: 6 }), 2); // Saturday and Sunday
-  assert.equal(week({ weekStart: 9 }), 7); // (out of range: Monday)
+  for (let day = 13; day <= 20; day++) stats.data.days[key(new Date(2026, 11, day))] = 3600;
+  assert.equal(stats.summary().tiles[1][1] / 3600, 7);
 });
 
 test('time counted while the title is looked up goes to it once it is known', { skip }, async () => {
@@ -144,18 +139,17 @@ test('time from a title left before it was known goes to no other title', { skip
   assert.equal(stats.data.titles['tt-b'].s, 4);
 });
 
-test('phone.stats: off is { off: true } for the Android app and null for the iPhone app', { skip }, () => {
+test('phone.stats: null when Watch stats is off', { skip }, () => {
   const { phone, settings } = device('2026-12-16T21:00:00', { watchStats: false });
-  assert.deepEqual(JSON.parse(JSON.stringify(phone.stats({ v: 2, weekStart: 0 }))), { off: true });
   assert.equal(phone.stats(), null);
   settings.watchStats = true;
-  assert.equal(phone.stats({ v: 2 }).off, undefined);
+  assert.equal(phone.stats().year, '2026');
 });
 
 test('phone.stats: the year tile says This year, and titles watched come from the stats', { skip }, () => {
   const { stats, phone } = device('2027-01-02T10:00:00');
   year2026(stats);
-  const x = phone.stats({ v: 2, weekStart: 0 });
+  const x = phone.stats();
   assert.equal(x.year, '2026');
   assert.deepEqual([...x.tiles.map((t) => t.label)], ['Today', 'This week', 'This month', 'This year']);
   assert.deepEqual({ ...x.watched }, { movies: 1, series: 1, all: 2 });

@@ -2,6 +2,7 @@ package com.notdxbi.dxbi.tv.tvui
 
 import com.notdxbi.dxbi.tv.phone.ui.settings.Profile
 import com.notdxbi.dxbi.tv.tvui.me.TvMeEntry
+import com.notdxbi.dxbi.tv.phone.ui.StatsAnswers
 import com.notdxbi.dxbi.tv.tvui.me.tvMeEntries
 import com.notdxbi.dxbi.tv.tvui.me.tvMeStatsSub
 import com.notdxbi.dxbi.tv.tvui.me.tvMeUpdateSub
@@ -71,16 +72,16 @@ class TvMeRulesTest {
 
     @Test
     fun `stats subtitle formats last 30 days and hides off or zero`() {
+        fun page(vararg seconds: Int, off: Boolean = false) = StatsAnswers.page(
+            JSONObject().put("v", 3).put("off", off).put("totals", JSONObject()).put(
+                "chart",
+                JSONObject().put("days", JSONArray().also { days -> seconds.forEachIndexed { i, sec -> days.put(JSONObject().put("day", "2026-12-2$i").put("seconds", sec)) } }),
+            ).toString(),
+            1,
+        )!!
         assertNull(tvMeStatsSub(null))
-        assertNull(tvMeStatsSub(JSONObject().put("off", true)))
-        assertNull(tvMeStatsSub(JSONObject().put("days", JSONArray().put(JSONObject().put("day", "2026-12-23").put("sec", 0)))))
-
-        val json = JSONObject().put(
-            "days",
-            JSONArray()
-                .put(JSONObject().put("day", "2026-12-22").put("sec", 3600 * 20))
-                .put(JSONObject().put("day", "2026-12-23").put("sec", 3600 * 6 + 60 * 14)),
-        )
-        assertEquals("26h 14m in the last 30 days", tvMeStatsSub(json))
+        assertNull(tvMeStatsSub(page(3600, off = true)))
+        assertNull(tvMeStatsSub(page(0)))
+        assertEquals("26h\u00A014m in the last 30 days", tvMeStatsSub(page(3600 * 20, 3600 * 6 + 60 * 14)))
     }
 }

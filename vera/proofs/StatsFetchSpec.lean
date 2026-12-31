@@ -6,7 +6,8 @@
 
   1. The queue: `canStart`, one step per event. `starts` holds the start times, newest first, and must be saved.
   2. Limits: they hold in every state the queue can reach, whatever the clock does.
-  3. It never gets stuck, and its history can be cut to the last minute.
+  3. It never gets stuck, and its history can be cut to the last minute. What someone waits for (a line just played, a
+     page) goes ahead of what can take its time (import, re-classify).
   4. What breaks it: a history lost on a page reload.
 
   Check with:
@@ -24,7 +25,7 @@ def maxPerMinute : Nat := 30
 def minute : Nat := 60000          -- ms
 
 structure State where
-  waiting : List Nat               -- jobs, first in first out
+  waiting : List Nat               -- jobs, the first one is next
   inFlight : Nat
   starts : List Nat                -- start times, newest first
   loading : Bool                   -- Home or Search is loading
@@ -38,13 +39,13 @@ def canStart (s : State) (now : Nat) : Bool :=
     decide ((recent now s.starts).length < maxPerMinute)
 
 inductive Event where
-  | add (job : Nat)
+  | add (job at_ : Nat)            -- wherever it is put in the line (section 3)
   | pump (now : Nat)               -- try to start the first waiting job
   | finished                       -- an answer, an error or a timeout
   | loading (on : Bool)
 
 def step (s : State) : Event → State
-  | .add j => { s with waiting := s.waiting ++ [j] }
+  | .add j n => { s with waiting := s.waiting.take n ++ j :: s.waiting.drop n }
   | .pump now =>
     if canStart s now then
       { s with waiting := s.waiting.tail, inFlight := s.inFlight + 1, starts := now :: s.starts }
@@ -101,7 +102,7 @@ structure Good (s : State) : Prop where
 
 theorem step_good (s : State) (e : Event) (h : Good s) : Good (step s e) := by
   cases e with
-  | add j => exact ⟨h.1, h.2⟩
+  | add j n => exact ⟨h.1, h.2⟩
   | loading on => exact ⟨h.1, h.2⟩
   | finished => exact ⟨by have := h.1; simp only [step]; omega, h.2⟩
   | pump now =>
@@ -139,7 +140,7 @@ theorem nothing_starts_all_through_loading (es : List Event) (s : State) (h : s.
     rw [ih (step s e) ?_ fun x hx => he x (List.mem_cons_of_mem _ hx)]
     · exact nothing_starts_while_loading s h e
     · cases e with
-      | add j => exact h
+      | add j n => exact h
       | finished => exact h
       | pump now => simp [step, canStart, h]
       | loading on =>
@@ -177,11 +178,67 @@ theorem old_starts_can_go (now later : Nat) (ts : List Nat) (h : now ≤ later) 
     simp [hl, this]
   · simp [hl]
 
+/-- A job and whether someone waits for it. Such a job goes behind the others like it, ahead of all the rest. -/
+def place (j : Nat × Bool) (w : List (Nat × Bool)) : Nat := if j.2 then (w.filter (·.2)).length else w.length
+
+def put (j : Nat × Bool) (w : List (Nat × Bool)) : List (Nat × Bool) := w.take (place j w) ++ j :: w.drop (place j w)
+
+def InOrder (w : List (Nat × Bool)) : Prop := w = w.filter (·.2) ++ w.filter (!·.2)
+
+theorem put_soon (j : Nat) (w : List (Nat × Bool)) (h : InOrder w) :
+    put (j, true) w = (w.filter (·.2) ++ [(j, true)]) ++ w.filter (!·.2) := by
+  unfold put place
+  simp only [ite_true]
+  have h1 : w.take (w.filter (·.2)).length = w.filter (·.2) := by
+    conv => lhs; rw [h]
+    simp
+  have h2 : w.drop (w.filter (·.2)).length = w.filter (!·.2) := by
+    conv => lhs; rw [h]
+    simp
+  rw [h1, h2]; simp
+
+theorem put_later (j : Nat) (w : List (Nat × Bool)) : put (j, false) w = w ++ [(j, false)] := by
+  simp [put, place]
+
+/-- First come first served among each kind, and nothing that can wait is ever ahead of what can't. -/
+theorem put_in_order (j : Nat × Bool) (w : List (Nat × Bool)) (h : InOrder w) : InOrder (put j w) := by
+  obtain ⟨j, soon⟩ := j
+  cases soon with
+  | true =>
+    rw [put_soon j w h]; unfold InOrder
+    have none : w.filter (fun _ => false) = [] := by simp [List.filter_eq_nil_iff]
+    simp [List.filter_append, List.filter_filter, none]
+  | false =>
+    rw [put_later]; unfold InOrder
+    conv => lhs; rw [h]
+    simp [List.filter_append]
+
+theorem tail_in_order (w : List (Nat × Bool)) (h : InOrder w) : InOrder w.tail := by
+  unfold InOrder at *
+  cases w with
+  | nil => rfl
+  | cons j ts =>
+    obtain ⟨j, soon⟩ := j
+    cases soon with
+    | true => simpa using h
+    | false =>
+      have hall : ts.filter (·.2) = [] := by
+        cases hf : ts.filter (·.2) with
+        | nil => rfl
+        | cons a as =>
+          have ha : a ∈ ts.filter (·.2) := by simp [hf]
+          have hp : a.2 = true := (List.mem_filter.mp ha).2
+          simp [hf] at h
+          have := h.1
+          rw [← this] at hp; simp at hp
+      simp [hall] at h ⊢
+      exact h
+
 -- ---------------------------------------------------------------------------
 -- 4. What breaks it
 -- ---------------------------------------------------------------------------
 
-def burst (from_ n : Nat) : List Event := (List.range n).flatMap fun i => [.add i, .pump (from_ + i), .finished]
+def burst (from_ n : Nat) : List Event := (List.range n).flatMap fun i => [.add i i, .pump (from_ + i), .finished]
 
 /-- 40 quick jobs: 30 start, 10 wait. -/
 example : (run (burst 0 40)).starts.length = 30 ∧ (run (burst 0 40)).waiting.length = 10 := by decide +kernel

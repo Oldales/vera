@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv.phone.ui.settings
 
+import com.notdxbi.dxbi.tv.phone.ui.deleteHistoryError
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -95,6 +96,8 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
     var deleteError by remember(viewer) { mutableStateOf("") }
     var deleteDone by remember(viewer) { mutableStateOf("") }
     var deleteBusy by remember(viewer) { mutableStateOf(false) }
+    var historyError by remember(viewer) { mutableStateOf("") }
+    var historyBusy by remember(viewer) { mutableStateOf(false) }
     var syncServerLoading by remember(viewer) { mutableStateOf(false) }
     var syncServerEdited by remember(viewer) { mutableStateOf(false) }
     val syncServerLoadSeq = remember(viewer) { java.util.concurrent.atomic.AtomicInteger() }
@@ -241,6 +244,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
         key == "go.syncServer" -> Setting(key, "link", "Sync server",
             "Use the built-in default, enter your own https:// self-hosted sync server, or turn Cloud sync off for local-only use.",
             "", emptyList(), null)
+        key == "go.deleteHistory" -> Setting(key, "link", "Delete all history", "Start your stats and History again for this profile.", "", emptyList(), null)
         key == "go.deleteData" -> Setting(key, "link", "Delete my data", "Deletes everything the sync server keeps for your Stremio account.", "", emptyList(), null)
         key == "go.syncVault" -> Setting(key, "link", "Encrypted API-key sync", "Use the same recovery key on each device. Keep a safe copy; Cloudflare never receives it.", "", emptyList(), vaultConfigured)
         key == "go.server" -> Setting(key, "link", "Streaming server",
@@ -340,6 +344,10 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                         if (syncServerLoadSeq.get() == seq) syncServerLoading = false
                     }
                 }
+            }
+            "go.deleteHistory" -> {
+                sheet = s.key
+                historyError = ""
             }
             "go.deleteData" -> {
                 sheet = s.key
@@ -582,6 +590,24 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                     onDismiss = close,
                 ) { url -> settings.setStremio("streamingServerUrl", url.trim()); sheet = null }
             }
+            open.key == "go.deleteHistory" -> DeleteHistorySheet(
+                error = historyError,
+                busy = historyBusy,
+                onDismiss = { if (!historyBusy) sheet = null },
+                onDelete = {
+                    historyBusy = true
+                    historyError = ""
+                    scope.launch {
+                        val answer = stremio.veraStatsDeleteAll("{}", viewer)
+                        historyBusy = false
+                        historyError = deleteHistoryError(answer)
+                        if (historyError.isEmpty()) {
+                            sheet = null
+                            VeraNotice.say(context, "History deleted")
+                        }
+                    }
+                },
+            )
             open.key == "go.deleteData" -> DeleteDataDialog(
                 text = deleteText,
                 error = deleteError,

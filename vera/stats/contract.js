@@ -111,7 +111,10 @@
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
 //   How the Worker keeps it, and why a pull is the way it is: vera/sync/diary.sql, DiaryStoreSpec.
 //   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq?, line? }], prev, quota: "ok" | "full" }
-//                                           status "accepted" | "rejected" (reason: REJECT) | "full" (LINES). Only a line
+//                                           status "accepted" | "rejected" (reason: REJECT) | "full" (LINES, PART_LINES) |
+//                                           "later": nothing was done with it, because the request had enough to open; send
+//                                           it again as it is. The lines of at least one part are always done, so sending
+//                                           the rest again comes to an end. Only a line
 //                                           that is new to the Worker can be full; a tombstone still goes in until twice
 //                                           LINES. A session write to a deleted line is "accepted" and changes nothing. viewer is the id the line was made under,
 //                                           merged away or not: that id's own deletedAt is the one it is checked against.
@@ -208,13 +211,14 @@
 // BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone). Frozen with the approved mockups; the expected
 // answers for their sample diary are vera/test/fixtures/stats-answers.json, and what that can't show is in
 // vera/test/stats/answers-rules.test.mjs. null: it failed, and the page offers Try again.
-//   title    { id, type, name }: the title's id, the merged show's for a split series, and then its name, seasons and
-//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id
+//   title    { id, type, name, poster? }: the title's id, the merged show's for a split series, and then its name, seasons and
+//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id; poster is its address when the
+//            id isn't "tt…" and it is known by now (gather.js)
 //   day      "YYYY-MM-DD" on this device's clock, as a line's day. Times are ms, durations whole seconds
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
 //   episodes counted as different ones are those with another videoOf (below), never just another season and episode: a
-//            split's episode that the merged show doesn't have keeps its own numbers, and those can be another one's there
+//            split's episode that the merged show doesn't have has neither
 //   estimated: true    some of it is from before the diary, an import or an old total, so the page says "about". Of a person:
 //            one of the titles is. Left out otherwise, as every "?" field
 //   order    equal ones in a list go by name, compared as plain text (a < b, not localeCompare), then by id
@@ -248,7 +252,7 @@
 //     habits       { hours: [24], weekdays: [7], binge?, again }, in seconds, of lines only. weekdays starts at weekStart, and a
 //                  line's weekday is its day's. hours: its seconds counted on from its start, as if it was never paused
 //       binge      { id, day, episodes, seconds }: the most episodes of one show in one run, 3 or more. A run: its lines of
-//                  one day, finished or not, each starting less than 30 minutes after the one before ended. episodes: the
+//                  one day, finished or not, each starting less than 30 minutes after all those before it ended. episodes: the
 //                  different ones; seconds: of all its lines. Of equal runs the first
 //       again      [id]: films finished more than once, in any year, the last time in this one. Oldest last time first
 //     dropped      [{ ...title, last, seconds }] for a film, [{ ...title, last, watched, aired }] for a show, newest first, in
@@ -267,7 +271,8 @@
 //       opinion    the newest one given on these lines, left out when that is a clear: the thumb. rating: the title's own now,
 //                  "like", "dislike" or ""; null: it can't have one here (a Kids viewer, or an id that isn't "tt…"), and then
 //                  there's no opinion
-//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film
+//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film, and
+//                  for an episode of a split that the merged show doesn't have
 //     days         { day: seconds } for the days in rows, the whole day, also when its rows go on in the next answer
 //     next         "" when there is no more. Only this file's callers read it as anything but a text to hand back
 //     watches      how many lines Delete all would delete: every one with a start, also what the filters leave out
@@ -276,31 +281,37 @@
 //     hidden       [title], the ids in statsHidden, by name, but none that another filter leaves out (api.js): an 18+ title's name
 //                  isn't here with 18+ off. One for each show, also when two of its ids are stored.
 //                  Only the id is stored: one that nothing here knows has name "" and type "movie",
-//                  because phone.veraKeep drops a title without a type and then it could never be shown again. A Kids viewer
-//                  doesn't get such a one: nothing can judge it
+//                  because phone.veraKeep drops a title without a type and then it could never be shown again. With 18+ off,
+//                  and for a Kids viewer, such a one isn't here: nothing can judge it, and its id leads to a picture
 //   statsStory({ year })
-//     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from STORY_FROM
-//                  of that year to STORY_TO of the next, both days too.
-//     titles       [title], each one the slides name by id. Not ready: both lists are empty. As in statsV3 the page leaves out
-//                  an id that isn't here; the numbers stay
-//     slides       in this order; one with nothing to say is left out. Lists of ids are cut at the number given here
-//       { kind: "cover", titles: 16 }                                    the top titles
-//       { kind: "total", seconds, films, episodes, days: { day: seconds } }      old days too, so days add up to seconds
-//       { kind: "top", titles: [{ id, count, seconds }] }                five
-//       { kind: "people", actor?, director? }                            each { name, seconds, count, titles: 5 }, count: of all
-//       { kind: "decade", decade, films, titles: 8, decades }            the one with the most films, the newest of equals
-//       { kind: "binge", id, day, start, end, seconds, episodes: [{ season, episode }] }     each episode once
-//       { kind: "streak", days: [{ day, seconds }], titles: [id] }       3 days or more, all in that year; of equal ones the
-//                                                                        first. titles: in the order they were first played in it,
-//                                                                        [] when it is all old days
-//       { kind: "liked", count, titles: 16, genre?: { name, count } }    genre: the one most of them have. An opinion doesn't
-//                                                                        know a title's genres, its other rows do
+//     { year, ready, titles, plays, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from
+//                  STORY_FROM of that year to STORY_TO of the next, both days too.
+//     titles       [{ ...title, year?, genres? }], each one that was played that year, most seconds first, and the one of "changed".
+//                  Not ready: the three lists are empty. As in statsV3 the page leaves out an id that isn't here; the numbers stay
+//     plays        [{ id, start, seconds, finished?, season?, episode? }], every line of that year, oldest first: the slides are
+//                  drawn out of them
+//     slides       in this order; one with nothing to say is left out
+//       { kind: "year", watches }                                        how many lines
+//       { kind: "hours", seconds }                                       as totals: old days too, so plays can be less
+//       { kind: "week", weekday, films, of, odd?: { id, weekday } }      weekday: 0 is Monday, the one with the most finished films
+//                                                                        (the first of equals), of all of them; odd: the only one that
+//                                                                        was on another day. 5 films or more
+//       { kind: "clock", hour, latest: { id, end } }                     hour: the one most lines start in. latest: the line that ended
+//                                                                        latest in a night, and a night lasts until five
+//       { kind: "top", id, count, seconds }                              as in topTitles
+//       { kind: "binge", id, day, start, end, seconds, episodes: [{ season, episode, start }] }     each episode once, its first start
+//       { kind: "genres", genres: [{ name, seconds, titles }] }          the page's five; titles: how many
+//       { kind: "oldest", id, year }                                     of two finished films or more, when it is 2 years old or older;
+//                                                                        of one year the one played last
 //       { kind: "changed", id, opinions: [{ day, opinion }, { day, opinion }] }
 //                  The last change between like and dislike of one title, the new one given in that year: what it was and what it
 //                  became, each with the day it was first given. The same opinion again, or a clear in between, is no change
 //                  (WatchDiarySpec, turns): every opinion is saved twice, on the title and on a line. Not for a title whose
 //                  newest opinion of that year is a clear. Of more titles the latest change
-//       { kind: "closing", seconds, titles: 5, actor?, director?, binge? }   names, and the number of episodes
+//       { kind: "left", id, watched, aired, last }                       of dropped's shows the one with the most watched, 2 or more
+//       { kind: "actor", name, seconds, count, titles: 5 }               people's first, with 2 titles or more
+//       { kind: "director", name, count, titles: 8 }                     of people's the one with the most films, 3 or more; only films
+//       { kind: "end", seconds, films, episodes }                        as totals
 //   statsDecadeTitles({ decade })
 //     { items, seen }                      items: [{ ...title, year }], not seen yet, best rated first. seen: [title],
 //                                          that decade's films in "all", most seconds first
@@ -326,6 +337,7 @@ export const veraDiaryContract = (() => {
                                           // new ones go in until twice that too, or a Delete all would leave no room yet
     SIDE_ROWS: 500,                       // aliases, viewer records and markers together; a Delete all: twice that
     PARTS: 32,                            // the Worker's rows for an account's lines (partOf)
+    PART_LINES: 1500,                     // … and so many in one: LINES divides over them, but a row can't pass 2 MB
     RECENT_LINES: 60,                     // … and about as many as it keeps by themselves, the ones changed last
     IMPORT_TITLES: 300,                   // per run
     HIDDEN_TITLES: 2000,                  // statsHidden:<viewer>: refuses a new hide; merging two lists may go over it
@@ -353,7 +365,8 @@ export const veraDiaryContract = (() => {
   const SOURCES = Object.freeze(["vera", "estimated", "opinion"]);
   const OPINIONS = Object.freeze(["like", "dislike", ""]);
   const CLASSES = Object.freeze(["clean", "adult", "legacy"]);
-  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device)
+  // removed: the import was taken away (Remove), so what another device was still adding goes there too. cutover: per device
+  const MARKERS = Object.freeze({ IMPORT: "import", REMOVED: "removed", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: The apps don't set it: legacy.js, veraCutover, keeps it with the old stats)
   const VIEWER_STATES = Object.freeze(["hidden", "restored", "deleted"]);
   const OPS = Object.freeze(["upload", "pull", "deleteAll", "rekeyViewer", "hideViewer", "restoreViewer", "mark"]);
   const REJECT = Object.freeze({

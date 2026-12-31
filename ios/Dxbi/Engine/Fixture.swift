@@ -80,6 +80,7 @@ final class VeraFixture {
         // (Stremio.swift listens once it has made the page: not before this turn is over)
         Task { @MainActor in
             send("ctx")
+            if let addons = states.object("addons") { page.onAddons?(addons) }
             if ready { page.onReady?() }
         }
     }

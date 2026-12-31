@@ -1024,7 +1024,7 @@ class PlayerActivity : AppCompatActivity() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 // Vera: a retry with no picture (audio only) has played once it plays (round 6 review)
                 if (isPlaying && !veraRendered && exo.videoFormat == null && exo.currentTracks.groups.none { it.type == C.TRACK_TYPE_VIDEO } && stream.optBoolean("veraLogRetry")) onRenderedFirstFrame()
-                if (!BuildConfig.PHONE_UI && PlaybackBus.player === this@PlayerActivity) PlaybackBus.playing(isPlaying)
+                if (PlaybackBus.player === this@PlayerActivity) PlaybackBus.playing(isPlaying)
                 extras?.changed()
                 playing = isPlaying
                 subtitleLayer?.moved()

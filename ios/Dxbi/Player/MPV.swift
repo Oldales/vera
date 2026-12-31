@@ -124,7 +124,7 @@ final class MPV {
         set("cache", "yes")
         set("demuxer-max-bytes", "150MiB")
         set("demuxer-max-back-bytes", "50MiB")
-        set("network-timeout", "30")
+        set("network-timeout", Self.networkLimit)
         set("user-agent", "Mozilla/5.0 dx.bi")
         set("sub-ass-override", "scale")
         // GnuTLS in MPVKit has no access to iOS's system trust store; verify HTTPS against the bundled Mozilla CA roots.
@@ -432,6 +432,37 @@ final class MPV {
         command(["sub-add", path, start ? "select" : "auto", title, lang], wait: false)
     }
 
+    /** A borrowed audio stream served locally on loopback (`BorrowServer`: never an external URL, so mpv's
+        `http-header-fields` never leave this device). */
+    func addAudio(_ url: String, title: String, lang: String, select: Bool = true) {
+        guard url.hasPrefix("http://127.0.0.1:") else { return }
+        let args = ["audio-add", url, select ? "select" : "auto", title, lang]
+        // Our own server says nothing while its sound rests during a pause, and mpv would give up on it after a few
+        // time limits: the sound would end there. A stream keeps the limit it started with, so it's off just for this
+        // opening, until mpv answers (`MPV_EVENT_COMMAND_REPLY`).
+        control.async { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            self.opening += 1
+            mpv_set_property_string(handle, "network-timeout", "0")
+            if Self.withCArgs(args, { mpv_command_async(handle, Self.audioAdded, &$0) }) < 0 { self.audioOpened() }
+        }
+    }
+
+    private static let networkLimit = "30"
+    private static let audioAdded: UInt64 = 1
+    /** The borrowed sounds mpv is opening right now (on `control`) */
+    private var opening = 0
+
+    private func audioOpened() {
+        opening -= 1
+        guard opening == 0, let handle else { return }
+        mpv_set_property_string(handle, "network-timeout", Self.networkLimit)
+    }
+
+    func removeAudio(_ id: Int) {
+        command(["audio-remove", String(id)], wait: false)
+    }
+
     // (shown at once: the button doesn't wait for mpv to say so)
     func play() { beforePlay?(); paused = false; property("pause", "no"); onChange?() }
     func pause() { paused = true; property("pause", "yes"); onChange?() }
@@ -451,7 +482,16 @@ final class MPV {
     /** Fit the screen, fill it (cropping the edges) or stretch to it */
     func gravity(_ g: AVLayerVideoGravity) { layer.videoGravity = g }
     func subtitleScale(_ scale: Double) { property("sub-scale", String(format: "%.2f", scale)) }
-    func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.2f", seconds)) }
+    func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.3f", seconds)) }
+    /** How fast the file's own times go by: for one made for a faster or a slower video */
+    func subtitleSpeed(_ rate: Double) { property("sub-speed", String(format: "%.6f", rate)) }
+    /** How many seconds are loaded ahead of what plays */
+    func loadedAhead(_ completion: @escaping @MainActor (Double) -> Void) {
+        control.async { [weak self] in
+            let seconds = Double(self?.string("demuxer-cache-duration") ?? "") ?? 0
+            Task { @MainActor in completion(seconds) }
+        }
+    }
     func subtitleMarginY(_ margin: Int) { property("sub-margin-y", String(max(0, margin))) }
     func audioFilter(_ filter: String) { property("af", filter) }
 
@@ -720,6 +760,8 @@ final class MPV {
                         self.logTracker.onEnd(ended: false, code: code, error: error ?? "it couldn't be opened")
                         self.logLock.unlock()
                     }
+                case MPV_EVENT_COMMAND_REPLY where event.reply_userdata == Self.audioAdded:
+                    self.control.async { [weak self] in self?.audioOpened() }
                 case MPV_EVENT_SHUTDOWN:
                     return
                 default:

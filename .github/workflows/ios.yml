@@ -15,6 +15,7 @@ on:
       - vera/bridge/contract.js
       - vera/build-bundles.mjs
       - tv/app/src/main/res/font/**
+      - tv/app/src/mobile/assets/speech.bin
 
 permissions:
   contents: read

@@ -14,18 +14,20 @@ internal class LumiPortrait(
     private val stage = LumiStageArt(look, 136f, 0f, 0f, 136f / widthDp, baseLine = 0f, body = body, glint = glint)
     private val glasses = look.hasGlasses
 
-    fun body(c: Canvas, p: LumiSpiralChoreo.Pose, calm: Boolean, softness: Float = 1f) =
-        stage.drawBodyPose(c, p, calm, softness)
+    /** [worn]: how far what it wears is on, 0..1 (a little more as it lands) */
+    fun body(c: Canvas, p: LumiSpiralChoreo.Pose, calm: Boolean, softness: Float = 1f, worn: Float = 1f) =
+        stage.drawBodyPose(c, p, calm, softness, worn)
 
     /** Origin between the eyes. The frames move with the whole face. */
     fun face(
         c: Canvas, p: LumiSpiralChoreo.Pose, settled: Float = 0f, concern: Float = 0f,
         curious: Boolean = false, eyeDx: Float = 0f, eyeDy: Float = 0f,
+        mood: LumiMoodFace? = null, play: LumiPlayFace? = null, worn: Float = 1f,
     ) = fromBelly(c) {
         stage.drawFacePose(
-            c, p.cheeks, p.lids, p.joy, p.wonder, p.gazeX, null, settled, concern, curious, eyeDx = eyeDx, eyeDy = eyeDy,
+            c, p.cheeks, p.lids, p.joy, p.wonder, p.gazeX, mood, settled, concern, curious, play = play, eyeDx = eyeDx, eyeDy = eyeDy,
         )
-        if (glasses) stage.drawGlasses(c)
+        if (glasses && worn > 0f) stage.drawGlasses(c, worn)
     }
 
     fun cheerGlasses(c: Canvas) {

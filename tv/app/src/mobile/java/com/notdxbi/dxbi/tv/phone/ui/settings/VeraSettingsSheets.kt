@@ -14,6 +14,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraAppIcon
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.getValue
@@ -49,14 +50,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,7 +94,9 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSheetHandle
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSwitch
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
+import com.notdxbi.dxbi.tv.phone.ui.StatsWords
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
+import kotlinx.coroutines.ensureActive
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 // ---------------------------------------------------------------------------------------------------
@@ -96,13 +104,34 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean? = null, closing: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    // (busy: a swipe, a tap beside it and Back leave it where it is. null: a sheet that never is)
+    val busyNow by rememberUpdatedState(busy == true)
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busyNow || it != SheetValue.Hidden })
+    val scope = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = sheet,
+        // (Material reads this once, from Android 13 on, and hides the sheet before it asks anyone: one that can be busy
+        // has a Back of its own)
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = busy == null),
         containerColor = Dx.Surface,
         dragHandle = { VeraSheetHandle() },
     ) {
+        // (its button can still be tapped while the sheet goes away: then it comes back, or nobody sees how that went)
+        LaunchedEffect(busy) { if (busy == true) sheet.show() }
+        // (one of its choices was taken: it slides away first, then [onDismiss])
+        LaunchedEffect(closing) {
+            if (!closing) return@LaunchedEffect
+            try {
+                sheet.hide()
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // (a finger on it stopped the slide: it goes all the same, unless the sheet itself is gone)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            }
+            onDismiss()
+        }
+        if (busy != null) BackHandler { if (!busy) scope.launch { sheet.hide() }.invokeOnCompletion { if (!sheet.isVisible) onDismiss() } }
         Column(Modifier.fillMaxWidth().imePadding().padding(bottom = VeraSpace.md), content = content)
     }
 }
@@ -559,6 +588,36 @@ internal fun VaultSheet(
     ) {
         Text("The old key stops working on every device. API keys saved on this phone are kept; any others have to be typed again. You then enter the new key on your other devices.")
     }
+}
+
+/** Delete all history: this profile's stats, on every device. It stays open until it's done. */
+@Composable
+internal fun DeleteHistorySheet(error: String, busy: Boolean, onDismiss: () -> Unit, what: String = StatsWords.deleteEverything(null), onDelete: () -> Unit) {
+    SettingSheet(onDismiss, busy) {
+        // (large text: the buttons stay in reach)
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = VeraSpace.sm)) {
+            Text("Delete all history?", color = Dx.Text, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+            for (words in listOf(
+                what,
+                "Your Stremio library and Continue Watching stay as they are. This can't be undone.",
+            )) Text(words, color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 10.dp))
+            if (error.isNotEmpty()) Text(error, color = VeraTokens.DestructiveSoft, style = LineStyle, modifier = Modifier.padding(top = 10.dp))
+            Spacer(Modifier.height(10.dp))
+            WideSheetButton(if (busy) "Deleting…" else "Delete all history", VeraTokens.DestructiveFill, androidx.compose.ui.graphics.Color.White, !busy, onDelete)
+            WideSheetButton("Cancel", VeraTokens.ButtonRaised, Dx.Text, !busy, onDismiss)
+        }
+    }
+}
+
+/** A button over the sheet's whole width, for a question with one serious answer */
+@Composable
+private fun WideSheetButton(label: String, fill: androidx.compose.ui.graphics.Color, ink: androidx.compose.ui.graphics.Color, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.padding(top = 10.dp).fillMaxWidth().heightIn(min = 48.dp).veraPress(0.982f, enabled = enabled).graphicsLayer { alpha = if (enabled) 1f else .45f }
+            .clip(RoundedCornerShape(10.dp)).background(fill).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = VeraSpace.lg, vertical = VeraSpace.sm),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, color = ink, style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)) }
 }
 
 /** Delete my data: what goes, then what happened. It stays open while the server is asked. */

@@ -147,15 +147,21 @@ enum NetGuard {
         return false
     }
 
+    /** What looking up a name says */
+    enum Place { case web, own, unknown }
+
     /**
      * Whether [host] is this phone, or anything on its own network, looked up as a connection would. A name that can't be
      * looked up counts as one. Slow (DNS): never on the main thread
      */
-    static func isPrivateHost(_ host: String) -> Bool {
+    static func isPrivateHost(_ host: String) -> Bool { place(host) != .web }
+
+    /** [isPrivateHost], telling apart a name that can't be looked up now, as without a connection */
+    static func place(_ host: String) -> Place {
         var h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")).lowercased()
         if let zone = h.firstIndex(of: "%") { h = String(h[..<zone]) }
         while h.hasSuffix(".") { h.removeLast() }
-        if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return true }
+        if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") { return .own }
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         #if canImport(Glibc)
@@ -164,7 +170,7 @@ enum NetGuard {
         hints.ai_socktype = SOCK_STREAM
         #endif
         var found: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(h, nil, &hints, &found) == 0, let first = found else { return true }
+        guard getaddrinfo(h, nil, &hints, &found) == 0, let first = found else { return .unknown }
         defer { freeaddrinfo(first) }
         var next: UnsafeMutablePointer<addrinfo>? = first
         while let info = next?.pointee {
@@ -172,13 +178,13 @@ enum NetGuard {
             guard let address = info.ai_addr else { continue }
             let raw = UnsafeRawPointer(address)
             if info.ai_family == AF_INET, Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in>.size {
-                if isPrivate(v4: UInt32(bigEndian: raw.loadUnaligned(as: sockaddr_in.self).sin_addr.s_addr)) { return true }
+                if isPrivate(v4: UInt32(bigEndian: raw.loadUnaligned(as: sockaddr_in.self).sin_addr.s_addr)) { return .own }
             } else if info.ai_family == AF_INET6, Int(info.ai_addrlen) >= MemoryLayout<sockaddr_in6>.size {
                 let bytes = withUnsafeBytes(of: raw.loadUnaligned(as: sockaddr_in6.self).sin6_addr) { Array($0) }
-                if isPrivate(v6: bytes) { return true }
+                if isPrivate(v6: bytes) { return .own }
             }
         }
-        return false
+        return .web
     }
 
     /** [isPrivateHost], off the caller's thread */
@@ -277,6 +283,8 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var limit: Int
         var blockPrivate = false
         var seconds: Double = 15
+        /** Never over mobile data, a hotspot or with Low Data Mode on, not even for the moment it takes to notice the change */
+        var freeOnly = false
     }
 
     struct Answer {
@@ -288,6 +296,8 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         var disposition: String?
         /** Empty unless the status is a good one (200-299) */
         var data = Data()
+        /** Which part of the whole this is, as the server says it (`Content-Range`) */
+        var range: String?
     }
 
     private let rules: Rules
@@ -326,6 +336,10 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = rules.seconds
         config.timeoutIntervalForResource = rules.seconds
+        #if canImport(Darwin)
+        config.allowsExpensiveNetworkAccess = !rules.freeOnly
+        config.allowsConstrainedNetworkAccess = !rules.freeOnly
+        #endif
         // (what mpv calls itself: MPV.swift)
         config.httpAdditionalHeaders = ["User-Agent": "Mozilla/5.0 dx.bi"]
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
@@ -394,7 +408,10 @@ final class NetLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             completionHandler(.cancel)
             return finish(.failure(NetGuard.Stop.notWeb))
         }
-        let head = Answer(status: http.statusCode, url: url, disposition: http.value(forHTTPHeaderField: "Content-Disposition"))
+        let head = Answer(
+            status: http.statusCode, url: url, disposition: http.value(forHTTPHeaderField: "Content-Disposition"),
+            range: http.value(forHTTPHeaderField: "Content-Range")
+        )
         guard rules.limit > 0, (200..<300).contains(http.statusCode) else {
             completionHandler(.cancel)
             return finish(.success(head))

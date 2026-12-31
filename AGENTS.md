@@ -66,11 +66,23 @@ Phone networking is an acyclic `VeraNet` graph over `CoalescedCache`; viewer cle
   (`VeraSettingsState`, `VeraTitleActions`, `VeraLibraryCategories`, `VeraStreamSort`, …). A page that takes the arrows for
   itself (a row picked up to move) uses `TvPlace(steer = …)`; a logo that must stay readable is a `TvReadableLogo`. TV Settings has
   its own list, `TV_SETTINGS_SECTIONS`: a row the phone adds by hand (`go.…`) has to be added there too.
+- **Native TV screens on the made-up account:** `./gradlew assembleTvLab -PveraNativeTv=true -PveraTvLab=true` builds
+  `com.oldales.vera.tvlab`, the phone lab's page and answers (`src/lab`) under the TV screens. For looking at a screen beside its
+  mockup; nothing builds or releases it. `adb shell setprop debug.vera.lab stats-empty` opens another of its accounts (`src/lab/assets`).
 - Code that `dxbi-tv.js` runs is shared by phone and TV: gate it `!== "desktop"`, never `=== "mobile"`. A name one
   target block uses from another must be in both blocks' destructured `const { … }` and fallback objects
   (`vera/test/platform/bundle-undef.test.mjs` lints every built file).
 - `vera/bridge/contract.js` is checked against Android `Bridge.kt` and iOS `Page.swift`. Playback handoff runs over the
   single `vera/bridge/playback-session.js` state machine.
+- **The watch diary** (`vera/stats/`, `WatchDiarySpec.lean`) keeps a line for every playback of five minutes or more, on the
+  device first (`store.js`: IndexedDB, one per account) and along with `/sync` (`sync.js`, never a timer of its own). A player only
+  tells `vera/bridge/playback/diary.js`: started, progress, closed, with the time it really played (`veraNativePlayedMs`).
+  Every other rule (`contract.js` has them) sits in `rows.js`, `recorder.js` and `plays.js`. Each file gets `(host, parts)` from
+  `vera/stats/manifest.mjs`, which also says where it goes in the plugin; read a host value when it's used, never while the
+  plugin loads. Only a line whose title and stream are known not to be 18+ leaves the device. `import.js` makes estimated lines
+  from the Stremio library, once per viewer (its markers are on the server too); `summary.js`, `history.js` and `story.js` only count
+  what they're given, with no clock or network of their own. The old numbers (`legacy.js`) go on
+  beside it: *Your stats* on Windows, the web TV app and the iPhone still shows those (`statsPanel`, `phone.stats`).
 - **A playback belongs to its viewer:** Stremio's core changes profile before Vera's viewer does, so each write from the page
   (place, "watched") asks `mayWrite` (`vera/bridge/playback.js`) or `veraMarker` (`vera/bridge/engine-rpc.js`) right before
   it, after the last `await`. That answer is there at once: the write is dropped only when the core is known to be on
@@ -175,7 +187,7 @@ Always check a phone change in the running app: some crashes only show up there.
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
 `AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `BorrowPiecesSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
-`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
+`WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvStatsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, `StatsHeldSpec`, `StorySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
 
 ## Stream safety
@@ -207,9 +219,28 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 ## Android notes
 
+- **Your stats and History** (phone: `mobile/.../phone/ui/stats/`, routes in `StatsRoutes.kt`): one `StatsModel` (`main`), kept with Your stats on
+  the back stack, asks the page (`phone.statsV3`, `phone.statsHistory`, …: shapes in `vera/stats/contract.js`). Reading an answer and
+  every sentence are plain functions in `main/` that the iPhone runs too (`VeraStatsAnswer.kt`, `VeraStatsLines.kt`). A delete or Hide
+  is off the page at once and sent only when its Undo has gone, or the page is left (`VeraStatsHeld.kt`, `StatsHeldSpec.lean`,
+  `VeraNotice.offer(onGone = …)`): the server never takes a delete back. The pages take the time from `VeraLab.now`, so the lab's
+  pictures stay the same every day; its made-up numbers are the approved sample (`tools/android-lab-stats.mjs`).
+  On native TV the page is `tvui/stats/` with the same model, sentences and answers; which month the list is at, where the ring lands
+  and what Back does is `TvStatsRules.kt` (`TvStatsSpec.lean`). A TV says things without an Undo button, so what's deleted or hidden
+  there turns into *Undo* in the menu it was done from, and is sent when that menu closes.
+- **The December story** (`mobile/.../phone/ui/story/`): the page says which slides there are (`vera/stats/story.js`, `phone.statsStory`),
+  `main/.../ui/VeraStory.kt` has their words, blocks and what a tap does (`StorySpec.lean`, `VeraStoryTest`), and the slides are drawn on a plain
+  canvas in units of 412 × 860. Each slide is a `StoryArt` (`StorySlides.kt`, `StoryEndSlides.kt`) that follows from the time alone: `move` says
+  where block `i` is at `t`, and `StoryScene` flies it there from the slide before. So nothing in there may remember a frame. The saved
+  picture is the same slide drawn on a bitmap at its `settled` moment, which is also what *Remove animations* shows and what the
+  lab's pictures are of. The slides about a title or a person take their two hues from its poster, always as calm
+  and as light as `StoryLook` says (`StoryColours.kt`, `StoryColoursTest`): use `ink` and `grounds()` there, not a colour of your own. A new slide needs its kind in `contract.js`, its words, its art and a step in `statsStory` of `ScreenTests.kt`. Lumi's outfit
+  for a slide is `LumiPart.wear`; the last slide always has the viewer's own. The emulator's software graphics crash on it at tablet size: start
+  that one with `-gpu host`.
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
   merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
-  the typed words through `Title.searchName`. Continue Watching resumes a split as saved; Library opens the merged show
+  the typed words through `Title.searchName`. The watch diary has the same rule in
+  `vera/stats/series-merge.js`: change both, `verdicts.json` has the answers of the two. Continue Watching resumes a split as saved; Library opens the merged show
   at the saved episode. Nothing is written to the account.
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
@@ -305,8 +336,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   other videos never pay for it. Dialogue never goes to libass: it keeps the
   viewer's look. The emulator is too slow to judge a sign's timing by; the ARM build there also can't see the font settings.
 - **Subtitles that sync themselves** (the phone's player and its casts, `SubtitleSyncSpec.lean`, how it works and its results in
-  [tv/README.md](tv/README.md)): `SyncSpeech`, `SyncEar`, `SyncMatch`, `SyncRules` and `SyncDirector` have nothing of Android in
-  them, `SubtitleSync.kt` joins them to the player. `VeraSubtitleLead` shows a file at Vera's timing: the renderer goes on
+  [tv/README.md](tv/README.md)): `SyncSpeech`, `SyncEar`, `SyncMatch`, `SyncRules`, `SyncDirector` and `SyncHearing` are in `main` and the
+  iPhone app runs them too (`front/Sync.kt`, [ios/README.md](ios/README.md)), `SubtitleSync.kt` joins them to Android's player. `VeraSubtitleLead` shows a file at Vera's timing: the renderer goes on
   reading its own track and what it draws is dropped, so a change needs no seek. What the viewer adds with − and + stays the
   player's own delay, on top. The numbers in `SyncMatch` were set by tests on real episodes: don't tune them on one video.
   It starts from `PhonePlayer`'s `listener`; the TV app has none, so nothing of it runs there.
@@ -548,7 +579,7 @@ the same so installed apps keep updating.
 - **Sync (`tools/profile-sync/`):** Cloudflare Worker + D1 for profiles, settings, moods, watch stats, Share your setup
   and encrypted key sync. Before changing sync request headers, body fields, D1 queries, or adding version/platform
   counts, read [tools/profile-sync/README.md](tools/profile-sync/README.md) (an account is one row of `sync_accounts` and a
-  save writes only that row: `SyncStoreSpec.lean`; the watch diary, not live yet, is packed into few rows: `DiaryStoreSpec.lean`; keep client requests CORS-simple via
+  save writes only that row: `SyncStoreSpec.lean`; the watch diary is packed into few rows: `DiaryStoreSpec.lean`; keep client requests CORS-simple via
   `text/plain` JSON body fields and keep any aggregate counts out of D1); what it stores is in [PRIVACY.md](PRIVACY.md).
 - **Catalog (`tools/catalog-builder/`, `tools/catalog-worker/`):** the multi-database catalog behind Browse, Highest
   Rated, Hidden Gems, Collections and vector Moods, plus daily static edge shards (`vera-catalog-static`,

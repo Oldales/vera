@@ -113,6 +113,32 @@ test("RecSys v3: time-decayed impression fatigue, explicit like/dislike, trailer
   reco.signals.clearSignalShares();
 });
 
+test("A saved like, dislike or clear is told once, with what the title has now", () => {
+  const clock = { t: Date.UTC(2026, 11, 20, 12) };
+  const { reco, storage } = makePlugin({ clock }), told = [];
+  reco.signals.setRatingListener((change) => { told.push(JSON.parse(JSON.stringify(change))); });
+  const note = (kind, more = {}) => { clock.t += 1000; return reco.signals.noteForYouSignal("v1", { kind, id: "tt711", type: "series", name: "Quiet Harbour", ...more }); };
+  const title = { id: "tt711", type: "series", name: "Quiet Harbour" };
+  for (const kind of ["rating", "ratingIgnored", "dwell", "trailer"]) note(kind, { ms: 9000 });
+  assert.deepEqual(told, [], "nothing else is a rating");
+  note("like");
+  note("clearLike", { name: "", type: "" });
+  note("dislike");
+  note("clearLike"); // (it has none: the dislike stays)
+  assert.deepEqual(told.map(({ viewer, kind, rating, title: about }) => [viewer, kind, rating, about]), [
+    ["v1", "like", "like", title], ["v1", "clearLike", "", title], ["v1", "dislike", "dislike", title], ["v1", "clearLike", "dislike", title],
+  ]);
+  assert.ok(told.every((one) => one.stamp <= clock.t && one.stamp > clock.t - 5000));
+  const kept = JSON.parse(storage.get("vera.forYouSignals")).byViewer["v1:p1"].tt711;
+  assert.equal(told[2].stamp, kept.dislikedAt);
+  // One that throws doesn't take the rating with it
+  reco.signals.setRatingListener(() => { throw new Error("no diary"); });
+  assert.deepEqual([note("like").ok, note("rating").rating], [true, "like"]);
+  reco.signals.setRatingListener(null);
+  assert.equal(note("dislike").ok, true);
+  reco.signals.clearSignalShares();
+});
+
 test("Post-watch rating reads use the active profile and ignored visits never feed For you", () => {
   const viewer = { id: "v1", stremioId: "p1", kids: false };
   const { veraSearch, reco, storeData, storage } = makePlugin({ viewer });

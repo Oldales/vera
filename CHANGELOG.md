@@ -38,6 +38,59 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Asks before it goes on with another stream (Android phone and TV):** when no copy can lend its sound, the player no longer closes by itself to go on with another
   stream. It says that only another stream has the language, and switches when that's tapped, or when the language is picked again
   (`BorrowedAudio.offer`, `BorrowAudioSpec.lean` section 5).
+- **Your year in slides (Android phone and tablet):** from December to 15 January, *Your stats* has a card that opens a story of
+  your year: up to 13 slides, drawn from everything you played. Every play is one block, and the same blocks build each slide: the
+  year itself, your hours as days without a break, your film night, the hour you press play, your top title, your biggest binge,
+  your genres, the oldest film, the title you changed your mind about, the show that's still waiting, and the actor and director
+  you saw most. A slide about one title or person takes its colours from the artwork. A slide with nothing to say is left out. Your own Lumi comes along and dresses up for a few of them. Tap to go
+  on, tap at the left to go back, and hold a slide to share it or save it as a picture. With *Remove animations* on, each slide
+  shows its last moment. It needs at least 10 things watched that year (`vera/stats/story.js`, `mobile/.../phone/ui/story/`,
+  `VeraStory.kt`, `StorySpec.lean`).
+- **First-time setup guide (iPhone and iPad):** ported the Android guided setup natively to SwiftUI (`UI/Setup/`):
+  checking playable stream addons (with *Use a Share setup code* and *Browse addons*), editing or adding profiles with
+  optional Kids age limits and parental PINs, optional free TMDB, TVDB and MDBList API keys (stored via Keychain), and
+  customising Lumi. Returning Vera accounts on a new iPhone or iPad see the one-step *Welcome back* summary with
+  *Review setup*; notices, What's new, and update offers wait until setup finishes; per-account completion keys are
+  SHA-256 hashed on disk; and *Profile → Setup guide* reopens it anytime (gated by the parental PIN on Kids profiles;
+  `SetupRules.swift`, `SetupStore.swift`, `SetupWizardView.swift`, `SetupWizardSpec.lean`).
+- **Your stats and History on TV (Vera TV Beta):** the same numbers as the phone's new page, made for the remote: the last 30 days as
+  bars you walk along (OK opens that day in History, Back returns to the bar), top titles, the ones you liked, people,
+  genres, films by decade, your moments and what you dropped, for this year, last year or all time. *History* has the months on the left
+  and the days on the right. Hold OK on a title or a line for *Hide from stats* and *Remove from history*, with Undo until the menu closes.
+  *Hidden from stats* brings titles back, and *Delete all history* is in Settings → Privacy & sync too. The old stats never
+  counted what the TV's own player played, so what you watched on a TV before this only counts as your library's estimates
+  (`tvui/stats/`, `TvStatsSpec.lean`).
+- **Your stats is a new page, with a History (Android phone and tablet):** this year, last year or all time: hours, films and
+  episodes, your streak, a chart of the last 30 days next to last year's, your top titles and the ones you liked, the actors and
+  directors you watch most (with their photo when you have a TMDB key; a tap opens them in Search), genres, films by decade with
+  the best ones you haven't seen, when you watch, your biggest binge and what you dropped. *History* lists every day: tap
+  a row to rate it, open its page, delete it or one of its episodes, or hide the title from your stats, with Undo. What came from
+  your Stremio library says so, counts only in All time and can be removed. *Hidden from stats* and *Delete all history* are in its
+  menu (`mobile/.../phone/ui/stats/`, `VeraStatsAnswer.kt`, `VeraStatsLines.kt`, `VeraStatsHeld.kt`, `StatsHeldSpec.lean`).
+- **Audio from another copy (iPhone and iPad):** the player's Audio menu lists languages the playing video doesn't have, that
+  other streams of the same episode or film say they do, among its own, as on Android. When another copy matches the
+  video's length within 500 ms and supports multi-range reads, Vera range-reads only its audio track (MKV or MP4) under the
+  same per-host `BorrowPace` rate limit and `NetGuard` redirect/header rules, and feeds a seekable audio-only stream into `mpv`
+  over local loopback (`audio-add`) without reloading the video. Otherwise it switches to that copy at the same place. If the
+  borrowed audio stops loading, playback returns to the video's own track. Remembered per profile and title so the next episode
+  borrows automatically without ever switching files automatically (`BorrowedAudio.swift`, `BorrowRules.swift`, `BorrowLink.swift`,
+  `BorrowFile.swift`, `BorrowMkv.swift`, `BorrowMp4.swift`, `BorrowTrack.swift`, `LanguageMenu.swift`, `BorrowAudioTests.swift`). Another copy is read by the same 18+ and wrong-video
+  checks as the video itself: every address on the way and the name the server gives the file (`MediaDestination`).
+- **Subtitles that sync themselves (iPhone and iPad):** the player moves an addon's subtitles to where the voices are, takes another
+  file in the same language when that fits better, and says so when they seem to belong to another video, as on Android. The switch
+  *Auto-sync* is in the player's *Subtitles → Size and timing*, on for each profile until it's switched off. − and + still work: the timing is then
+  yours until *Reset*. The phone reads the video's sound a second time for this, in small parts and only on a connection that
+  doesn't count data. Not for torrents and streams in parts (HLS, DASH). Android's own listener runs in both apps now
+  (`SyncDirector.kt` and the files next to it moved to `main`, `front/Sync.kt`, `SubtitleAutoSync.swift`, `SoundEars.swift`,
+  `SoundBytes.swift`, `SubtitleSyncSpec.lean`).
+- **Vera remembers what you watched, for the new stats page (all apps):** with *Watch stats* on, each time you play something for five
+  minutes or more is kept as a line of its own: the title and episode, when, how long it really played and whether you finished
+  it, with your like or dislike. It syncs with your other devices, waits on the device while there's no internet, and counts a video
+  that stopped and went on as one. What you watched before comes from your Stremio library, once, as estimates without a date
+  (`vera/stats/import.js`). 18+ titles and streams, and ones Vera isn't sure of, never leave the device. *Your stats* on
+  the Android phone app and Vera TV Beta show it (above); elsewhere it looks the same for now. On Android, *Settings → Privacy & sync → Delete all history* clears it
+  for the current profile on every device, and the stats with it. [PRIVACY.md](PRIVACY.md) says what is stored
+  (`vera/stats/`, `vera/bridge/playback/diary.js`, `WatchDiarySpec.lean`).
 - **Night mode, a full Dialogue boost and Remove black bars (iPhone and iPad):** the player's Audio menu has *Night mode*, and
   *Dialogue boost* now evens out loud and quiet speech too: both use the Windows app's own filters. *Remove black bars* in
   Picture enlarges a film whose bars are part of the video until the picture reaches the screen's edges, up to twice the size. When
@@ -273,7 +326,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   spinner while Vera gets it. *Best match*, *All subtitles* and *Language* are gone. The cast sheet and the TV
   player's menus work the same way; on the TV a pick leaves the menu open, *Timing* is a page of its own, and Back goes a page back
   before it closes the menu. The iPhone's are the
-  phone's, without sound from another copy
+  phone's
   (`VeraLanguageMenu.kt`, `LanguageMenu.swift`, `PlayerSheets.swift`, `PhoneControls.kt`, `CastLanguages.kt`, `PlayerControls.kt`, `LanguageMenuSpec.lean`).
 
 - **Stream and profile safety (all devices)** — Vera checks filenames, URL folders and visible redirects before handing off a video. Unrelated releases need manual selection, even when the optional AI check is unavailable. These checks also cover alternate audio and Cast subtitle timing. Vera skips adult providers and catalog options with 18+ off. A saved adult classification survives a metadata refresh. Search, previews, cached extras and marked downloads respect the current Viewer’s 18+ setting.

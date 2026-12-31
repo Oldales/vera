@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.ui.settings
 
 import com.notdxbi.dxbi.tv.phone.Setting
+import com.notdxbi.dxbi.tv.phone.ui.deleteHistoryError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,6 +35,22 @@ class VeraSettingsCatalogTest {
     fun deleteMyDataIsWithPrivacyAndSync() {
         assertEquals("go.deleteData", keysOf("Privacy & sync").last())
         assertTrue(SHORT.containsKey("go.deleteData"))
+    }
+
+    @Test
+    fun deleteAllHistoryIsUnderWatchStats() {
+        val page = keysOf("Privacy & sync")
+        assertEquals("go.deleteHistory", page[page.indexOf("watchStats") + 1])
+        assertTrue(SHORT.containsKey("go.deleteHistory"))
+    }
+
+    @Test
+    fun deleteAllHistorySaysWhenItDidNotWork() {
+        assertEquals("", deleteHistoryError("""{"ok":true}"""))
+        val refused = deleteHistoryError("""{"ok":false,"reason":"storage"}""")
+        assertTrue(refused.isNotEmpty())
+        assertEquals("an answer nobody knows is no yes", refused, deleteHistoryError("?"))
+        assertTrue(deleteHistoryError(null).isNotEmpty() && deleteHistoryError(null) != refused)
     }
 
     @Test

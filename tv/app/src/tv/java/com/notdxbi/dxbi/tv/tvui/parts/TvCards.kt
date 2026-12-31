@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
@@ -92,7 +93,8 @@ internal fun TvHeading(name: String, sub: String? = null, modifier: Modifier = M
 
 /**
  * A title's poster. [line]: under its name while the ring is on it. [progress]: how far it was watched, 0 to 1.
- * [caption]: its name and [line] under it. [open]: the row whose posters open wide.
+ * [caption]: its name and [line] under it. [open]: the row whose posters open wide. [number]: its place in a list, on it.
+ * [kept]: its words stay when the ring has gone, no wider than the poster.
  */
 @Composable
 internal fun TvPoster(
@@ -107,6 +109,8 @@ internal fun TvPoster(
     height: Dp = 348.px,
     caption: Boolean = true,
     open: TvRowOpen? = null,
+    number: Int? = null,
+    kept: Boolean = false,
     landed: (() -> Unit)? = null,
 ) {
     val art = tvPosterArt(title, width)
@@ -132,10 +136,12 @@ internal fun TvPoster(
                     TvPicture(art)
                     if (watched) Watched()
                     else if (progress != null && progress > 0f) TvProgress(progress)
+                    if (number != null) TvPlaceNumber(number)
                 }
                 if (wide) Wide(title, open!!, touch, height)
             }
-            if (caption) TvCaption(title.name, line, touch, if (wide) 619.px else 380.px, width)
+            if (kept) TvWords(title.name, line, Modifier.size(width, 80.px))
+            else if (caption) TvCaption(title.name, line, touch, if (wide) 619.px else 380.px, width)
         }
     }
 }
@@ -177,10 +183,24 @@ internal fun BoxScope.TvNamed(title: Title) {
 private fun TvCaption(name: String, line: String, touch: TvTouch, room: Dp, width: Dp) {
     val shown = animateFloatAsState(if (touch.on.value) 1f else 0f, tween(if (VeraCalm.current()) 0 else 160, easing = VeraMotion.EaseOut), label = "tvCaption")
     // (wider than its poster, and taking no more room for it)
-    Column(Modifier.size(width, 66.px).wrapContentWidth(Alignment.Start, unbounded = true).width(room).graphicsLayer { alpha = shown.value }.padding(top = 14.px)) {
+    TvWords(name, line, Modifier.size(width, 66.px).wrapContentWidth(Alignment.Start, unbounded = true).width(room).graphicsLayer { alpha = shown.value })
+}
+
+@Composable
+private fun TvWords(name: String, line: String, modifier: Modifier) {
+    Column(modifier.padding(top = 14.px)) {
         TvText(name, TvType.ui(23, FontWeight.SemiBold, 1.25), maxLines = 1)
-        TvText(line, TvType.ui(20, line = 1.35), TvColour.Text2, maxLines = 1)
+        if (line.isNotEmpty()) TvText(line, TvType.ui(20, line = 1.35), TvColour.Text2, maxLines = 1)
     }
+}
+
+/** Which one of a list it is, in the poster's corner */
+@Composable
+private fun BoxScope.TvPlaceNumber(number: Int) {
+    Box(
+        Modifier.align(Alignment.BottomStart).height(58.px).widthIn(min = 58.px).background(Corner, RoundedCornerShape(topEnd = 14.px)).padding(horizontal = 14.px),
+        contentAlignment = Alignment.Center,
+    ) { TvText("$number", TvType.heading(32), maxLines = 1) }
 }
 
 /** Darker, with a tick */
@@ -276,7 +296,7 @@ internal fun TvAllCard(id: String, press: () -> Unit, height: Dp = 348.px) {
 
 /**
  * A wide card: something to go on with, an episode, a trailer. [name] and [line] stay under it. [badge]: in its corner
- * ("Tomorrow"). [icon]: what OK does, over the picture while the ring is on it.
+ * ("Tomorrow"). [icon]: what OK does, over the picture while the ring is on it; null: only the ring.
  */
 @Composable
 internal fun TvWideCard(
@@ -288,7 +308,7 @@ internal fun TvWideCard(
     hold: ((TvHeld) -> Unit)? = null,
     // (whose card it is, for its hold menu)
     title: Title? = null,
-    icon: ImageVector = TvIcons.Play,
+    icon: ImageVector? = TvIcons.Play,
     progress: Float? = null,
     watched: Boolean = false,
     badge: String? = null,
@@ -309,7 +329,7 @@ internal fun TvWideCard(
                 TvPicture(picture)
                 if (watched) Watched()
                 if (badge != null) Box(Modifier.padding(12.px).background(Badge, CircleShape).padding(horizontal = 16.px, vertical = 4.px)) { TvText(badge, TvType.ui(20, FontWeight.SemiBold), TvColour.Text, maxLines = 1) }
-                Box(
+                if (icon != null) Box(
                     Modifier.align(Alignment.BottomStart).padding(start = 18.px, bottom = 22.px).graphicsLayer { alpha = go.value; scaleX = .9f + .1f * go.value; scaleY = scaleX }
                         .size(64.px).background(TvColour.Ivory, CircleShape),
                     contentAlignment = Alignment.Center,
@@ -330,4 +350,5 @@ internal val Blank = Color(0xFF16161B)
 private val Seen = Color(0x73000000)
 private val Track = Color(0x99000000)
 private val Badge = Color(0xE609090B)
+private val Corner = Color(0xE009090B)
 private val Under = Brush.verticalGradient(.38f to Color(0x0009090B), 1f to Color(0xD909090B))

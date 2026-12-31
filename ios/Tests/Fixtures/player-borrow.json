@@ -1,0 +1,25 @@
+{
+  "from": "player-controls.json",
+  "dx": {
+    "phone.veraAudioElsewhere": [
+      { "name": "Spanish", "code": "spa", "region": "" },
+      { "name": "Spanish (Latino)", "code": "spa", "region": "latin" },
+      { "name": "German", "code": "deu", "region": "" },
+      { "name": "Japanese", "code": "jpn", "region": "" }
+    ],
+    "phone.veraFixturePlayer": {
+      "_veraBorrowPossible": true,
+      "_veraBorrowedHas": { "name": "Spanish (Latino)", "code": "spa", "region": "latin" },
+      "_veraBorrowedGetting": { "name": "German", "code": "deu", "region": "" },
+      "_veraBorrowedFailed": [
+        { "name": "Japanese", "code": "jpn", "region": "" }
+      ],
+      "_veraTracks": [
+        { "id": 1, "type": "audio", "lang": "eng", "title": "English", "codec": "eac3", "channels": 6, "external": false, "forced": false, "selected": false },
+        { "id": 2, "type": "audio", "lang": "fra", "title": "French", "codec": "aac", "channels": 2, "external": false, "forced": false, "selected": false },
+        { "id": 3, "type": "audio", "lang": "es-419", "title": "Spanish (Latino)", "codec": "ac3", "channels": 6, "external": true, "file": "vera:borrowed", "forced": false, "selected": true },
+        { "id": 10, "type": "sub", "lang": "eng", "title": "English Full", "external": false, "forced": false, "selected": true }
+      ]
+    }
+  }
+}

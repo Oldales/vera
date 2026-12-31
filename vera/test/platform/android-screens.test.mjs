@@ -15,7 +15,7 @@ const steps = read("tv/app/src/androidTestMobile/java/com/notdxbi/dxbi/tv/lab/Sc
 const workflow = read(".github/workflows/android-screens.yml");
 const tool = read("tools/android-screens.py");
 
-// Each page of PhoneApp.kt's NavHost, and the test of ScreenTests.kt that opens it. null: it draws nothing yet
+// Each page of the NavHost (PhoneApp.kt, and StatsRoutes.kt for Your stats), and the test of ScreenTests.kt that opens it
 const PAGES = {
   "Tab.Home.route": "home",
   "search": "search",
@@ -31,17 +31,23 @@ const PAGES = {
   "libraryCategories": "libraryCategories",
   "settings": "settings",
   "setup": "setupWizard",
-  "stats": "stats",
-  "story": null,
+  "STATS_ROUTE": "stats",
+  "statsList/{list}": "statsYears",
+  "statsDecade/{decade}": "statsYears",
+  "statsHidden": "statsHistory",
+  "story/{year}": "statsStory",
 };
 
 test("every page of the phone app is in the pictures", () => {
-  const app = read("tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone/PhoneApp.kt");
+  const phone = "tv/app/src/mobile/java/com/notdxbi/dxbi/tv/phone";
+  const app = read(`${phone}/PhoneApp.kt`) + read(`${phone}/ui/stats/StatsRoutes.kt`);
+  // (a NavGraphBuilder of its own in another file would hide its pages from this test)
+  assert.deepEqual(under(phone).filter((path) => /\bcomposable\(/.test(read(path))).map((path) => path.split("/").pop()).sort(), ["PhoneApp.kt", "StatsRoutes.kt"]);
   const pages = [...app.matchAll(/\bcomposable\(\s*(?:"([^"?]+)|([A-Z][\w.]+))/g)].map((m) => m[1] ?? m[2]);
   assert.ok(pages.length > 10, "PhoneApp.kt's pages aren't found any more");
   assert.deepEqual([...new Set(pages)].sort(), Object.keys(PAGES).sort(), "a new page needs a step in ScreenTests.kt, and its line here");
   for (const [page, step] of Object.entries(PAGES)) {
-    if (step) assert.match(steps, new RegExp(`@Test\\s+fun ${step}\\(`), `${page}: no test ${step}`);
+    assert.match(steps, new RegExp(`@Test\\s+fun ${step}\\(`), `${page}: no test ${step}`);
   }
 });
 

@@ -89,6 +89,9 @@ data class TvFocus(
     /** Coming back to its group goes to [id]; the ring stays where it is. */
     fun kept(page: TvPage, id: String): TvFocus = page.groupOf(id)?.let { copy(last = last + (it.id to id)) } ?: this
 
+    /** Its groups hold other things now: coming to one starts it anew. [but]: the one that goes on. */
+    fun forgot(but: String): TvFocus = copy(last = last.filterKeys { it == but })
+
     /**
      * The ring after the page changed from [before] to [after]: on the wanted control if it's there, else it stays, else
      * on what stands in the same place now (for a row that went with its last control: the row after it, or before),

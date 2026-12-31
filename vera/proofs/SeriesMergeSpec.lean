@@ -745,4 +745,143 @@ theorem restWait_normal : restWait 10 = 1000 ∧ restWait 0 = 1000 := by decide
 theorem restWait_covers_enter (t : Nat) (h : t ≤ 100) : titleEnter * t / 10 < restWait t := by
   simp only [restWait, restBase, restCap, titleEnter]; omega
 
+
+/-! ## One level (the watch diary's own list)
+
+`vera/stats/series-merge-client.js` keeps for each show `none` (its own show) or the show it is a season of. A show that has
+splits isn't judged, and one that is a split is nobody's parent. So a row is moved once and for all: what it is moved to is
+never moved again, whatever order the shows are looked at in. -/
+
+abbrev Merges := Nat → Option Nat
+
+def isParent (m : Merges) (p : Nat) : Prop := ∃ x, m x = some p
+
+/-- A verdict is kept: `p` a parent, or `none`. Neither a parent nor a split of it changes its place in the wrong way. -/
+def mayKeep (m : Merges) (x : Nat) : Option Nat → Prop
+  | none => True
+  | some p => ¬ isParent m x ∧ m p = none ∧ x ≠ p
+
+def keep (m : Merges) (x : Nat) (v : Option Nat) : Merges := fun y => if y = x then v else m y
+
+def OneLevel (m : Merges) : Prop := ∀ x p, m x = some p → m p = none
+
+theorem one_level_start : OneLevel (fun _ => none) := by intro x p h; cases h
+
+theorem one_level (m : Merges) (x : Nat) (v : Option Nat) (h : OneLevel m) (hv : mayKeep m x v) :
+    OneLevel (keep m x v) := by
+  intro y p hy
+  simp only [keep] at hy ⊢
+  by_cases hyx : y = x
+  · simp only [hyx, ite_true] at hy
+    subst hy
+    simp only [mayKeep] at hv
+    have hp : p ≠ x := fun e => hv.2.2 e.symm
+    simp [hp, hv.2.1]
+  · simp only [hyx, ite_false] at hy
+    by_cases hp : p = x
+    · subst hp
+      simp only [ite_true]
+      cases v with
+      | none => rfl
+      | some q => exact absurd ⟨y, hy⟩ hv.1
+    · simp only [hp, ite_false]
+      exact h y p hy
+
+/-- The show a row counts for. -/
+def showOf (m : Merges) (x : Nat) : Nat := (m x).getD x
+
+theorem moved_once (m : Merges) (h : OneLevel m) (x : Nat) : showOf m (showOf m x) = showOf m x := by
+  simp only [showOf]
+  cases hx : m x with
+  | none => simp [hx]
+  | some p => simp [h x p hx]
+
+/-- Without the rule: 1 is a season of 2, then 2 of 3, and 1 stops halfway. -/
+example : let m : Merges := keep (keep (fun _ => none) 1 (some 2)) 2 (some 3)
+    showOf m 1 = 2 ∧ showOf m (showOf m 1) = 3 := by decide
+
+/-! ### The same answer in every order
+
+Three shows can be seasons of one another: 1 (the oldest) has all seasons, 2 the last two, 3 the last. Were 3 looked at first and
+2 kept as its parent, 2 could never be merged into 1 any more. So the client judges a show that would take a split in first
+(`rootOf`), and offers the split to the show that this one belongs to. Shows are numbered by their first year, and a parent is
+always older. `cands x`: the shows with a fitting name, in the order they are tried; `fits x p`: whether `x` is a season of `p`.
+
+This is for candidates that are the same each time. Another watched show, or a search that says something else, can add one. So
+a show that has splits is looked at again too when its answer is due, and when it turns out to be a season of another show, its
+splits are looked at again at once (`keep` drops their answers with it): the client ends up at `home` of the new candidates.
+A candidate that is known as a split already is only judged by its whole show, without asking `fits x p`: that finds a season
+whose name says nothing of the whole show, which a device that looks at it first finds when its answer is due. -/
+
+def found (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (x : Nat) : List Nat :=
+  (cands x).filter fun p => decide (p < x) && fits x p
+
+theorem older {cands : Nat → List Nat} {fits : Nat → Nat → Bool} {x p : Nat} (h : p ∈ found cands fits x) : p < x := by
+  simp only [found, List.mem_filter, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.2.1
+
+def home (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (x : Nat) : Nat :=
+  (((found cands fits x).attach.map fun p => home cands fits p.1).find? (fits x)).getD x
+termination_by x
+decreasing_by exact older p.2
+
+theorem home_eq (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (x : Nat) :
+    home cands fits x = (((found cands fits x).map (home cands fits)).find? (fits x)).getD x := by
+  rw [home, List.attach_map_val (f := home cands fits)]
+
+/-- What is merged into a show stays there: that show is its own. -/
+theorem home_of_home (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (x : Nat) :
+    home cands fits (home cands fits x) = home cands fits x := by
+  induction x using Nat.strongRecOn with
+  | ind x ih =>
+    cases hf : ((found cands fits x).map (home cands fits)).find? (fits x) with
+    | none =>
+      have e : home cands fits x = x := by rw [home_eq, hf]; rfl
+      rw [e, e]
+    | some r =>
+      have e : home cands fits x = r := by rw [home_eq, hf]; rfl
+      obtain ⟨p, hp, hr⟩ := List.mem_map.mp (List.mem_of_find?_eq_some hf)
+      rw [e, ← hr]
+      exact ih p (older hp)
+
+/-- What is known already is used, and what isn't is judged first. -/
+def judged (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (known : Nat → Option Nat) (x : Nat) : Nat :=
+  (((found cands fits x).map fun p => (known p).getD (home cands fits p)).find? (fits x)).getD x
+
+def look (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (known : Nat → Option Nat) (x : Nat) : Nat → Option Nat :=
+  fun y => if y = x then some (judged cands fits known x) else known y
+
+def Right (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (known : Nat → Option Nat) : Prop :=
+  ∀ y v, known y = some v → v = home cands fits y
+
+theorem judged_right (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (known : Nat → Option Nat)
+    (h : Right cands fits known) (x : Nat) : judged cands fits known x = home cands fits x := by
+  have : (fun p => (known p).getD (home cands fits p)) = home cands fits := by
+    funext p
+    cases hk : known p with
+    | none => rfl
+    | some v => simpa using h p v hk
+  rw [judged, this, ← home_eq]
+
+/-- Whatever the shows are looked at in, and however often: each ends up where `home` says. -/
+theorem any_order (cands : Nat → List Nat) (fits : Nat → Nat → Bool) (xs : List Nat) :
+    ∀ known, Right cands fits known → Right cands fits (xs.foldl (look cands fits) known) := by
+  induction xs with
+  | nil => intro known h; exact h
+  | cons x xs ih =>
+    intro known h
+    apply ih
+    intro y v hv
+    simp only [look] at hv
+    split at hv
+    · next e => subst e; simp only [Option.some.injEq] at hv; rw [← hv]; exact judged_right cands fits known h y
+    · exact h y v hv
+
+/-- The three shows above: 3 is merged into 1 also when it is the only one looked at, and 2 is the only one it finds. -/
+example : home (fun x => if x = 3 then [2] else if x = 2 then [1] else []) (fun _ _ => true) 3 = 1 := by
+  have one : home (fun x => if x = 3 then [2] else if x = 2 then [1] else []) (fun _ _ => true) 1 = 1 := by rw [home_eq]; rfl
+  have two : home (fun x => if x = 3 then [2] else if x = 2 then [1] else []) (fun _ _ => true) 2 = 1 := by
+    rw [home_eq]; simp [found, one]
+  rw [home_eq]; simp [found, two]
+
 end SeriesMerge
