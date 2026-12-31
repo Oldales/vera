@@ -325,6 +325,42 @@ class ScreenTests : ScreenCase() {
         shot("stats-decade")
     }
 
+    /**
+     * The December story: once through as it plays, then each slide with Remove animations on, which shows the moment a slide
+     * comes to, so its picture is the same each time. Then holding one, and the message once its picture is saved.
+     */
+    @Test
+    fun statsStory() {
+        openTab("Profile, Sam", "Your stats")
+        tap("Your stats")
+        waitFor("Your 2026")
+        tap("Your 2026")
+        for (i in 1..13) {
+            waitFor("Slide $i of 13")
+            SystemClock.sleep(900)
+            tap("Slide $i of 13")
+        }
+        // (past the last one it closes)
+        waitFor("Last 30 days")
+        device.executeShellCommand("settings put global animator_duration_scale 0")
+        try {
+            tap("Your 2026")
+            for (i in 1..13) {
+                waitFor("Slide $i of 13")
+                shot("story-$i")
+                if (i < 13) tap("Slide $i of 13")
+            }
+            hold("Slide 13 of 13")
+            waitFor("Download")
+            shot("story-hold")
+            tap("Download")
+            waitFor("Saved to Photos")
+            keep("story-saved")
+        } finally {
+            device.executeShellCommand("settings put global animator_duration_scale 1")
+        }
+    }
+
     @Test
     fun statsHistory() {
         openHistory()

@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,16 +35,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.notdxbi.dxbi.tv.phone.Title
+import com.notdxbi.dxbi.tv.phone.ui.Art
 import com.notdxbi.dxbi.tv.phone.ui.Dx
 import com.notdxbi.dxbi.tv.phone.ui.StatsClock
 import com.notdxbi.dxbi.tv.phone.ui.StatsFlags
@@ -62,6 +68,7 @@ import com.notdxbi.dxbi.tv.phone.ui.StatsGenre
 import com.notdxbi.dxbi.tv.phone.ui.StatsPage
 import com.notdxbi.dxbi.tv.phone.ui.StatsTitle
 import com.notdxbi.dxbi.tv.phone.ui.StatsWords
+import com.notdxbi.dxbi.tv.phone.ui.StoryWords
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
@@ -69,6 +76,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSize
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
+import com.notdxbi.dxbi.tv.phone.ui.story.StoryRed
 
 /** Where the Stats and History pages lead */
 internal class StatsGoes(
@@ -79,6 +87,8 @@ internal class StatsGoes(
     /** null: no TMDB key, so there's no page of a person to open */
     val person: ((name: String, photo: String?) -> Unit)?,
     val hidden: () -> Unit,
+    /** The December story of a year */
+    val story: (Int) -> Unit,
 )
 
 @Composable
@@ -98,6 +108,8 @@ internal fun StatsTab(model: StatsModel, list: LazyListState, clock: StatsClock,
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = VeraSpace.xxxl)) {
         item("notes") { StatsNotes(page.flags, kids, model::turnOn) }
         if (chips || !page.empty) item("years") { StatsYears(first ?: page, model) }
+        // (early in January this year can still be empty, and last year's story is out)
+        page.story?.let { year -> item("story") { StatsStoryCard(year, page.top.map { it.title }) { goes.story(year) } } }
         if (!page.empty) statsParts(page, clock, goes)
         else item("empty") {
             // (nothing saved here and no internet: other devices may well have something)
@@ -150,6 +162,32 @@ private fun StatsChip(label: String, on: Boolean, onClick: () -> Unit) {
         ) { Text(label, color = if (on) VeraTokens.OnLight else VeraTokens.TextSecondary, style = StatsType.small) }
     }
 }
+
+/** "Your 2026": its story is out. Three posters lean out of its corner while the words leave them room */
+@Composable
+private fun StatsStoryCard(year: Int, titles: List<StatsTitle>, onClick: () -> Unit) {
+    val (name, text) = StoryWords.card(year)
+    val large = statsLargeText()
+    Box(
+        Modifier.statsSides().padding(top = VeraSpace.lg).fillMaxWidth().heightIn(min = 104.dp).veraPress(0.982f).clip(StoryShape).background(StoryRed)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Column(Modifier.align(Alignment.CenterStart).then(if (large) Modifier.padding(VeraSpace.lg) else Modifier.padding(start = VeraSpace.lg).width(164.dp))) {
+            Text(name, color = VeraTokens.Ivory, style = MaterialTheme.typography.titleMedium)
+            Text(text, color = StoryCardInk, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = VeraSpace.xs))
+        }
+        // (the one in the middle lies over the others, a little higher)
+        if (!large) for (i in listOf(0, 2, 1)) titles.getOrNull(i)?.let { title ->
+            Box(
+                Modifier.matchParentSize().padding(end = (108 - i * 48).dp).wrapContentSize(Alignment.TopEnd, unbounded = true).offset(y = if (i == 1) 4.dp else 14.dp)
+                    .graphicsLayer { rotationZ = (i - 1) * 5f }.clearAndSetSemantics {},
+            ) { Art(remember(title) { title.card().poster }, "", Modifier.size(76.dp, 114.dp)) }
+        }
+    }
+}
+
+private val StoryShape = RoundedCornerShape(VeraRadius.Sheet)
+private val StoryCardInk = Color(0xFFFBE9DF)
 
 private val ChipShape = RoundedCornerShape(VeraRadius.Control)
 

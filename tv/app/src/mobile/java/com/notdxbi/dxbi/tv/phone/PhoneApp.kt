@@ -770,8 +770,6 @@ private fun ScreensNav(
                     )
                 }
                 statsScreens(stremio, nav) { nav.openTitle(it, motion) }
-                // Vera: the December story. Nothing leads here yet
-                composable("story") { com.notdxbi.dxbi.tv.phone.ui.story.StoryRoute(stremio, onBack = { nav.popBackStack() }) }
             }
         }
 

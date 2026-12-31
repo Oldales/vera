@@ -29,6 +29,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **Asks before it goes on with another stream (Android phone and TV):** when no copy can lend its sound, the player no longer closes by itself to go on with another
   stream. It says that only another stream has the language, and switches when that's tapped, or when the language is picked again
   (`BorrowedAudio.offer`, `BorrowAudioSpec.lean` section 5).
+- **Your year in slides (Android phone and tablet):** from December to 15 January, *Your stats* has a card that opens a story of
+  your year: up to 13 slides, drawn from everything you played. Every play is one block, and the same blocks build each slide: the
+  year itself, your hours as days without a break, your film night, the hour you press play, your top title, your biggest binge,
+  your genres, the oldest film, the title you changed your mind about, the show that's still waiting, and the actor and director
+  you saw most. A slide about one title or person takes its colours from the artwork. A slide with nothing to say is left out. Your own Lumi comes along and dresses up for a few of them. Tap to go
+  on, tap at the left to go back, and hold a slide to share it or save it as a picture. With *Remove animations* on, each slide
+  shows its last moment. It needs at least 10 things watched that year (`vera/stats/story.js`, `mobile/.../phone/ui/story/`,
+  `VeraStory.kt`, `StorySpec.lean`).
 - **First-time setup guide (iPhone and iPad):** ported the Android guided setup natively to SwiftUI (`UI/Setup/`):
   checking playable stream addons (with *Use a Share setup code* and *Browse addons*), editing or adding profiles with
   optional Kids age limits and parental PINs, optional free TMDB, TVDB and MDBList API keys (stored via Keychain), and

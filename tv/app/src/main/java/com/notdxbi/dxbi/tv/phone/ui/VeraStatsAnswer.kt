@@ -59,6 +59,8 @@ internal data class StatsPage(
     val again: List<String>,
     val dropped: List<StatsDropped>,
     val weekStart: Int,
+    /** The year whose December story is out (VeraStory.kt), on its own page and on this year's */
+    val story: Int? = null,
 ) {
     private val byId = top.associateBy({ it.title.id }, { it.title })
     /** The answer names its other titles by id: one that isn't in [top] isn't shown */
@@ -153,6 +155,7 @@ internal object StatsAnswers {
             again = habits?.optJSONArray("again").strings(),
             dropped = titles(o, "dropped") { t, x -> StatsDropped(t, x.optString("last"), x.optLong("seconds"), x.optInt("watched"), x.optInt("aired")) },
             weekStart = weekStart,
+            story = o.optInt("story").takeIf { it > 0 },
         )
     }
 
@@ -197,7 +200,7 @@ internal object StatsAnswers {
         }
     }
 
-    private fun read(json: String?): JSONObject? = try {
+    fun read(json: String?): JSONObject? = try {
         json?.let(::JSONObject)
     } catch (_: JSONException) {
         null
@@ -210,7 +213,7 @@ internal object StatsAnswers {
         return StatsTitle(id, o.text("type") ?: "movie", o.text("name").orEmpty(), o.text("poster"))
     }
 
-    private fun <T> titles(o: JSONObject, key: String, made: (StatsTitle, JSONObject) -> T): List<T> =
+    fun <T> titles(o: JSONObject, key: String, made: (StatsTitle, JSONObject) -> T): List<T> =
         o.optJSONArray(key).objects().mapNotNull { x -> title(x)?.let { made(it, x) } }
 
     private fun persons(list: JSONArray?) = list.objects().map {

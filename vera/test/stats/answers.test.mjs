@@ -95,20 +95,22 @@ describe("the shape of the stats", () => {
   });
 
   test("the December story", () => {
-    keys(statsStory, ["year", "ready", "titles", "slides"], [], "statsStory");
+    keys(statsStory, ["year", "ready", "titles", "plays", "slides"], [], "statsStory");
     const FIELDS = {
-      cover: ["titles"], total: ["seconds", "films", "episodes", "days"], top: ["titles"], people: ["actor", "director"],
-      decade: ["decade", "films", "titles", "decades"], binge: ["id", "day", "start", "end", "seconds", "episodes"], streak: ["days", "titles"],
-      liked: ["count", "titles", "genre"], changed: ["id", "opinions"], closing: ["seconds", "titles", "actor", "director", "binge"],
+      year: ["watches"], hours: ["seconds"], week: ["weekday", "films", "of", "odd"], clock: ["hour", "latest"], top: ["id", "count", "seconds"],
+      binge: ["id", "day", "start", "end", "seconds", "episodes"], genres: ["genres"], oldest: ["id", "year"], changed: ["id", "opinions"],
+      left: ["id", "watched", "aired", "last"], actor: ["name", "seconds", "count", "titles"], director: ["name", "count", "titles"], end: ["seconds", "films", "episodes"],
     };
     assert.deepEqual(statsStory.slides.map((slide) => slide.kind), Object.keys(FIELDS));
-    const known = statsStory.titles.map((t) => t.id), used = new Set();
+    const known = new Set(statsStory.titles.map((t) => t.id));
     for (const slide of statsStory.slides) {
       keys(slide, ["kind", ...FIELDS[slide.kind]], [], slide.kind);
-      const ids = [slide.id, ...(slide.titles || []), ...(slide.kind === "people" ? [...slide.actor.titles, ...slide.director.titles] : [])].filter(Boolean);
-      ids.forEach((t) => used.add(t.id || t));
+      for (const id of [slide.id, slide.odd?.id, slide.latest?.id, ...(slide.titles || [])].filter(Boolean)) assert.ok(known.has(id), `${slide.kind} ${id}`);
     }
-    assert.deepEqual([...used].sort(), [...known].sort(), "titles are those the slides name");
+    for (const play of statsStory.plays) {
+      keys(play, ["id", "start", "seconds"], ["finished", "season", "episode"], "a play");
+      assert.ok(known.has(play.id));
+    }
   });
 });
 
@@ -179,17 +181,20 @@ describe("the approved numbers", () => {
   });
 
   test("the story says what the year's page says", () => {
-    const slide = Object.fromEntries(statsStory.slides.map((s) => [s.kind, s])), a = statsV3[2026];
-    assert.deepEqual(slide.cover.titles, a.topTitles.slice(0, 16).map((t) => t.id));
-    assert.deepEqual([slide.total.seconds, slide.total.films, slide.total.episodes, sum(Object.values(slide.total.days))], [a.totals.seconds, 22, 106, a.totals.seconds]);
-    assert.deepEqual(slide.top.titles, a.topTitles.slice(0, 5).map(({ id, count, seconds }) => ({ id, count, seconds })));
-    assert.deepEqual([slide.people.actor.name, slide.people.actor.count, slide.people.director.name, slide.people.director.count], ["Rebecca Ferguson", 3, "Denis Villeneuve", 6]);
-    assert.deepEqual([slide.decade.decade, slide.decade.films, slide.decade.decades], [2010, 11, a.decades]);
+    const slide = Object.fromEntries(statsStory.slides.map((s) => [s.kind, s])), a = statsV3[2026], of = ({ kind, ...rest }) => rest;
+    assert.deepEqual([slide.year.watches, statsStory.plays.length, sum(statsStory.plays.map((p) => p.seconds))], [130, 130, a.totals.seconds]);
+    assert.deepEqual([slide.hours.seconds, of(slide.end)], [a.totals.seconds, { seconds: a.totals.seconds, films: 22, episodes: 106 }]);
+    assert.deepEqual([slide.week.weekday, slide.week.films, slide.week.of, name(slide.week.odd.id), slide.week.odd.weekday], [5, 21, 22, "Wonka", 4]);
+    assert.deepEqual([slide.clock.hour, name(slide.clock.latest.id), new Date(slide.clock.latest.end).toTimeString().slice(0, 5)], [21, "Heat", "00:43"]);
+    assert.deepEqual([name(slide.top.id), slide.top.count, time(slide.top.seconds)], ["Andor", 24, "18h14m"]);
     assert.deepEqual([slide.binge.id, slide.binge.episodes.length, slide.binge.seconds], [a.habits.binge.id, a.habits.binge.episodes, a.habits.binge.seconds]);
-    assert.deepEqual([slide.streak.days.length, slide.streak.titles.map(name)], [a.totals.longestStreak, ["Andor"]]);
-    assert.deepEqual([slide.liked.count, slide.liked.titles, slide.liked.genre], [17, a.liked.slice(0, 16).map((t) => t.id), { name: "Drama", count: 14 }]);
+    assert.deepEqual(slide.genres.genres.map(({ name, seconds }) => ({ name, seconds })), a.genres.map(({ name, seconds }) => ({ name, seconds })));
+    assert.deepEqual(slide.genres.genres.map((g) => `${g.name} ${Math.round(g.seconds / 3600)}h ${g.titles}`), ["Drama 113h 25", "Adventure 55h 9", "Mystery 35h 9", "Action 34h 8", "Sci-Fi 23h 4"]);
+    assert.deepEqual([name(slide.oldest.id), slide.oldest.year], ["Seven", 1995]);
     assert.deepEqual([name(slide.changed.id), slide.changed.opinions], ["Blade Runner 2049", [{ day: "2025-11-08", opinion: "dislike" }, { day: "2026-08-15", opinion: "like" }]]);
-    assert.deepEqual([slide.closing.actor, slide.closing.director, slide.closing.binge], ["Rebecca Ferguson", "Denis Villeneuve", 7]);
+    assert.deepEqual([name(slide.left.id), slide.left.watched, slide.left.aired, slide.left.last], ["Dark", 10, 26, "2026-10-04"]);
+    assert.deepEqual([slide.actor.name, slide.actor.count, time(slide.actor.seconds), slide.actor.titles.map(name)], ["Rebecca Ferguson", 3, "10h15m", ["Dune: Part Two", "Dune", "Silo"]]);
+    assert.deepEqual([slide.director.name, slide.director.count, slide.director.titles.length], ["Denis Villeneuve", 6, 6]);
   });
 });
 

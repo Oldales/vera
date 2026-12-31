@@ -38,6 +38,7 @@ phone/ui/VeraStatsAnswer.kt
 phone/ui/VeraStatsHeld.kt
 phone/ui/VeraStatsLines.kt
 phone/ui/VeraStatsWords.kt
+phone/ui/VeraStory.kt
 phone/ui/VeraStreamSort.kt
 phone/ui/detail/VeraDetailAnswer.kt
 phone/ui/detail/VeraDetailModels.kt

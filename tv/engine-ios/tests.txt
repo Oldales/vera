@@ -27,6 +27,7 @@ phone/ui/VeraSearchAiWaitTest.kt
 phone/ui/VeraSearchRankingTest.kt
 phone/ui/VeraStatsHeldTest.kt
 phone/ui/VeraStatsLinesTest.kt
+phone/ui/VeraStoryTest.kt
 phone/ui/VeraStreamSortTest.kt
 phone/ui/settings/VeraAvatarRetryTest.kt
 phone/net/VeraCoreNetTest.kt

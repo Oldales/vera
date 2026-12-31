@@ -45,6 +45,9 @@ class LabWeb(private val file: (String) -> ByteArray, private val data: () -> La
         val drawn = when {
             at.encodedPath.startsWith("/drawn/") -> at.pathSegments[1] to at.pathSegments[2].removeSuffix(".png")
             url.host == "image.tmdb.org" -> LabTmdb.drawnAt(url.pathSegments.last())
+            // (a title's pictures by its id: /poster/large/tt1/img, and an episode's: /tt1/1/8/w780.jpg)
+            url.host == "images.metahub.space" -> nameOf(url.pathSegments[2])?.let { (if (url.pathSegments[0] == "background") "wide" else url.pathSegments[0]) to it }
+            url.host == "episodes.metahub.space" -> nameOf(url.pathSegments[0])?.let { "wide" to "$it ${url.pathSegments[1]} ${url.pathSegments[2]}" }
             else -> null
         }
         val picture = drawn?.let { (kind, name) -> draw(kind, name) }
@@ -56,6 +59,9 @@ class LabWeb(private val file: (String) -> ByteArray, private val data: () -> La
         return Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
             .code(if (found) 200 else 404).message(if (found) "OK" else "Not Found").body(body).build()
     }
+
+    private fun nameOf(id: String): String? =
+        (data().title(id) ?: data().stats?.optJSONObject("story").list("titles").firstOrNull { it.optString("id") == id })?.optString("name")
 
     /** A file as a server gives it to a player: from where it's asked */
     private fun part(request: Request, file: ByteArray): Response {
