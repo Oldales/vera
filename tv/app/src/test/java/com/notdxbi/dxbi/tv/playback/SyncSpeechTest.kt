@@ -12,7 +12,7 @@ import kotlin.math.sin
 
 /** The speech detector says what the one it was made from says (tools/speech-weights.py), whatever form the sound comes in */
 class SyncSpeechTest {
-    private fun speech() = SyncSpeech(File("src/mobile/assets/speech.bin").readBytes())
+    private fun speech() = SyncSpeech(File(System.getProperty("vera.speechFile") ?: "src/mobile/assets/speech.bin").readBytes())
 
     /** A voice-like buzz that comes and goes, over a little noise */
     private val buzz: FloatArray = run {
@@ -48,7 +48,7 @@ class SyncSpeechTest {
 
     /** Twelve seconds: the buzz for [from, to), else nothing; [rate] and [channels] as a file could have it */
     private fun pieces(rate: Int, channels: Int, fromS: Double, startUs: Long = 0, hole: LongRange = LongRange.EMPTY, talks: (Double) -> Boolean): Map<Int, ByteArray> {
-        val out = java.util.TreeMap<Int, ByteArray>()
+        val out = HashMap<Int, ByteArray>()
         val ear = SyncEar(speech()) { number, levels -> out[number] = levels }
         val step = 1024
         for (block in 0 until (12 * rate / step)) {

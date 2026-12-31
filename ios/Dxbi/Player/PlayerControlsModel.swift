@@ -67,6 +67,7 @@ enum PlayerControlsModel {
     enum SoundMode: String, CaseIterable, Identifiable, Equatable {
         case normal = "Normal"
         case dialogueBoost = "Dialogue boost"
+        case nightMode = "Night mode"
 
         var id: String { rawValue }
         var label: String { rawValue }
@@ -74,22 +75,25 @@ enum PlayerControlsModel {
         var detail: String {
             switch self {
             case .normal: return "As it was mixed"
-            case .dialogueBoost: return "Voices clearer, deep bass down"
+            case .dialogueBoost: return "Voices louder and clearer, deep bass down"
+            case .nightMode: return "Loud parts quieter, quiet talking louder: for low volume"
             }
         }
 
         /**
-         * MPVKit's FFmpeg is built with a short list of filters: no `lowshelf`, `acompressor` or `alimiter`, which the
-         * computer's player uses. So Dialogue boost is the tone part only (deep bass down, speech up, and all of it a
-         * little down so it can't clip), and Night mode, which is nothing without a compressor, isn't offered.
-         * MPVTests plays a sound through each one: a filter that's missing leaves the video silent.
+         * The computer's own filters, word for word (`MPV_SOUND` in dxbi.plugin.js, vera/test/platform/ios-sound.test.mjs):
+         * lows down, speech up, then the compressor. MPVKit's FFmpeg is built with a short list of filters, and Vera's
+         * build of it adds `lowshelf`, `acompressor` and `alimiter`. MPVTests plays a sound through each mode: a filter
+         * that's missing leaves the video silent.
          */
         var mpvAudioFilter: String {
             switch self {
             case .normal:
                 return ""
             case .dialogueBoost:
-                return "lavfi=[equalizer=f=80:t=o:w=2:g=-4,equalizer=f=2500:t=q:w=1:g=5,volume=-2dB]"
+                return "lavfi=[lowshelf=f=200:g=-3,equalizer=f=2500:t=q:w=1:g=5,acompressor=threshold=-26dB:ratio=3:makeup=1.4]"
+            case .nightMode:
+                return "lavfi=[lowshelf=f=200:g=-6,equalizer=f=2500:t=q:w=1:g=4,acompressor=threshold=-42dB:ratio=8:makeup=2.4,alimiter=limit=0.95]"
             }
         }
     }
@@ -98,6 +102,8 @@ enum PlayerControlsModel {
 
     enum PictureZoom: String, CaseIterable, Identifiable, Equatable {
         case off = "off"
+        /** Black bars that are part of the video (a 2.39:1 film in a 16:9 file) off the screen: `BlackBars` */
+        case auto = "auto"
         case z110 = "1.1"
         case z125 = "1.25"
         case z133 = "1.33"
@@ -107,6 +113,7 @@ enum PlayerControlsModel {
         var label: String {
             switch self {
             case .off: return "Off"
+            case .auto: return "Remove black bars"
             case .z110: return "110%"
             case .z125: return "125%"
             case .z133: return "133%"
@@ -114,16 +121,118 @@ enum PlayerControlsModel {
         }
 
         var summaryName: String {
-            self == .off ? "no zoom" : label
+            self == .off ? "no zoom" : self == .auto ? "no black bars" : label
         }
 
+        /** [canMeasure]: this mpv can say how wide the bars are (Android's `zoom.canMeasure`) */
+        static func choices(canMeasure: Bool) -> [PictureZoom] { allCases.filter { $0 != .auto || canMeasure } }
+
+        /** `auto` goes by the bars instead (`BlackBars.scale`) */
         var scale: Double {
             switch self {
-            case .off: return 1.0
+            case .off, .auto: return 1.0
             case .z110: return 1.10
             case .z125: return 1.25
             case .z133: return 1.33
             }
+        }
+    }
+
+    // MARK: - Remove black bars (`PlayerControlsSpec` Section 9)
+
+    /** What mpv's video output measured, as it says it, and the shape the video is shown in (its pixels may not be square) */
+    struct MeasuredBars: Equatable {
+        /** Parts of the picture's height above and below, and of its width at each side */
+        let upright: Double
+        let sideways: Double
+        let aspect: Double
+
+        /** [raw]: "<top> <bottom> <left> <right> <width> <height>" in pixels, in the quotes mpv puts around it */
+        init?(_ raw: String, aspect: Double) {
+            let n = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"")).split(separator: " ").compactMap { Int($0) }
+            guard n.count == 6, n.allSatisfy({ $0 >= 0 }), n[4] > 0, n[5] > 0 else { return nil }
+            // (the same on both sides, or it's a dark edge of this picture rather than bars)
+            upright = Double(min(n[0], n[1])) / Double(n[5])
+            sideways = Double(min(n[2], n[3])) / Double(n[4])
+            guard upright < 0.5, sideways < 0.5 else { return nil }
+            self.aspect = aspect.isFinite && aspect > 0 ? aspect : Double(n[4]) / Double(n[5])
+        }
+    }
+
+    /**
+     * The bars that are off the screen now. The first ones go at once. A picture that opens up later (IMAX scenes) shows in
+     * full at once; wider bars have to stay for a while, as a dark scene can look like them for a moment.
+     */
+    struct BlackBars: Equatable {
+        static let sliver = 0.004
+        static let hold: TimeInterval = 4
+
+        /** One way: what is cut, and wider bars that are waited for (how wide at least, since when, and how wide at last) */
+        struct Cut: Equatable {
+            struct Wider: Equatable { var width: Double; var since: TimeInterval; var last: Double }
+            private(set) var width: Double?
+            private(set) var waiting: Wider?
+
+            mutating func hear(_ measured: Double, now: TimeInterval) {
+                guard let cut = width else { width = measured; return }
+                if measured + BlackBars.sliver < cut {
+                    width = measured
+                    waiting = nil
+                } else if cut + BlackBars.sliver < measured {
+                    waiting = Wider(width: min(waiting?.width ?? measured, measured), since: waiting?.since ?? now, last: measured)
+                } else {
+                    waiting = nil
+                }
+            }
+
+            mutating func settle(now: TimeInterval) {
+                guard let waiting, waiting.since + BlackBars.hold <= now else { return }
+                width = waiting.width
+                // (each width is said once: wider ones still, from later on, are waited for in their turn)
+                self.waiting = waiting.width + BlackBars.sliver < waiting.last ? Wider(width: waiting.last, since: now, last: waiting.last) : nil
+            }
+
+            mutating func waitAnew(now: TimeInterval) { waiting?.since = now }
+        }
+
+        private(set) var upright = Cut()
+        private(set) var sideways = Cut()
+        private(set) var aspect: Double = 0
+
+        mutating func hear(_ bars: MeasuredBars, now: TimeInterval) {
+            aspect = bars.aspect
+            upright.hear(bars.upright, now: now)
+            sideways.hear(bars.sideways, now: now)
+        }
+
+        /** Asked once a second while the video plays; [now] goes on only then, as a paused picture says nothing about the next */
+        mutating func settle(now: TimeInterval) {
+            upright.settle(now: now)
+            sideways.settle(now: now)
+        }
+
+        /** The video goes on from somewhere else: wider bars have their whole wait to do again */
+        mutating func waitAnew(now: TimeInterval) {
+            upright.waitAnew(now: now)
+            sideways.waitAnew(now: now)
+        }
+
+        /** How much larger to show the video, which fills [shown] of [screen] with its bars: from 1 to 2 */
+        func scale(shown: CGSize, on screen: CGSize) -> Double {
+            guard let upright = upright.width, let sideways = sideways.width, shown.width > 0, shown.height > 0 else { return 1 }
+            let across = Double(screen.width) / (Double(shown.width) * (1 - 2 * sideways))
+            let down = Double(screen.height) / (Double(shown.height) * (1 - 2 * upright))
+            return min(max(min(across, down), 1), 2)
+        }
+
+        /**
+         * How much higher subtitles go (in mpv's 720ths of the picture's height): they're drawn into the picture, so the part
+         * that's off the screen below would take them along
+         */
+        func subtitleLift(shown: CGSize, on screen: CGSize) -> Int {
+            let drawn = Double(shown.height) * scale(shown: shown, on: screen)
+            guard drawn > Double(screen.height) else { return 0 }
+            return Int(((drawn - Double(screen.height)) * 360 / drawn).rounded(.up))
         }
     }
 
@@ -1119,6 +1228,15 @@ enum PlayerControlsModel {
             }
         }
 
+        /** The language whose sound comes from another copy (`BorrowedAudio`): `"name|code|region"`. */
+        var borrowedAudio: String? {
+            get { defaults.string(forKey: titlePrefix + "borrowed") }
+            set {
+                if let newValue, !newValue.isEmpty { defaults.set(newValue, forKey: titlePrefix + "borrowed") }
+                else { defaults.removeObject(forKey: titlePrefix + "borrowed") }
+            }
+        }
+
         var subtitleChoice: String? {
             get { defaults.string(forKey: titlePrefix + "subs") }
             set {
@@ -1133,6 +1251,12 @@ enum PlayerControlsModel {
                 return v > 0 ? v : 1.0
             }
             set { defaults.set(newValue, forKey: everywherePrefix + "subSize") }
+        }
+
+        /** Subtitles sync themselves, unless the viewer switched that off */
+        var autoSync: Bool {
+            get { defaults.object(forKey: everywherePrefix + "autoSync") as? Bool ?? true }
+            set { defaults.set(newValue, forKey: everywherePrefix + "autoSync") }
         }
 
         var soundMode: SoundMode {

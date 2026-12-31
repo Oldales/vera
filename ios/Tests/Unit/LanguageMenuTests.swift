@@ -119,6 +119,42 @@ final class LanguageMenuTests: XCTestCase {
         XCTAssertEqual(LanguageMenu.tap(plays: false, count: 3), .play)
         XCTAssertEqual(LanguageMenu.tap(plays: true, count: 2), .versions)
         XCTAssertEqual(LanguageMenu.tap(plays: true, count: 1), .nothing)
+        // (while another copy's sound is on its way, a tap on what plays keeps it)
+        XCTAssertEqual(LanguageMenu.tap(plays: true, getting: true, count: 2), .keep)
+        XCTAssertEqual(LanguageMenu.tap(plays: false, getting: true, count: 2), .play)
+    }
+
+    /** One row a language, whatever copy it's from: the video's own first, and another copy's says so */
+    func testAnotherCopysLanguagesAreInTheSameList() {
+        func track(_ id: Int, _ lang: String, _ title: String = "", file: String = "") -> MPV.Track {
+            MPV.Track(id: id, type: "audio", title: title, lang: lang, codec: "ac3", channels: 6, external: !file.isEmpty, forced: false, file: file, selected: false)
+        }
+        let latin = BorrowLanguage(name: "Spanish (Latino)", code: "spa", region: "latin")
+        let all = LanguageMenu.audio(
+            [track(1, "eng"), track(2, "es-419", "Spanish (Latino)", file: "borrowed")], borrowed: { $0.file == "borrowed" },
+            others: [BorrowLanguage(name: "Spanish", code: "spa"), BorrowLanguage(name: "German", code: "deu"), BorrowLanguage(name: "English", code: "eng")], wanted: ["eng"]
+        )
+        XCTAssertEqual(all.map(\.name), ["English", "German", "Spanish"])
+        XCTAssertEqual(titles(all[0]), ["5.1 | AC3", "From another copy"])
+        XCTAssertEqual(titles(all[1]), ["From another copy"])
+        XCTAssertEqual(titles(all[2]), ["Latin America | 5.1 · AC3 · From another copy", "From another copy"])
+        // (the same words before and after it was got)
+        XCTAssertEqual(titles(LanguageMenu.audio([], others: [latin], wanted: [])[0]), ["Latin America | From another copy"])
+        // one that couldn't be had makes way for the next, until none is left
+        XCTAssertEqual(LanguageMenu.best(all[0].versions) { $0 == all[0].versions[0].of }, all[0].versions[1].of)
+        XCTAssertEqual(LanguageMenu.best(all[0].versions) { _ in true }, all[0].versions[0].of)
+    }
+
+    func testTheAudioMenuSaysWhyItHasNothingFromOtherCopies() {
+        XCTAssertEqual(BorrowNote.of(possible: false, looking: true, found: nil), "")
+        XCTAssertEqual(BorrowNote.of(possible: true, looking: true, found: 0), BorrowNote.looking)
+        XCTAssertEqual(BorrowNote.of(possible: true, looking: false, found: nil), BorrowNote.missed)
+        XCTAssertEqual(BorrowNote.of(possible: true, looking: false, found: 0), BorrowNote.none)
+        XCTAssertEqual(BorrowNote.of(possible: true, looking: false, found: 2), "")
+        XCTAssertTrue(BorrowNote.looks(looking: false, found: nil))
+        XCTAssertTrue(BorrowNote.looks(looking: false, found: 0))
+        XCTAssertFalse(BorrowNote.looks(looking: false, found: 1))
+        XCTAssertFalse(BorrowNote.looks(looking: true, found: nil))
     }
 
     func testOnADubInTheSameLanguageCaptionAndDubLabelsBeatRegularAndSignsStayLast() {

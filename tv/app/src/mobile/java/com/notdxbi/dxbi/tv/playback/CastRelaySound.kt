@@ -7,9 +7,6 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
 
-/** Decoded sound: [channels] samples for each moment, one moment after the other */
-class CastPcm(val timeUs: Long, val rate: Int, val channels: Int, val samples: ShortArray)
-
 /**
  * Surround sound as stereo, at [out] samples a second. Dialogue comes from the centre speaker, so it goes to both sides;
  * what adds up to too much is rounded off softly instead of cut.

@@ -2,8 +2,8 @@
 
 import PackageDescription
 
-// Local SwiftPM wrapper for streamyfin/MPVKit 1.1.1-av1 (mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later).
-// Upstream's Package.swift at tag 1.1.1-av1 serves mpvkit/MPVKit without vo=avfoundation; Streamyfin
+// Local SwiftPM wrapper for Vera's fork of streamyfin/MPVKit, 1.1.1-av1-vera1 (mpv 0.42.0 + FFmpeg 9.1, LGPL-3.0-or-later).
+// Upstream's Package.swift at tag 1.1.1-av1 serves mpvkit/MPVKit without vo=avfoundation; the fork
 // publishes its combined vo=avfoundation framework as MPVKit.xcframework.zip on the release.
 let package = Package(
     name: "MPVKit",
@@ -40,8 +40,8 @@ let package = Package(
         ),
         .binaryTarget(
             name: "MPVKit",
-            url: "https://github.com/streamyfin/MPVKit/releases/download/1.1.1-av1/MPVKit.xcframework.zip",
-            checksum: "6a377a3dfa45986febf3e1b3032bf735158a036938a9952c1d88a7eb9aecda1d"
+            url: "https://github.com/Oldales/MPVKit/releases/download/1.1.1-av1-vera1/MPVKit.xcframework.zip",
+            checksum: "692ff67f53a4e629de0cbab84144507f09a4832b6de0fc734671c2f849ad411e"
         ),
     ]
 )

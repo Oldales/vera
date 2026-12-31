@@ -1227,15 +1227,26 @@ export function veraAdultStreamText(st) {
     .filter((s) => typeof s === "string" && s.trim()).map(decode).concat(names, description).join("\n").trim();
 }
 
+// The words looked for in the whole text at once: a marker can be split over two lines or folders
+function _veraMarkersOf(st) {
+  const text = veraAdultStreamText(st).replace(_VERA_INVISIBLE_RE, "");
+  if (!text) return { vr: [], words: [] };
+  const vr = text.split(/\r?\n|[\\/]/).map((l) => _VERA_VR_STREAM_RE.exec(l.replace(_VERA_VIDEO_EXT, " "))?.[0]).filter(Boolean);
+  return { vr, words: [..._veraMarkerWords(text.replace(_VERA_VIDEO_EXT, " ")).matchAll(_VERA_ADULT_STREAM_RE)].map((m) => m[0]) };
+}
+
+// Each marker in a stream's names and folders, once, whatever its title: as another stream's name they say the same of any
+// title (WatchDiarySpec.lean section 17). An addon's own 18+ mark isn't one of them.
+export function veraAdultMarkers(st) {
+  const { vr, words } = _veraMarkersOf(st);
+  return [...new Set([...vr, ...words].map((one) => one.trim().toLowerCase()))];
+}
+
 function _veraAdultMarkerIn(st, { allowedNorm = "", titleIsAdult = false, titleIsVr = false } = {}) {
   if (!titleIsAdult && veraAdultTitleMarked(st)) return true;
-  const text = veraAdultStreamText(st).replace(_VERA_INVISIBLE_RE, "");
-  if (!text) return false;
-  if (!titleIsVr && text.split(/\r?\n|[\\/]/).some((l) => _VERA_VR_STREAM_RE.test(l.replace(_VERA_VIDEO_EXT, " ")))) return true;
-  if (titleIsAdult) return false;
-  const f = _veraMarkerWords(text.replace(_VERA_VIDEO_EXT, " "));
-  const own = (word) => allowedNorm.includes(" " + String(word).toLowerCase() + " ");
-  return [...f.matchAll(_VERA_ADULT_STREAM_RE)].some((m) => !own(m[0]));
+  const { vr, words } = _veraMarkersOf(st);
+  if (!titleIsVr && vr.length) return true;
+  return !titleIsAdult && words.some((word) => !allowedNorm.includes(" " + word.toLowerCase() + " "));
 }
 
 // (P0-A) Whether a stream carries a porn or VR-180 marker that isn't its title's own (the title's name and aliases

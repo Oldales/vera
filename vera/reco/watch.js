@@ -293,14 +293,12 @@ export function createWatch(deps = {}) {
       return true;
     },
 
-    // A title's details from an addon or Stremio's page: its videos in Stremio's own order
-    learn(meta, now = Date.now(), lastWatched = 0) {
-      if (!meta || typeof meta.id !== "string" || !this.episodic(meta) || !Array.isArray(meta.videos) || !meta.videos.length ||
-          meta.videos.length > 5000) return false;
-      if (meta.behaviorHints && meta.behaviorHints.hasScheduledVideos && meta.type === "channel") return false;
+    // A series' videos in Stremio's own order: [{ s, e, t, id }], or null when they aren't all usable
+    videosOf(meta) {
+      if (!Array.isArray(meta?.videos) || !meta.videos.length || meta.videos.length > 5000) return null;
       const v = [], ids = new Set();
       for (const x of meta.videos) {
-        if (!x || typeof x.id !== "string" || !x.id || x.id.length > 200) return false;
+        if (!x || typeof x.id !== "string" || !x.id || x.id.length > 200) return null;
         if (ids.has(x.id)) continue;
         ids.add(x.id);
         const named = /:(\d+):(\d+)$/.exec(x.id) || [];
@@ -313,10 +311,27 @@ export function createWatch(deps = {}) {
         v.push({ s: season ?? this.number(named[1]), e: episode ?? this.number(named[2]), t: Number.isFinite(out) ? out : null, id: x.id,
           by: [told ? x.season : -Infinity, told ? x.episode : -Infinity, Number.isFinite(released) ? released : -Infinity] });
       }
-      if (!v.length) return false;
+      if (!v.length) return null;
       // (stremio-core, watched_bitfield: season, episode, date; none of one first)
       const before = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
       v.sort((a, b) => before(a.by[0], b.by[0]) || before(a.by[1], b.by[1]) || before(a.by[2], b.by[2]));
+      return v;
+    },
+    // Which of these videos Stremio's bitfield has as watched, or null: none kept, or it can't be laid on them
+    watchedOf(watched, videos) {
+      const field = this.decode(watched), at = field ? videos.findIndex((one) => one.id === field.anchor) : -1;
+      if (at < 0) return null;
+      const offset = field.length - 1 - at, had = (p) => p >= 0 && p < field.length && ((field.values[p >> 3] >> (p & 7)) & 1) === 1;
+      const own = videos.filter((_, i) => had(i + offset));
+      return own.length === field.count ? own : null;
+    },
+
+    // A title's details from an addon or Stremio's page
+    learn(meta, now = Date.now(), lastWatched = 0) {
+      if (!meta || typeof meta.id !== "string" || !this.episodic(meta)) return false;
+      if (meta.behaviorHints && meta.behaviorHints.hasScheduledVideos && meta.type === "channel") return false;
+      const v = this.videosOf(meta);
+      if (!v) return false;
       const status = String(meta.status || "").toLowerCase(), info = String(meta.releaseInfo || meta.year || "");
       const ended = /ended|cancel|completed|finished/.test(status) || (!status && /^\s*\d{4}\s*[-–—]\s*\d{4}\s*$/.test(info));
       const list = { at: now, ended: ended ? 1 : 0, v: v.map((x) => {

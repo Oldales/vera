@@ -1,8 +1,9 @@
+import CoreMedia
 import Network
 import XCTest
 @testable import Dxbi
 
-/** Verifies MPVKit 1.1.1-av1 (mpv 0.42 + FFmpeg 9.1), avfoundation output, HLS, and real GnuTLS CA verification. */
+/** Verifies MPVKit 1.1.1-av1-vera1 (mpv 0.42 + FFmpeg 9.1), avfoundation output, HLS, and real GnuTLS CA verification. */
 final class MPVTests: XCTestCase {
 
     private func makeWrongCAFile(from caPath: String) throws -> URL {
@@ -99,7 +100,7 @@ final class MPVTests: XCTestCase {
 
         XCTAssertEqual(player.initOptionErrors, [], "mpv rejected startup options: \(player.initOptionErrors)")
         let version = try XCTUnwrap(player.optionValue("mpv-version"))
-        XCTAssertTrue(version.contains("0.42"), "Expected mpv 0.42.x from MPVKit 1.1.1-av1, got: \(version)")
+        XCTAssertTrue(version.contains("0.42"), "Expected mpv 0.42.x from MPVKit 1.1.1-av1-vera1, got: \(version)")
         XCTAssertEqual(player.optionValue("vo"), "avfoundation")
         XCTAssertEqual(player.optionValue("tls-verify"), "yes")
         XCTAssertEqual(player.optionValue("tls-ca-file"), caPath)
@@ -161,6 +162,67 @@ final class MPVTests: XCTestCase {
         assertTLSFailure(badSeg, label: "HTTPS HLS segments")
     }
 
+    // MARK: - The layer's clock and the black bars
+
+    /** mpv stamps its frames with the layer's clock: it runs from the start, whatever plays */
+    func testTheLayersClockRuns() throws {
+        let player = MPV()
+        defer { player.quit() }
+        let timebase = try XCTUnwrap(player.layer.controlTimebase)
+        XCTAssertEqual(CMTimebaseGetRate(timebase), 1)
+        let before = player.clock
+        XCTAssertGreaterThanOrEqual(before, PiPClock.start)
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertGreaterThan(player.clock - before, 0.15)
+    }
+
+    func testThisBuildOfMpvMeasuresBlackBars() {
+        let player = MPV()
+        defer { player.quit() }
+        XCTAssertTrue(player.canMeasureBars, "Remove black bars needs Vera's build of MPVKit (avfoundation-measure-bars)")
+        XCTAssertEqual(player.optionValue("avfoundation-measure-bars"), "no")
+        for on in [true, false] {
+            player.measureBars(on)
+            for _ in 0..<100 where player.optionValue("avfoundation-measure-bars") != (on ? "yes" : "no") { Thread.sleep(forTimeInterval: 0.02) }
+            XCTAssertEqual(player.optionValue("avfoundation-measure-bars"), on ? "yes" : "no")
+        }
+    }
+
+    /** Borrowed sound may say nothing for a whole pause, so mpv opens it without its time limit, and only that */
+    func testBorrowedSoundIsOpenedWithoutATimeLimit() throws {
+        // a server that takes the call and says nothing
+        let listener = try NWListener(using: .tcp, on: .any)
+        let line = DispatchQueue(label: "dxbi.test.silent")
+        let ready = DispatchSemaphore(value: 0), asked = DispatchSemaphore(value: 0)
+        var held: [NWConnection] = []
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { held.append($0); $0.start(queue: line); asked.signal() }
+        listener.start(queue: line)
+        XCTAssertEqual(ready.wait(timeout: .now() + 5), .success)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let file = try tone()
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let player = MPV()
+        defer { player.quit() }
+        func limit() -> Double? { player.optionValue("network-timeout").flatMap(Double.init) }
+        func wait(_ seconds: Double, for done: () -> Bool) {
+            for _ in 0..<Int(seconds * 50) where !done() { Thread.sleep(forTimeInterval: 0.02) }
+        }
+        XCTAssertEqual(limit(), 30)
+        player.pause()
+        player.load(file.path, start: 0, headers: [:], audioLanguage: nil)
+        wait(10) { player.optionValue("duration") != nil }
+        XCTAssertNotNil(player.optionValue("duration"), "the tone never opened")
+        player.addAudio("http://127.0.0.1:\(port)/a.mka", title: "Borrowed", lang: "es")
+        XCTAssertEqual(asked.wait(timeout: .now() + 10), .success, "mpv never asked for the sound")
+        XCTAssertEqual(limit(), 0)
+        listener.cancel()
+        line.sync { held.forEach { $0.cancel() } }
+        wait(20) { limit() == 30 }
+        XCTAssertEqual(limit(), 30, "the video's own streams need the limit back")
+    }
+
     // MARK: - Sound modes
 
     /** A second of a quiet tone, as a WAV file */
@@ -199,6 +261,6 @@ final class MPVTests: XCTestCase {
             XCTAssertEqual(complaints(mode.mpvAudioFilter), [], mode.label)
         }
         // (and it would say so: this one isn't in the build)
-        XCTAssertNotEqual(complaints("lavfi=[acompressor=ratio=3]"), [], "acompressor is here now: Night mode can be too")
+        XCTAssertNotEqual(complaints("lavfi=[dynaudnorm]"), [], "dynaudnorm is here now: this needs another that isn't")
     }
 }

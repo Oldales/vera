@@ -15,7 +15,7 @@
 
 **Forty streams, all called something like `2160p.WEB-DL.DV.HEVC`.** Press Play. Vera takes the best one your device can handle, in your language. If the link is dead, it goes to the next. The list is still there if you like lists.
 
-**Subtitles that are two seconds late.** Vera listens to the voices and moves the subtitles to match. We tried it on seven episodes: 15% of the lines were on time before, 88% after. [Here's the test.](tv/README.md#subtitles-that-sync-themselves-phone-player-and-casts) *(Android phone)*
+**Subtitles that are two seconds late.** Vera listens to the voices and moves the subtitles to match. We tried it on seven episodes: 15% of the lines were on time before, 88% after. [Here's the test.](tv/README.md#subtitles-that-sync-themselves-phone-player-and-casts) *(Android phone, iPhone and iPad)*
 
 **You change the subtitles and the film starts loading again.** Pick another one and it just shows up, while the film plays on. *(Android phone and TV)*
 
@@ -23,7 +23,7 @@
 
 **It gets to the good part and starts buffering.** When your connection can't keep up, Vera finds a lighter copy and puts a button on the screen, even before the film has started. One tap and you're back where you were. *(Android phone)*
 
-**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. A little early or late? Nudge it while it plays, and Vera remembers. Subtitles too, fonts and all. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone; sound also on the native TV beta, without the nudging)*
+**The perfect copy, dubbed in the wrong language.** Vera can borrow the sound from another copy and play it under the picture you've got. A little early or late? Nudge it while it plays, and Vera remembers. Subtitles too, fonts and all. And if your language was in the file all along, switching to it doesn't stop the film. *(Android phone; sound also on iPhone, iPad and the native TV beta, without the nudging)*
 
 **Your Continue Watching is full of someone else's cartoons.** Up to eight profiles, each with their own history and Home. Kids profiles get an age limit, and you get a PIN.
 
@@ -67,8 +67,8 @@ New things come to Android phones and tablets first.
 | Profiles, Kids, PINs | ✓ | ✓ | ✓ | ✓ |
 | Moods and watch parties | ✓ | ✓ | ✓ | ✓ |
 | Downloads | ✓ | | ✓ | ✓ |
-| Subtitles that sync themselves | ✓ | | | |
-| Sound from another copy | ✓ | ✓ (beta) | | |
+| Subtitles that sync themselves | ✓ | | | ✓ |
+| Sound from another copy | ✓ | ✓ (beta) | | ✓ |
 | Subtitles from another copy | ✓ | | | |
 | Pictures while you drag the seek bar | ✓ | | | |
 | Casting | ✓ | | | |
@@ -174,7 +174,7 @@ Vera is a fork of [dx.bi](https://github.com/notdxbi/dxbi-stremio). notdxbi buil
 
 **What does the heavy lifting:**
 
-- **Playing video:** [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [Media3](https://github.com/androidx/media), [MPVKit](https://github.com/mpvkit/MPVKit) in [Streamyfin's build](https://github.com/streamyfin/MPVKit), and [Jellyfin's](https://github.com/jellyfin/jellyfin-androidx-media) audio decoder
+- **Playing video:** [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org), [Media3](https://github.com/androidx/media), [MPVKit](https://github.com/mpvkit/MPVKit) in [our fork](https://github.com/Oldales/MPVKit) of [Streamyfin's build](https://github.com/streamyfin/MPVKit), and [Jellyfin's](https://github.com/jellyfin/jellyfin-androidx-media) audio decoder
 - **Hearing when someone talks**, so subtitles can sync: [Silero VAD](https://github.com/snakers4/silero-vad)
 - **Drawing anime signs:** [libass](https://github.com/libass/libass) and [libass-android](https://github.com/peerless2012/libass-android)
 - **Sharper anime:** [Anime4K](https://github.com/bloc97/Anime4K)

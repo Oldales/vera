@@ -49,6 +49,11 @@ final class MPV {
     private(set) var buffering = true
     private(set) var speed: Double = 1
     private(set) var tracks: [Track] = []
+    /** The black bars in the picture, once measureBars is on */
+    private(set) var bars: PlayerControlsModel.MeasuredBars?
+    /** This build of mpv can measure them (Vera's MPVKit) */
+    private(set) var canMeasureBars = false
+    private var measuringBars = false
     private(set) var started = false
     private(set) var rendered = false
     private var voConfigured = false
@@ -66,8 +71,12 @@ final class MPV {
     }
 
     let layer = AVSampleBufferDisplayLayer()
-    /** The layer's clock: the frames mpv sends are stamped from it, and picture in picture reads it */
+    /**
+     * The layer's clock: mpv stamps the frames it sends with it, and picture in picture reads it (PiPClock). It runs from
+     * the start and is never set again: frames already sent would wait for it, or all show at once.
+     */
     private var timebase: CMTimebase?
+    var clock: Double { timebase.map { CMTimeGetSeconds(CMTimebaseGetTime($0)) } ?? PiPClock.start }
     /** mpv itself. Both queues ask for it, and quit() takes it away from the main thread: always through the lock */
     private var opened: OpaquePointer?
     private let lock = NSLock()
@@ -92,8 +101,8 @@ final class MPV {
         layer.preventsDisplaySleepDuringVideoPlayback = true
         layer.backgroundColor = UIColor.black.cgColor
         if CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &timebase) == noErr, let timebase {
-            CMTimebaseSetTime(timebase, time: .zero)
-            CMTimebaseSetRate(timebase, rate: 0)
+            CMTimebaseSetTime(timebase, time: CMTime(seconds: PiPClock.start, preferredTimescale: 1000))
+            CMTimebaseSetRate(timebase, rate: 1)
             layer.controlTimebase = timebase
         }
         guard let mpv = mpv_create() else {
@@ -115,7 +124,7 @@ final class MPV {
         set("cache", "yes")
         set("demuxer-max-bytes", "150MiB")
         set("demuxer-max-back-bytes", "50MiB")
-        set("network-timeout", "30")
+        set("network-timeout", Self.networkLimit)
         set("user-agent", "Mozilla/5.0 dx.bi")
         set("sub-ass-override", "scale")
         // GnuTLS in MPVKit has no access to iOS's system trust store; verify HTTPS against the bundled Mozilla CA roots.
@@ -133,9 +142,11 @@ final class MPV {
         }
         for (name, format) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
                                ("paused-for-cache", MPV_FORMAT_FLAG), ("speed", MPV_FORMAT_DOUBLE), ("track-list", MPV_FORMAT_NONE),
-                               ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG), ("vo-configured", MPV_FORMAT_FLAG)] {
+                               ("seeking", MPV_FORMAT_FLAG), ("core-idle", MPV_FORMAT_FLAG), ("vo-configured", MPV_FORMAT_FLAG),
+                               (Self.barsProperty, MPV_FORMAT_NONE)] {
             mpv_observe_property(mpv, 0, name, format)
         }
+        canMeasureBars = string("avfoundation-measure-bars") != nil
         wake.player = self
         mpv_set_wakeup_callback(mpv, { context in
             guard let context else { return }
@@ -421,6 +432,37 @@ final class MPV {
         command(["sub-add", path, start ? "select" : "auto", title, lang], wait: false)
     }
 
+    /** A borrowed audio stream served locally on loopback (`BorrowServer`: never an external URL, so mpv's
+        `http-header-fields` never leave this device). */
+    func addAudio(_ url: String, title: String, lang: String, select: Bool = true) {
+        guard url.hasPrefix("http://127.0.0.1:") else { return }
+        let args = ["audio-add", url, select ? "select" : "auto", title, lang]
+        // Our own server says nothing while its sound rests during a pause, and mpv would give up on it after a few
+        // time limits: the sound would end there. A stream keeps the limit it started with, so it's off just for this
+        // opening, until mpv answers (`MPV_EVENT_COMMAND_REPLY`).
+        control.async { [weak self] in
+            guard let self, let handle = self.handle else { return }
+            self.opening += 1
+            mpv_set_property_string(handle, "network-timeout", "0")
+            if Self.withCArgs(args, { mpv_command_async(handle, Self.audioAdded, &$0) }) < 0 { self.audioOpened() }
+        }
+    }
+
+    private static let networkLimit = "30"
+    private static let audioAdded: UInt64 = 1
+    /** The borrowed sounds mpv is opening right now (on `control`) */
+    private var opening = 0
+
+    private func audioOpened() {
+        opening -= 1
+        guard opening == 0, let handle else { return }
+        mpv_set_property_string(handle, "network-timeout", Self.networkLimit)
+    }
+
+    func removeAudio(_ id: Int) {
+        command(["audio-remove", String(id)], wait: false)
+    }
+
     // (shown at once: the button doesn't wait for mpv to say so)
     func play() { beforePlay?(); paused = false; property("pause", "no"); onChange?() }
     func pause() { paused = true; property("pause", "yes"); onChange?() }
@@ -440,9 +482,27 @@ final class MPV {
     /** Fit the screen, fill it (cropping the edges) or stretch to it */
     func gravity(_ g: AVLayerVideoGravity) { layer.videoGravity = g }
     func subtitleScale(_ scale: Double) { property("sub-scale", String(format: "%.2f", scale)) }
-    func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.2f", seconds)) }
+    func subtitleDelay(_ seconds: Double) { property("sub-delay", String(format: "%.3f", seconds)) }
+    /** How fast the file's own times go by: for one made for a faster or a slower video */
+    func subtitleSpeed(_ rate: Double) { property("sub-speed", String(format: "%.6f", rate)) }
+    /** How many seconds are loaded ahead of what plays */
+    func loadedAhead(_ completion: @escaping @MainActor (Double) -> Void) {
+        control.async { [weak self] in
+            let seconds = Double(self?.string("demuxer-cache-duration") ?? "") ?? 0
+            Task { @MainActor in completion(seconds) }
+        }
+    }
     func subtitleMarginY(_ margin: Int) { property("sub-margin-y", String(max(0, margin))) }
     func audioFilter(_ filter: String) { property("af", filter) }
+
+    private static let barsProperty = "user-data/avfoundation/bars"
+    /** The video output looks at a frame about 2.5 times a second, and says so when the bars are others: only while that's used */
+    func measureBars(_ on: Bool) {
+        // (what it said may not be so any more when it's on again: it says it anew then, paused too)
+        measuringBars = on
+        if !on { bars = nil }
+        if canMeasureBars { property("avfoundation-measure-bars", on ? "yes" : "no") }
+    }
 
     /** Applies Stremio's `subtitleStyle` dictionary (bold, colours, vertical offset) to mpv. */
     func applySubtitleStyle(_ style: JSON) {
@@ -501,13 +561,6 @@ final class MPV {
             let snapshot = stats
             Task { @MainActor in completion(snapshot) }
         }
-    }
-
-    /** Keeps the layer's clock with mpv's: where it is, and how fast it's going */
-    private func clock() {
-        guard let timebase else { return }
-        CMTimebaseSetTime(timebase, time: CMTime(seconds: position, preferredTimescale: 1000))
-        CMTimebaseSetRate(timebase, rate: paused ? 0 : speed)
     }
 
     // MARK: - Hearing back
@@ -578,6 +631,9 @@ final class MPV {
                     let double = property.format == MPV_FORMAT_DOUBLE ? property.data?.assumingMemoryBound(to: Double.self).pointee : nil
                     let flag = property.format == MPV_FORMAT_FLAG ? (property.data?.assumingMemoryBound(to: Int32.self).pointee ?? 0) != 0 : nil
                     let tracks = name == "track-list" ? self.readTracks() : nil
+                    let bars = name == Self.barsProperty ? self.string(name).flatMap {
+                        PlayerControlsModel.MeasuredBars($0, aspect: Double(self.string("video-params/aspect") ?? "") ?? 0)
+                    } : nil
                     if name == "core-idle", let flag {
                         self.logLock.lock()
                         self.logTracker.onCoreIdle(flag)
@@ -588,6 +644,8 @@ final class MPV {
                         self.logLock.unlock()
                     }
                     onMain {
+                        // (one that was on its way when it was switched off is an old one)
+                        if let bars, self.measuringBars { self.bars = bars }
                         if self.pendingLoads > 0 {
                             switch name {
                             case "pause": if let flag { self.paused = flag }
@@ -643,7 +701,6 @@ final class MPV {
                             self.rendered = true
                             self.started = true
                         }
-                        self.clock()
                         self.onChange?()
                     }
                 case MPV_EVENT_FILE_LOADED:
@@ -686,7 +743,6 @@ final class MPV {
                         guard let target = self.pendingSeekTarget, abs(target - settled) < 1 else { return }
                         self.pendingSeek = nil
                         self.position = settled
-                        self.clock()
                         self.onSeekSettled?(settled)
                         self.onChange?()
                     }
@@ -704,6 +760,8 @@ final class MPV {
                         self.logTracker.onEnd(ended: false, code: code, error: error ?? "it couldn't be opened")
                         self.logLock.unlock()
                     }
+                case MPV_EVENT_COMMAND_REPLY where event.reply_userdata == Self.audioAdded:
+                    self.control.async { [weak self] in self?.audioOpened() }
                 case MPV_EVENT_SHUTDOWN:
                     return
                 default:

@@ -33,3 +33,6 @@ phone/net/VeraCatalogClientTest.kt
 phone/net/VeraReviewsAndSkipTest.kt
 phone/net/VeraSearchNetFixesTest.kt
 phone/net/VeraTmdbAndAboutTest.kt
+playback/SubtitleSyncTest.kt
+playback/SyncHearingTest.kt
+playback/SyncSpeechTest.kt

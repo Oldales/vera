@@ -13,6 +13,40 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   *Review setup*; notices, What's new, and update offers wait until setup finishes; per-account completion keys are
   SHA-256 hashed on disk; and *Profile → Setup guide* reopens it anytime (gated by the parental PIN on Kids profiles;
   `SetupRules.swift`, `SetupStore.swift`, `SetupWizardView.swift`, `SetupWizardSpec.lean`).
+- **Audio from another copy (iPhone and iPad):** the player's Audio menu lists languages the playing video doesn't have, that
+  other streams of the same episode or film say they do, among its own, as on Android. When another copy matches the
+  video's length within 500 ms and supports multi-range reads, Vera range-reads only its audio track (MKV or MP4) under the
+  same per-host `BorrowPace` rate limit and `NetGuard` redirect/header rules, and feeds a seekable audio-only stream into `mpv`
+  over local loopback (`audio-add`) without reloading the video. Otherwise it switches to that copy at the same place. If the
+  borrowed audio stops loading, playback returns to the video's own track. Remembered per profile and title so the next episode
+  borrows automatically without ever switching files automatically (`BorrowedAudio.swift`, `BorrowRules.swift`, `BorrowLink.swift`,
+  `BorrowFile.swift`, `BorrowMkv.swift`, `BorrowMp4.swift`, `BorrowTrack.swift`, `LanguageMenu.swift`, `BorrowAudioTests.swift`). Another copy is read by the same 18+ and wrong-video
+  checks as the video itself: every address on the way and the name the server gives the file (`MediaDestination`).
+- **Subtitles that sync themselves (iPhone and iPad):** the player moves an addon's subtitles to where the voices are, takes another
+  file in the same language when that fits better, and says so when they seem to belong to another video, as on Android. The switch
+  *Auto-sync* is in the player's *Subtitles → Size and timing*, on for each profile until it's switched off. − and + still work: the timing is then
+  yours until *Reset*. The phone reads the video's sound a second time for this, in small parts and only on a connection that
+  doesn't count data. Not for torrents and streams in parts (HLS, DASH). Android's own listener runs in both apps now
+  (`SyncDirector.kt` and the files next to it moved to `main`, `front/Sync.kt`, `SubtitleAutoSync.swift`, `SoundEars.swift`,
+  `SoundBytes.swift`, `SubtitleSyncSpec.lean`).
+- **Vera remembers what you watched, for the new stats page (all apps):** with *Watch stats* on, each time you play something for five
+  minutes or more is kept as a line of its own: the title and episode, when, how long it really played and whether you finished
+  it, with your like or dislike. It syncs with your other devices, waits on the device while there's no internet, and counts a video
+  that stopped and went on as one. What you watched before comes from your Stremio library, once, as estimates without a date
+  (`vera/stats/import.js`). 18+ titles and streams, and ones Vera isn't sure of, never leave the device. *Your stats* looks
+  the same for now; the page that shows all this comes later. On Android, *Settings → Privacy & sync → Delete all history* clears it
+  for the current profile on every device, and the stats with it. [PRIVACY.md](PRIVACY.md) says what is stored
+  (`vera/stats/`, `vera/bridge/playback/diary.js`, `WatchDiarySpec.lean`).
+- **Night mode, a full Dialogue boost and Remove black bars (iPhone and iPad):** the player's Audio menu has *Night mode*, and
+  *Dialogue boost* now evens out loud and quiet speech too: both use the Windows app's own filters. *Remove black bars* in
+  Picture enlarges a film whose bars are part of the video until the picture reaches the screen's edges, up to twice the size. When
+  the picture opens up (IMAX scenes) it shows in full at once; wider bars have to stay 4 seconds first. Subtitles move
+  up by what is cut below the picture, except styled (ASS) and picture ones, which keep the file's place. It's only offered
+  when the player can measure the bars. The video layer's clock now runs by itself, as the new mpv build stamps its frames with it,
+  and picture in picture gets its place from that clock. Needs Vera's own build of MPVKit
+  ([Oldales/MPVKit](https://github.com/Oldales/MPVKit)), which adds the sound filters and the measuring
+  (`ios/Dxbi/Player/PlayerControlsModel.swift`, `MPV.swift`, `Playback.swift`, `PictureInPicture.swift`,
+  `PlayerControlsSpec.lean` sections 9 and 10, `vera/test/platform/ios-sound.test.mjs`).
 - **Faster dub and borrowed-subtitle switching with fewer reloads (Android phone, tablet & TV):**
   - **Fewer audio reloads:** switching between own audio tracks no longer reloads when a kept whole track is silent near the playhead
     or still filling right after a seek (`VeraAudioTracks.kt`, `AudioKeptSpec.lean`), Opus's 80 ms preroll lowers `floorUs` as earlier
@@ -238,7 +272,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   spinner while Vera gets it. *Best match*, *All subtitles* and *Language* are gone. The cast sheet and the TV
   player's menus work the same way; on the TV a pick leaves the menu open, *Timing* is a page of its own, and Back goes a page back
   before it closes the menu. The iPhone's are the
-  phone's, without sound from another copy
+  phone's
   (`VeraLanguageMenu.kt`, `LanguageMenu.swift`, `PlayerSheets.swift`, `PhoneControls.kt`, `CastLanguages.kt`, `PlayerControls.kt`, `LanguageMenuSpec.lean`).
 
 - **Stream and profile safety (all devices)** — Vera checks filenames, URL folders and visible redirects before handing off a video. Unrelated releases need manual selection, even when the optional AI check is unavailable. These checks also cover alternate audio and Cast subtitle timing. Vera skips adult providers and catalog options with 18+ off. A saved adult classification survives a metadata refresh. Search, previews, cached extras and marked downloads respect the current Viewer’s 18+ setting.

@@ -31,8 +31,9 @@
 //   an opinion-only line    source "opinion": a like or dislike newer than the delete brought the row back, without its
 //                           session
 // The Worker adds, on lines it hands out:
-//   seq         its accept order: the pull cursor, and what emptiedSeq is compared with. Never used to merge. 0, only on a
-//               device: no server's, but one can have the line (store.js, Class and rehash)
+//   seq         the number of the save that changed it last: the pull cursor, and what emptiedSeq is compared with. Every save
+//               has the next number, for all that it changes, and all lines of one id have the same one. Never used to merge.
+//               0, only on a device: no server's, but one can have the line (store.js, Class and rehash)
 //   serverStart, serverEditedAt, serverOpinionAt, serverDeletedAt    (SERVER_TIMES) the times in server time; merges compare
 //               these. serverStart is the one accepted first. A device keeps them as they are and sends them along as they
 //               are (TIMES, below)
@@ -108,24 +109,47 @@
 //     a clear on a tombstone outlives a Delete all: it names nothing, and which id it was made under isn't known
 //
 // THE WORKER API: POST /diary, next to /sync (workerTransport().post(PATH, …)), body { v: 1, op, sentAt, … }
-//   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq? }], quota: "ok" | "full" }
-//                                           status "accepted" | "rejected" (reason: REJECT) | "full". Tombstones are
-//                                           applied even over the quota. A session write to a deleted line is
-//                                           "accepted" and changes nothing. viewer is the id the line was made under,
+//   How the Worker keeps it, and why a pull is the way it is: vera/sync/diary.sql, DiaryStoreSpec.
+//   upload        { lines }              -> { results: [{ id, viewer, status, reason?, seq?, line? }], prev, quota: "ok" | "full" }
+//                                           status "accepted" | "rejected" (reason: REJECT) | "full" (LINES, PART_LINES) |
+//                                           "later": nothing was done with it, because the request had enough to open; send
+//                                           it again as it is. The lines of at least one part are always done, so sending
+//                                           the rest again comes to an end. Only a line
+//                                           that is new to the Worker can be full; a tombstone still goes in until twice
+//                                           LINES. A session write to a deleted line is "accepted" and changes nothing. viewer is the id the line was made under,
 //                                           merged away or not: that id's own deletedAt is the one it is checked against.
 //                                           results[i] answers lines[i]: two lines of one request can have the same id and
-//                                           viewer, when a merge isn't heard of here yet
-//   pull          { cursor }             -> { lines, viewers: [{ viewer, state, stateAt, deletedAt, emptiedSeq, seq }],
+//                                           viewer, when a merge isn't heard of here yet.
+//                                           line: what the Worker has now, as a pull hands it out, when that isn't what
+//                                           stamped() makes of the line that was sent (another device's part won, a delete,
+//                                           a merged viewer). prev: the newest seq before this save. When that is the
+//                                           device's cursor, the answer has all that a pull would bring, and the cursor goes
+//                                           to seq without one (own_save_is_known; store.js, settle)
+//   pull          { cursor, upto?, part?, plain? } -> { upto, packs: [pack], part?,
+//                                           viewers: [{ viewer, state, stateAt, deletedAt, emptiedSeq, seq }],
 //                                           aliases: [{ from, to, seq }],
-//                                           markers: [{ viewer, device, name, at, seq }],
-//                                           cursor, more }. Every changed row has a seq of its own, or a page that ends
-//                                           between two equal ones would skip the second. A page is the next changes of all
-//                                           four lists together, in seq order, and cursor the last one's. Every page also has
-//                                           all other viewer records past the cursor it was asked for, also those with a seq
-//                                           after the page's own cursor, which come again on their own page. For a device needs
-//                                           every Delete all before the first line: a hide gives a record a new seq, behind the
-//                                           lines that were joined since its Delete all (deletes_before_lines). After those a
-//                                           device applies the page in seq order too, as one list (store.js, apply).
+//                                           markers: [{ viewer, device, name, at, seq }] }
+//                                           A pull is a round of requests. The first has only the cursor. Its answer has
+//                                           upto, the newest seq at that moment, the lines changed last, and every viewer
+//                                           record, alias and marker with a seq past the cursor. While an answer has a part,
+//                                           the next request asks { cursor, upto, part } with it and gets more packs, about
+//                                           PULL_BYTES an answer; those have no viewers, aliases or markers.
+//                                           A pack is a list of copies [{ id, seq, lines }], packed as vera/sync/pack.js packs
+//                                           a value (plain: true, from a device that can't unpack: the list itself). A copy is
+//                                           every line of one id, whichever viewer it is under, without id and seq. Packs go
+//                                           out as they are stored. So they also have copies from before the cursor, and one id
+//                                           can come twice, with an older copy; that one always has a lower seq. A copy with a
+//                                           seq past upto was changed since, and belongs to the next round, with the record or
+//                                           alias it can depend on. newestCopies takes from a round what counts. An id without
+//                                           any line left can come too, or not: what went is told by the viewer records.
+//                                           Then the device applies the round (store.js, apply) and its cursor becomes upto.
+//                                           Is the last answer's seq past upto, it starts the next round. A round that isn't
+//                                           finished is dropped: nothing of it was used.
+//                                           The order inside a round: first the deletedAt of every viewer record, because a
+//                                           line can have been joined from another id since that Delete all
+//                                           (deletes_before_lines). Then every emptiedSeq, because a line can have been made
+//                                           again under an id that went (emptied_before_lines). Then everything by seq, and
+//                                           with one seq aliases, lines, viewers, markers.
 //                                           emptiedSeq: the seq of the viewer's last hard delete. It stays after a restore,
 //                                           so a device that was away for both still drops what went: that viewer's rows with
 //                                           a seq at or before it. A row with a deletedAt leaves its tombstone, and one with
@@ -140,11 +164,11 @@
 //                                           later of the two, and the lines made under it lose the sessions that started
 //                                           at or before `at` and the opinions given until then. A newer opinion on an
 //                                           older line stays, as an opinion-only line. To a new server each id goes alone,
-//                                           with its own deletedAt as serverAt. A tombstone stays as it is
+//                                           with its own deletedAt as serverAt. A tombstone stays as it is.
+//                                           Nothing at all when no listed id's deletedAt becomes later
 //   rekeyViewer   { from, to }           -> {}             (idempotent; the alias is kept for later uploads). The alias
-//                                           gets its seq first, then every line that moved and is new or different where
-//                                           it went. Two lines that meet are merged (merge.js). Each id keeps its own
-//                                           deletedAt and markers. When two devices merge a pair in opposite directions the
+//                                           and every line that moved get the seq of this save. Two lines that meet are
+//                                           merged (merge.js). Each id keeps its own deletedAt and markers. When two devices merge a pair in opposite directions the
 //                                           first one counts: the other device pulls that alias and drops its own
 //   hideViewer    { viewer }             -> {}             (soft; the Worker deletes 30 days after it heard of it, so a new
 //                                           server starts the 30 days over. Hiding a hidden one again keeps the first time.
@@ -156,11 +180,13 @@
 //                                           import is done when it and every id merged into it are marked. Sent again
 //                                           after a lost answer or to a new server it gets first false, also when this
 //                                           device wrote it: nothing may depend on first being true
-// Every 2xx answer also has { ok: true, v: 1, now, salt }: the server's clock, and the account's salt (made on the first
-// call). A salt that differs from the stored one means another server or a pruned account: re-hash and send everything
-// again, that is every row held here that wireLine has an answer for (pulled ones and tombstones too), each id's deletedAt,
-// the aliases, which viewers are hidden, and the markers. The cursor belongs to the old server: it goes back to 0, and the
-// page that brought the new salt isn't applied.
+//   An operation that needs one more alias, record or marker than SIDE_ROWS (a Delete all: than twice that) does nothing and
+//   answers { full: true }. The device takes it off its outbox and changes nothing else.
+// Every 2xx answer also has { ok: true, v: 1, now, salt, seq }: the server's clock, the account's salt (made on the first
+// call), and the newest seq, this save's own included. A salt that differs from the stored one means another server or a
+// pruned account: re-hash and send everything again, that is every row held here that wireLine has an answer for (pulled ones
+// and tombstones too), each id's deletedAt, the aliases, which viewers are hidden, and the markers. The cursor belongs to the
+// old server: it goes back to 0, and the round that brought the new salt isn't applied.
 // An operation without a well-formed viewer (or viewers, from and to) is a 400. Any other status is { error } and, like
 // a network error, keeps the lines and retries with backoff.
 // Times (stamped does all of it for a line): a server time that is sent is taken as it is, at most the Worker's now. Any
@@ -171,16 +197,28 @@
 // The first accepted start of a line is the one that counts. A start later than its sentAt shows a clock that was set back:
 // for an id with a deletedAt that session is refused (BEFORE_DELETE), unless the line has a serverStart, sent or accepted.
 //
+// ALONG WITH /sync. A device syncs anyway when something was watched, so its lines go in that request: an optional
+//   diary: { v: 1, salt, cursor, sentAt, lines }     in the body, lines as in an upload, ALONG_LINES at most, or []
+//   and in the answer { diary: { v: 1, now, salt, seq, … } }. That alone is the answer to no lines: past the cursor, or with
+//   another salt, there is something to pull. With lines it is also either
+//     { results, prev, quota }     as an upload's answer. Only when cursor was the newest seq and the salt the account's: then
+//                                  the device had pulled everything, as it has to before it sends (sync.js, run)
+//     { behind: true }             else, and nothing was kept: pull at /diary, and send the lines after that. An account
+//                                  that has no diary yet, too: its salt is "", and the first call to /diary makes one
+//   No diary in the answer: a server from before it, or its part of the sync failed. The lines wait; an older server has no
+//   /diary either, so nothing is asked there. The Worker saves the sync's own entries first, and a diary never fails a sync.
+//
 // BRIDGE ANSWERS (vera/stats/api.js, the same names on window.__dxbi.phone). Frozen with the approved mockups; the expected
 // answers for their sample diary are vera/test/fixtures/stats-answers.json, and what that can't show is in
 // vera/test/stats/answers-rules.test.mjs. null: it failed, and the page offers Try again.
-//   title    { id, type, name }: the title's id, the merged show's for a split series, and then its name, seasons and
-//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id
+//   title    { id, type, name, poster? }: the title's id, the merged show's for a split series, and then its name, seasons and
+//            episodes too, everywhere (shown in series-merge.js). A picture comes from the id; poster is its address when the
+//            id isn't "tt…" and it is known by now (gather.js)
 //   day      "YYYY-MM-DD" on this device's clock, as a line's day. Times are ms, durations whole seconds
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
 //   episodes counted as different ones are those with another videoOf (below), never just another season and episode: a
-//            split's episode that the merged show doesn't have keeps its own numbers, and those can be another one's there
+//            split's episode that the merged show doesn't have has neither
 //   estimated: true    some of it is from before the diary, an import or an old total, so the page says "about". Of a person:
 //            one of the titles is. Left out otherwise, as every "?" field
 //   order    equal ones in a list go by name, compared as plain text (a < b, not localeCompare), then by id
@@ -214,7 +252,7 @@
 //     habits       { hours: [24], weekdays: [7], binge?, again }, in seconds, of lines only. weekdays starts at weekStart, and a
 //                  line's weekday is its day's. hours: its seconds counted on from its start, as if it was never paused
 //       binge      { id, day, episodes, seconds }: the most episodes of one show in one run, 3 or more. A run: its lines of
-//                  one day, finished or not, each starting less than 30 minutes after the one before ended. episodes: the
+//                  one day, finished or not, each starting less than 30 minutes after all those before it ended. episodes: the
 //                  different ones; seconds: of all its lines. Of equal runs the first
 //       again      [id]: films finished more than once, in any year, the last time in this one. Oldest last time first
 //     dropped      [{ ...title, last, seconds }] for a film, [{ ...title, last, watched, aired }] for a show, newest first, in
@@ -233,7 +271,8 @@
 //       opinion    the newest one given on these lines, left out when that is a clear: the thumb. rating: the title's own now,
 //                  "like", "dislike" or ""; null: it can't have one here (a Kids viewer, or an id that isn't "tt…"), and then
 //                  there's no opinion
-//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film
+//       lines      [{ id, season, episode, start, end, seconds, finished }], oldest first; season and episode null for a film, and
+//                  for an episode of a split that the merged show doesn't have
 //     days         { day: seconds } for the days in rows, the whole day, also when its rows go on in the next answer
 //     next         "" when there is no more. Only this file's callers read it as anything but a text to hand back
 //     watches      how many lines Delete all would delete: every one with a start, also what the filters leave out
@@ -242,8 +281,8 @@
 //     hidden       [title], the ids in statsHidden, by name, but none that another filter leaves out (api.js): an 18+ title's name
 //                  isn't here with 18+ off. One for each show, also when two of its ids are stored.
 //                  Only the id is stored: one that nothing here knows has name "" and type "movie",
-//                  because phone.veraKeep drops a title without a type and then it could never be shown again. A Kids viewer
-//                  doesn't get such a one: nothing can judge it
+//                  because phone.veraKeep drops a title without a type and then it could never be shown again. With 18+ off,
+//                  and for a Kids viewer, such a one isn't here: nothing can judge it, and its id leads to a picture
 //   statsStory({ year })
 //     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from STORY_FROM
 //                  of that year to STORY_TO of the next, both days too.
@@ -284,12 +323,16 @@ export const veraDiaryContract = (() => {
   const NUMBERS = Object.freeze({
     LINE_BYTES: 700,                      // as lineBytes counts
     UPLOAD_LINES: 200,
-    PULL_LINES: 2000,
+    ALONG_LINES: 20,                      // with a /sync; more go to /diary by themselves
+    PULL_BYTES: 1024 * 1024,              // of packs in one answer, unless a single one is larger
     HISTORY_ROWS: 200,
-    QUOTA_BYTES: 20 * 1024 * 1024,        // DIARY_QUOTA_BYTES on the main Worker
-    PUBLIC_QUOTA_BYTES: 5 * 1024 * 1024,  // … and on env.public
-    SIDE_ROWS: 1000,                      // aliases, viewer records and markers, each, per account
-    UPLOAD_EVERY_MS: 2 * 60 * 1000,
+    LINES: 16000,                         // an account. New ones are refused past it; deletes past twice that. While
+                                          // a job hasn't reached every part (diary.sql) the count can be too high: then
+                                          // new ones go in until twice that too, or a Delete all would leave no room yet
+    SIDE_ROWS: 500,                       // aliases, viewer records and markers together; a Delete all: twice that
+    PARTS: 32,                            // the Worker's rows for an account's lines (partOf)
+    PART_LINES: 1500,                     // … and so many in one: LINES divides over them, but a row can't pass 2 MB
+    RECENT_LINES: 60,                     // … and about as many as it keeps by themselves, the ones changed last
     IMPORT_TITLES: 300,                   // per run
     HIDDEN_TITLES: 2000,                  // statsHidden:<viewer>: refuses a new hide; merging two lists may go over it
     POSTER_LOOKUPS: 20,                   // per page open
@@ -316,7 +359,8 @@ export const veraDiaryContract = (() => {
   const SOURCES = Object.freeze(["vera", "estimated", "opinion"]);
   const OPINIONS = Object.freeze(["like", "dislike", ""]);
   const CLASSES = Object.freeze(["clean", "adult", "legacy"]);
-  const MARKERS = Object.freeze({ IMPORT: "import", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: per device)
+  // removed: the import was taken away (Remove), so what another device was still adding goes there too. cutover: per device
+  const MARKERS = Object.freeze({ IMPORT: "import", REMOVED: "removed", OPINIONS: "opinions", CUTOVER: "cutover" }); // (cutover: The apps don't set it: legacy.js, veraCutover, keeps it with the old stats)
   const VIEWER_STATES = Object.freeze(["hidden", "restored", "deleted"]);
   const OPS = Object.freeze(["upload", "pull", "deleteAll", "rekeyViewer", "hideViewer", "restoreViewer", "mark"]);
   const REJECT = Object.freeze({
@@ -375,6 +419,20 @@ export const veraDiaryContract = (() => {
   const opaqueId = async (salt, raw, subtle = crypto.subtle) => {
     const digest = await subtle.digest("SHA-256", new TextEncoder().encode(`${salt || ""}${raw}`));
     return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  };
+
+  // The part of the Worker's store that a line is in, by its id. An import goes up sorted by it
+  const partOf = (id) => parseInt(id.slice(0, 2), 16) >> 3;
+
+  // The lines of one round of a pull that the device has to apply, by seq: of each id the newest copy past the cursor, as
+  // long as it isn't from after the round began
+  const newestCopies = (copies, { cursor, upto }) => {
+    const newest = new Map();
+    for (const copy of copies) {
+      if (copy.seq > cursor && copy.seq <= upto && !(newest.get(copy.id)?.seq >= copy.seq)) newest.set(copy.id, copy);
+    }
+    return [...newest.values()].sort((a, b) => a.seq - b.seq)
+      .flatMap(({ id, seq, lines }) => lines.map((line) => ({ ...line, id, seq })));
   };
 
   const missing = (v) => v == null;
@@ -593,7 +651,7 @@ export const veraDiaryContract = (() => {
   return Object.freeze({
     VERSION: 1, PATH: "/diary", NUMBERS, SOURCES, OPINIONS, CLASSES, MARKERS, VIEWER_STATES, OPS, REJECT,
     WIRE_FIELDS, SERVER_TIMES, AFTER, SERVER_FIELDS, DEVICE_FIELDS, TOMBSTONE_FIELDS, UNSENT,
-    videoOf, rawSession, rawImport, rawLegacy, rawOpinion, rawAgain, rawIdCandidates, opaqueId,
+    videoOf, rawSession, rawImport, rawLegacy, rawOpinion, rawAgain, rawIdCandidates, opaqueId, partOf, newestCopies,
     isTombstone, lineBytes, wireLine, validateLine, stamped, nextStamp, written, settled,
   });
 })();

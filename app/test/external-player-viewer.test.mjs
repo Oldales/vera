@@ -35,6 +35,9 @@ function world({ events = true, type = "series" } = {}) {
         "./externalPlayerProgress": { externalPlayerProgress: { show: (f) => w.card.push(f.name), hide: () => w.card.push("hidden"), update: (st) => w.card.push(st.position), saved: (...a) => w.saved.push(a) } },
     }, { window, location: { hash: "#/" } });
     w.tracker = tracker;
+    // (the watch diary: vera/stats/plays.js)
+    w.diary = [];
+    for (const what of ["diaryStart", "diaryProgress", "diaryClose"]) window.__dxbi[what] = (about) => { w.diary.push([what.slice(5), about]); };
     w.open = async () => {
         const { found: f } = await tracker.prepare(URL);
         assert.ok(f, "the stream is found");
@@ -75,6 +78,58 @@ for (const type of ["series", "movie"]) test(`after a switch the next viewer get
     await w.close();
     assert.deepEqual(w.of("p2"), []);
     assert.deepEqual(w.saved, [], "and nobody is told it was saved");
+});
+
+test("the watch diary hears what played, by the clock: not a pause, a skip or a sleeping PC", async (t) => {
+    let ahead = 0;
+    const real = Date.now;
+    t.mock.method(Date, "now", () => real() + ahead);
+    const w = world(), of = (what) => w.diary.filter(([one]) => one === what).map(([, about]) => about);
+    await w.open();
+    const [start] = of("Start");
+    assert.deepEqual([start.viewer, start.selected.streamRequest.path.id, start.meta.name], ["v1", "tt99999901:1:1", "Quiet Harbour"]);
+    let at = 600;
+    const plays = async (seconds) => { for (let i = 0; i < seconds; i++) { ahead += 1000; at++; await w.at(at); } };
+    await w.at(at);
+    await plays(20);
+    ahead += 60000;
+    await w.at(at, "paused");
+    ahead += 600000;
+    await w.at(at, "paused");
+    await w.at(at);
+    at += 1500; // (skipped)
+    await plays(10);
+    ahead += 3600000; // (the PC slept)
+    at += 1;
+    await w.at(at);
+    await plays(5);
+    for (let i = 0; i < 3; i++) { // (stuck for 10 s, three times)
+        for (let s = 0; s < 9; s++) { ahead += 1000; await w.at(at); }
+        await plays(1);
+    }
+    await w.close();
+    const [end, ...more] = of("Close");
+    assert.deepEqual([more, end.playbackId, end.finished, end.retry], [[], start.playbackId, false, true]);
+    assert.ok(Math.abs(end.playedMs - 41000) < 1500, `${end.playedMs} ms`);
+    assert.ok(of("Progress").length >= 7 && of("Progress").every((one) => one.playbackId === start.playbackId && one.durationMs === HOUR * 1000));
+});
+
+test("the watch diary: closed past the credits is finished, and a switch only closes it", async () => {
+    const w = world();
+    await w.open();
+    await w.at(3500);
+    await w.close();
+    assert.deepEqual(w.diary.at(-1)[1].finished, true);
+    const x = world();
+    await x.open();
+    await x.at(600);
+    x.core("p2");
+    const before = x.diary.length;
+    await x.at(601);
+    await x.at(3500);
+    await x.close();
+    const [[what, end], ...more] = x.diary.slice(before);
+    assert.deepEqual([what, Object.keys(end).sort(), more], ["Close", ["playbackId", "retry"], []]);
 });
 
 test("a viewer without a Stremio profile of their own: the switch counts the same", async () => {

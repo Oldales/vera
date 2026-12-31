@@ -15,6 +15,41 @@ struct MenuVersion<Track> {
     let detail: String
 }
 
+/** A version of a language in the Audio menu */
+enum AudioVersion: Equatable {
+    /** One the player has. [borrowed]: its sound comes from another copy */
+    case track(MPV.Track, borrowed: Bool)
+    /** One another copy says it has */
+    case elsewhere(BorrowLanguage)
+}
+
+/** Sound from another copy, on its way or not to be had */
+enum VersionStatus {
+    case getting, failed
+
+    var words: String { self == .getting ? "Getting it" : "Couldn't get it" }
+}
+
+/**
+ * What the Audio menu says of other copies when it has no language of theirs to show (`note` in `LanguageMenuSpec.lean`).
+ * [found]: how many it shows, nil when there was no list to look in. "" says nothing.
+ */
+enum BorrowNote {
+    static let looking = "Looking for more languages…"
+    static let none = "No other languages in the other copies"
+    static let missed = "Couldn't look for other languages"
+
+    static func of(possible: Bool, looking: Bool, found: Int?) -> String {
+        guard possible else { return "" }
+        if looking { return Self.looking }
+        guard let found else { return missed }
+        return found == 0 ? none : ""
+    }
+
+    /** Whether opening the menu looks (again): copies can still have been coming in the last time */
+    static func looks(looking: Bool, found: Int?) -> Bool { !looking && (found ?? 0) == 0 }
+}
+
 /**
  * Which languages (keys) have a row on the menu itself, in order, and which under More languages. [base]: those of [main] that
  * aren't under More languages too
@@ -52,10 +87,18 @@ final class LanguageMenu {
     /** With more, this many of the viewer's own are */
     static let firstRows = 3
 
-    enum Tap { case play, versions, nothing }
+    /** Where a version from another copy is from */
+    static let elsewhere = "From another copy"
 
-    /** [plays]: it's the language that plays. [count]: its versions */
-    static func tap(plays: Bool, count: Int) -> Tap { !plays ? .play : count > 1 ? .versions : .nothing }
+    enum Tap { case play, versions, keep, nothing }
+
+    /** [plays]: it's the language that plays. [getting]: another one's sound is on its way. [count]: its versions */
+    static func tap(plays: Bool, getting: Bool = false, count: Int) -> Tap {
+        !plays ? .play : getting ? .keep : count > 1 ? .versions : .nothing
+    }
+
+    /** The version a tap plays: one that couldn't be had makes way for the next, until none is left */
+    static func best<T>(_ versions: [MenuVersion<T>], failed: (T) -> Bool) -> T { (versions.first { !failed($0.of) } ?? versions[0]).of }
 
     /**
      * The rows for the languages there are now ([there]), from [rows] as they were. A language keeps the place it got when it was
@@ -110,15 +153,48 @@ final class LanguageMenu {
 
     // MARK: - Audio
 
-    /** The dialogue before a track that talks about the picture or the film */
-    static func audio(_ all: [MPV.Track], wanted: [String]) -> [MenuLanguage<MPV.Track>] {
-        languages(all, wanted: wanted, lang: \.lang, label: \.title) { key, a in
-            let title = extra(key, a.lang, a.title) ?? (a.commentary ? "Commentary" : region(a.lang))
-            let facts = PlayerControlsModel.audioDetail(channels: a.channels, codec: a.codec).components(separatedBy: " · ")
-                .filter { !$0.isEmpty && $0.caseInsensitiveCompare(title ?? "") != .orderedSame }
-            let line = [title].compactMap { $0 } + facts
-            return Sorted(version: MenuVersion(of: a, title: line.first ?? "In the file", detail: line.dropFirst().joined(separator: " · ")), kind: a.commentary || described(a.title) ? 1 : 0, far: 0)
+    /**
+     * The video's own sound and what other copies have: the dialogue before a track that talks about the picture or the film,
+     * then the video's own before another copy's. [borrowed]: whether the player's track is another copy's. [others]: the
+     * languages only other copies have
+     */
+    static func audio(
+        _ own: [MPV.Track], borrowed: (MPV.Track) -> Bool = { _ in false }, others: [BorrowLanguage] = [], wanted: [String]
+    ) -> [MenuLanguage<AudioVersion>] {
+        var all: [AudioVersion] = own.map { AudioVersion.track($0, borrowed: borrowed($0)) }
+        all += others.map { AudioVersion.elsewhere($0) }
+        return languages(all, wanted: wanted, lang: spokenIn, label: called) { key, a in
+            let tag = spokenIn(a)
+            let label = called(a)
+            var facts: [String] = []
+            var commentary = false
+            var another = true
+            if case let .track(track, borrowed) = a {
+                facts = PlayerControlsModel.audioDetail(channels: track.channels, codec: track.codec).components(separatedBy: " · ")
+                commentary = track.commentary
+                another = borrowed
+            }
+            let title = extra(key, tag, label) ?? (commentary ? "Commentary" : region(tag))
+            var line: [String] = [title].compactMap { $0 }
+            line += facts.filter { !$0.isEmpty && $0.caseInsensitiveCompare(title ?? "") != .orderedSame }
+            if another { line.append(Self.elsewhere) }
+            return Sorted(
+                version: MenuVersion(of: a, title: line.first ?? "In the file", detail: line.dropFirst().joined(separator: " · ")),
+                kind: commentary || described(label) ? 1 : 0, far: another ? 1 : 0
+            )
         }
+    }
+
+    private static func spokenIn(_ version: AudioVersion) -> String {
+        switch version {
+        case let .track(track, _): track.lang
+        case let .elsewhere(language): BorrowedAudio.mpvLangTag(for: language)
+        }
+    }
+
+    /** (another copy's has no name of its own: what it was given is only its language) */
+    private static func called(_ version: AudioVersion) -> String {
+        if case let .track(track, borrowed) = version, !borrowed { track.title } else { "" }
     }
 
     static func described(_ label: String) -> Bool {
