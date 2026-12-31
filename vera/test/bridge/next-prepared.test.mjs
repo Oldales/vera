@@ -134,6 +134,16 @@ describe("prepared and handed over at once", () => {
     assert.equal(w.h.location.hash, w.EP2);
   });
 
+  test("the watch diary hears of the episode that starts, with its own stream", async () => {
+    const told = [];
+    const w = show({ dx: { diaryStart: (play) => told.push(play), diaryClose: (end) => told.push(end) } });
+    const a = await w.begin(), b = await w.next(a);
+    assert.deepEqual(told.map((one) => one.playbackId), [a.playbackId, a.playbackId, b.playbackId]);
+    assert.equal(told[1].finished, true);
+    const { viewer, selected, meta: about } = told[2];
+    assert.deepEqual([viewer, selected.streamRequest.path.id, selected.metaRequest.path.id, selected.stream.url, about?.id], ["v1", videoIdOf(2), SHOW, "https://files.test/part2.mkv", SHOW]);
+  });
+
   test("the TV's too", async () => {
     const w = show({ phone: false });
     const b = await w.next(await w.begin());

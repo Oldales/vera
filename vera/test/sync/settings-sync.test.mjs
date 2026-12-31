@@ -1076,6 +1076,17 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
     assert.ok(!pc.cloudSync.vaultError);
   }));
 
+  test("a device that is nobody's is a guest's, and starts too; one that is still an account's waits for it", () => accounts(async (service, db, log) => {
+    for (const [marker, times] of [[null, 1], ["acc-1", 0]]) {
+      const it = spy(), pc = device("pc", { veraStats: it.veraStats }, service, log);
+      pc.signOut();
+      pc.cloudSync.local("dxbi.syncAccount", marker);
+      it.told.length = 0;
+      pc.cloudSync.noteGuest();
+      assert.equal(it.of("accountReady").length, times, String(marker));
+    }
+  }));
+
   test("it hears of viewers that merge, go and come back, of the account, and of Cloud sync", () => accounts(async (service, db, log) => {
     const it = spy();
     const pc = device("pc", { veraStats: it.veraStats }, service, log);
@@ -1121,11 +1132,12 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
   }));
 
   test("the whole way: played on one device, there on the other after their next syncs", () => accounts(async (service, db, log) => {
+    let ahead = 0;
     const make = (name) => {
       const parts = {}, io = diaryHost({
-        device: name, account: "u1", cloudSync: () => dev.cloudSync, adultTitleClass: () => "unknown", streamAdultMarked: () => false,
-        search: () => ({ metaAddons: async () => [], isAdultItem: () => false, allowAdult: () => false }), addonServes: () => false, metaUrl: () => null,
-        fetch: (url, init) => service.fetch(new Request(url.replace("example.test", "example"), { ...init, headers: { ...init.headers, Origin: "https://web.stremio.com" } }), service.env),
+        now: () => Date.now() + ahead, device: name, account: "u1", cloudSync: () => dev.cloudSync, adultTitleClass: () => "clean", streamAdultMarked: () => false, adultAddons: async () => false, creditsAt: () => 0,
+        search: () => ({ metaAddons: async () => [{ manifest: {} }], isAdultItem: () => false, allowAdult: () => false, isKidsViewer: () => true }), addonServes: () => true, metaUrl: () => "https://titles.test/tt1",
+        fetch: (url, init) => (url === "https://titles.test/tt1" ? Promise.resolve(Response.json({ meta: { id: "tt1", type: "movie", name: "Film", genres: ["Drama"] } })) : service.fetch(new Request(url.replace("example.test", "example"), { ...init, headers: { ...init.headers, Origin: "https://web.stremio.com" } }), service.env)),
       });
       const stats = createVeraStats(io.host), dev = device(name, { veraStats: stats }, service, log);
       return Object.assign(dev, { stats, io, parts });
@@ -1133,10 +1145,12 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
     const [phone, tv] = [make("phone"), make("tv")];
     for (const one of [phone, tv]) one.sharedSettings.start();
     await settle([phone, tv], 2);
-    phone.stats.diaryStart({ playbackId: "p", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    const path = { type: "movie", id: "tt1" };
+    phone.stats.diaryStart({ playbackId: "p", viewer: "main", selected: { stream: {}, streamRequest: { base: "https://addon.test/manifest.json", path }, metaRequest: { path } }, meta: { id: "tt1", type: "movie", name: "Film", genres: ["Drama"] } });
     phone.stats.diaryClose({ playbackId: "p", timeMs: 3000000, durationMs: 6000000, playedMs: 3000000, finished: false });
     const until = async (what, done) => { for (const end = Date.now() + 5000; !done(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, what); };
-    await until("the line waits", () => phone.stats.diaryWaiting());
+    // (no title is looked up in the first seconds of the app: the clock runs fast here, from whenever those began)
+    await until("the line waits", () => { ahead += 200; return phone.stats.diaryWaiting(); });
     assert.ok(phone.cloudSync.worthSending());
     await phone.sync();
     await until("it is sent", () => !phone.stats.diaryWaiting());

@@ -43,7 +43,8 @@ async function world(body, options = {}) {
       },
     });
     const parts = {};
-    parts.recorder = { closeStale: async () => { dev.stale = (dev.stale || 0) + 1; } };
+    parts.opinions = { copyOnce() {} };
+    parts.recorder = { closeStale: async () => { dev.stale = (dev.stale || 0) + 1; }, deleted: async (...about) => { (dev.deleted ||= []).push(about); } };
     parts.store = createDiaryStore(io.host, parts);
     parts.queue = createDiaryQueue(io.host, parts);
     parts.sync = createDiarySync(io.host, parts);
@@ -279,6 +280,7 @@ describe("what a sync takes along", () => {
     await phone.idle();
     await tv.sync();
     assert.deepEqual([await seen(phone), await seen(tv), (await server.it.pull()).lines.filter((l) => !C.isTombstone(l))], [[], [], []]);
+    assert.deepEqual(tv.deleted.map(([viewers, until]) => [viewers, server.now - until < M]), [[["main"], true]]);
   }));
 });
 
@@ -441,6 +443,13 @@ describe("another server, another account", () => {
     phone.sync1.accountReady();
     await phone.sync();
     assert.deepEqual([sweeps, phone.stale], [2, 2]);
+    // A guest: what waits from an earlier start too, but no sweep (it could take an account's diary)
+    phone.signIn(null);
+    phone.sync1.reset();
+    phone.requests();
+    for (let n = 0; n < 3; n++) phone.sync1.accountReady();
+    await phone.sync();
+    assert.deepEqual([sweeps, phone.stale, phone.requests()], [2, 3, []]);
   }));
 
   test("an answer for the last account or server is never used", within(async (server) => {

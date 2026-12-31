@@ -6,11 +6,11 @@ import * as normalize from "../picker/normalize.js";
 
 const SAFETY = [
   "VERA_ADULT_DENIED_MESSAGE", "VERA_ADULT_UNAVAILABLE_MESSAGE", "VERA_ADULT_VERIFY_MESSAGE",
-  "veraAdultDenial", "veraAdultFound", "veraAdultOptIn", "veraAdultPass", "veraAdultPassHolds", "veraAdultStored", "veraAdultTitleClass", "veraAdultTitleMarked", "veraAdultVerdict",
+  "veraAdultAddons", "veraAdultDenial", "veraAdultFound", "veraAdultOptIn", "veraAdultPass", "veraAdultPassHolds", "veraAdultStored", "veraAdultTitleClass", "veraAdultTitleMarked", "veraAdultVerdict",
 ];
 const NORMALIZE = [
   "veraAdultTitleOf",
-  "veraAdultStreamText", "veraAdultTitleLookup", "veraItemAdultVerdict", "veraPlayerLinkRoute", "veraPlayerLinkStream",
+  "veraAdultMarkers", "veraAdultStreamText", "veraAdultTitleLookup", "veraItemAdultVerdict", "veraPlayerLinkRoute", "veraPlayerLinkStream",
   "veraNamedPool", "veraPlayerLinkVerdict", "veraReadyMeta", "veraStreamAdultMarked", "veraStreamAdultVerdict", "veraStreamMatchesVideo", "veraStreamRowCheck",
 ];
 // (by name, so a checkout without one of them still loads: its harness then fails on the missing call, not on import)

@@ -21,6 +21,7 @@
   14. The 18+ class of two copies that meet.
   15. A delete that stays on the device (`local`): never one of a line that the server is known to have.
   16. Two viewers merged: the server makes one line of two, a device only reads them as one, and writes past them all.
+  17. A stream judged before its title is known: what may be decided at once, and what is kept for later.
 
   Ids, titles, videos, viewers and devices are numbers here; the JS compares strings the same way (one total order).
 
@@ -972,6 +973,35 @@ def restartAfterDelete (o : Session) (now : Nat) : Session :=
 theorem restart_has_new_id (o : Session) (now : Nat) : (restartAfterDelete o now).start ≠ o.start := by
   simp only [restartAfterDelete]; omega
 
+/-! What one report of the native player adds (`playedSince` in `vera/bridge/playback/diary.js`, in milliseconds). `passed`:
+    since the last report, `moved`: how far the place went on, 0 when it went back. -/
+
+def tickGap : Nat := 15000
+
+/-- A gap of 15 s and more is a phone that slept: only a TV can have played on meanwhile, and its place says how long. A
+    report of a pause comes some time after it, and there the place says it too. -/
+def playedSince (passed moved : Nat) (paused cast : Bool) : Nat :=
+  if tickGap ≤ passed then (if cast then min passed moved else 0) else if paused then min passed moved else passed
+
+/-- Never more than the time that passed, whatever is skipped to. -/
+theorem never_more_than_passed (p m : Nat) (paused cast : Bool) : playedSince p m paused cast ≤ p := by
+  unfold playedSince; split <;> split <;> omega
+
+example : playedSince 5000 5000 false false = 5000 ∧ playedSince 5000 3600000 true false = 5000 ∧
+    playedSince 600000 600000 false false = 0 ∧ playedSince 600000 590000 false true = 590000 ∧
+    playedSince 600000 0 true true = 0 := by decide
+
+/-- The close: the page counted `page`, the player itself `player` (0 when it doesn't say, or played on a TV). The recorder
+    adds what the player has more. -/
+def atClose (page player : Nat) : Nat := page + (player - page)
+
+/-- So a page that slept or restarted loses nothing, and nothing counts twice. -/
+theorem close_takes_the_longer (page player : Nat) : atClose page player = max page player := by
+  unfold atClose; omega
+
+theorem close_within_the_time (page player time : Nat) (h : page ≤ time) (h' : player ≤ time) : atClose page player ≤ time := by
+  rw [close_takes_the_longer]; omega
+
 -- ---------------------------------------------------------------------------
 -- 8. Finished, gave up, dropped
 -- ---------------------------------------------------------------------------
@@ -1577,6 +1607,101 @@ theorem old_titles_before_delete_gone (wiped started : Nat) (ts : List Nat) (h :
   have : ¬ wiped < started := by omega
   simp [oldTitles, after, this]
 
+/-! The old total of a title has no days, so it is frozen as it was when the device's first line began (`veraBefore` and
+    `veraCutover` in `vera/stats/legacy.js`): the old stats go on counting what the lines count. The line is saved later, after
+    hours even when the page slept behind the player, and other films can have been played by then. So each start brings the
+    total of that moment along, and the first one that is saved counts. -/
+
+/-- `before`: the old total when the line that is saved now began. -/
+def freeze (kept : Option Nat) (before : Nat) : Option Nat := some (kept.getD before)
+
+/-- Later saves don't move it. -/
+theorem frozen_never_moves (kept : Nat) (saves : List Nat) : saves.foldl freeze (some kept) = some kept := by
+  induction saves with
+  | nil => rfl
+  | cons s saves ih => simpa [freeze] using ih
+
+/-- What the old total was at each start, for lines of so many seconds one after the other. -/
+def startsAt (before : Nat) : List Nat → List Nat
+  | [] => []
+  | line :: lines => before :: startsAt (before + line) lines
+
+/-- However late the lines are saved, the frozen total and the lines hold every second once. The running old total has the
+    lines in it already. -/
+theorem every_second_once (before line : Nat) (lines : List Nat) :
+    ((startsAt before (line :: lines)).foldl freeze none).getD 0 + (line :: lines).sum = before + (line :: lines).sum := by
+  have : (startsAt before (line :: lines)).foldl freeze none = some before := by
+    simp only [startsAt, List.foldl_cons]
+    exact frozen_never_moves before _
+  rw [this]; rfl
+
+/-! What waits while the page sleeps is noted with only the last tick of a playback (`note` in `vera/stats/recorder.js`). `tick`:
+    the seconds so far and the count they are from; a count that is lower than before began again. -/
+
+def tick (one : Nat × Nat) (played : Nat) : Nat × Nat :=
+  if one.2 ≤ played then (one.1 + (played - one.2), played) else (one.1 + played, played)
+
+/-- The count goes up from `had` over these to `last`. -/
+def Up (had : Nat) (last : Nat) : List Nat → Prop
+  | [] => had ≤ last
+  | played :: rest => had ≤ played ∧ Up played last rest
+
+theorem up_le {had last : Nat} {ps : List Nat} (h : Up had last ps) : had ≤ last := by
+  induction ps generalizing had with
+  | nil => exact h
+  | cons p ps ih => exact Nat.le_trans h.1 (ih h.2)
+
+/-- The last tick alone gives what all of them do. -/
+theorem last_is_enough (sum had last : Nat) (ps : List Nat) (h : Up had last ps) :
+    tick (ps.foldl tick (sum, had)) last = tick (sum, had) last := by
+  induction ps generalizing sum had with
+  | nil => rfl
+  | cons p ps ih =>
+    have le := up_le h.2
+    have hp := h.1
+    have e : tick (sum, had) p = (sum + (p - had), p) := by simp [tick, hp]
+    rw [List.foldl_cons, e, ih _ _ h.2]
+    simp only [tick, le, Nat.le_trans hp le, ite_true, Prod.mk.injEq, and_true]
+    omega
+
+/-- Done a second time it adds nothing. -/
+theorem twice_is_once (sum had last : Nat) : tick (tick (sum, had) last) last = tick (sum, had) last := by
+  unfold tick; split <;> simp
+
+/-! The app can be closed after the page has done and saved some of what the note says. An entry is saved together with the
+    number of the last thing it has (`has` in `vera/stats/recorder.js`), and the next page skips what it has. -/
+
+def take {S T : Type} (f : S → T → S) (s : S × Nat) (one : Nat × T) : S × Nat :=
+  if one.1 ≤ s.2 then s else (f s.1 one.2, one.1)
+
+theorem skips {S T : Type} (f : S → T → S) (s : S × Nat) (done : List (Nat × T)) (h : ∀ one ∈ done, one.1 ≤ s.2) :
+    done.foldl (take f) s = s := by
+  induction done with
+  | nil => rfl
+  | cons one rest ih =>
+    have e : take f s one = s := by simp [take, h one (by simp)]
+    rw [List.foldl_cons, e]
+    exact ih fun x hx => h x (by simp [hx])
+
+/-- The number only goes up, and is at least that of everything done. -/
+theorem has_all {S T : Type} (f : S → T → S) (s : S × Nat) (done : List (Nat × T)) :
+    s.2 ≤ (done.foldl (take f) s).2 ∧ ∀ one ∈ done, one.1 ≤ (done.foldl (take f) s).2 := by
+  induction done generalizing s with
+  | nil => simp
+  | cons one rest ih =>
+    have le : s.2 ≤ (take f s one).2 ∧ one.1 ≤ (take f s one).2 := by
+      unfold take; split <;> simp <;> omega
+    obtain ⟨up, all⟩ := ih (take f s one)
+    refine ⟨Nat.le_trans le.1 up, fun x hx => ?_⟩
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact Nat.le_trans le.2 up
+    · exact all x hx
+
+/-- Closed after any part of it was saved, the whole note done again ends the same as done once. -/
+theorem done_again {S T : Type} (f : S → T → S) (s : S × Nat) (done rest : List (Nat × T)) :
+    (done ++ rest).foldl (take f) (done.foldl (take f) s) = (done ++ rest).foldl (take f) s := by
+  rw [List.foldl_append, List.foldl_append, skips f _ done (has_all f s done).2]
+
 /-- An estimated line: `import:title[:S:E]`, or `legacy:title` with no video. -/
 structure Est where
   imported : Bool
@@ -2139,5 +2264,48 @@ example : let ws : List Wipe := [⟨1, 100⟩]
     let row : Rated := ⟨1, none⟩
     let tombstone : Rated := ⟨1, some ⟨80, .clear, 2⟩⟩
     cutRow ws (pullLine (cutRow ws row) tombstone) = ⟨1, none⟩ ∧ pullLine (cutRow ws row) tombstone = tombstone := by decide
+
+-- ---------------------------------------------------------------------------
+-- 17. A stream judged before its title is known
+-- ---------------------------------------------------------------------------
+
+/-! `judged` in `vera/stats/plays.js`. The markers are looked for in the whole text of a stream at once (`veraAdultMarkers`):
+    all its names and folders, one after the other, so one that is split over two lines or folders is found too. A marker
+    counts unless it is one of the title's own words (`veraStreamAdultMarked`). `flag`: an addon said 18+ of the stream
+    itself, which holds unless the title is 18+ anyway. -/
+
+structure Strm where
+  markers : List Nat
+  flag : Bool
+
+/-- With `own`, the title's own words. The strictest reading is `own = []`: what is used while the title isn't known. -/
+def anyMarker (own markers : List Nat) : Bool := markers.any fun w => !own.contains w
+
+def strmMarked (own : List Nat) (s : Strm) : Bool := s.flag || anyMarker own s.markers
+
+/-- What is kept of it: every marker that was found, each once. Not the names they were in. -/
+def keptMarkers (s : Strm) : List Nat := s.markers.eraseDups
+
+/-- Without a marker while the title isn't known: without one whatever the title is. Nothing has to be kept. -/
+theorem unmarked_for_every_title (own : List Nat) (s : Strm) (h : strmMarked [] s = false) : strmMarked own s = false := by
+  simp only [strmMarked, anyMarker, Bool.or_eq_false_iff, List.any_eq_false] at h ⊢
+  exact ⟨h.1, fun w hw => absurd (by simp) (h.2 w hw)⟩
+
+/-- The kept markers say the same as the whole stream, once the title is known. -/
+theorem kept_says_the_same (own : List Nat) (s : Strm) (hf : s.flag = false) :
+    anyMarker own (keptMarkers s) = strmMarked own s := by
+  rw [Bool.eq_iff_iff]
+  simp only [strmMarked, hf, Bool.false_or, anyMarker, keptMarkers, List.any_eq_true, List.mem_eraseDups]
+
+/-- Looking line by line isn't enough. Word 7 is a marker, and so is 1 followed by 2 (then called 12). A title whose own word
+    is 7, with 1 and 2 in two folders: line by line only 7 is found, and the stream would be clean. -/
+def finds : List Nat → List Nat
+  | 1 :: 2 :: rest => 12 :: finds rest
+  | 7 :: rest => 7 :: finds rest
+  | _ :: rest => finds rest
+  | [] => []
+
+example : let pieces := [[7, 3], [1], [2]]
+    anyMarker [7] (pieces.flatMap finds) = false ∧ anyMarker [7] (finds pieces.flatten) = true := by decide
 
 end Vera.WatchDiary

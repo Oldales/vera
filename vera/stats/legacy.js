@@ -37,12 +37,16 @@
       const video = settings.watchStats && currentRoute() === "player" ? document.querySelector('[class*="player-container"] video') : null;
       if (video !== this.video) {
         if (this.video) {
-          for (const t of ["timeupdate", "pause", "seeking"]) this.video.removeEventListener(t, this.onEvent);
+          for (const t of ["timeupdate", "pause", "seeking", "ended"]) this.video.removeEventListener(t, this.onEvent);
+          this.veraDiary("closes");
           this.flush();
         }
         this.video = video;
         this.last = 0;
-        if (video) for (const t of ["timeupdate", "pause", "seeking"]) video.addEventListener(t, this.onEvent);
+        if (video) {
+          for (const t of ["timeupdate", "pause", "seeking", "ended"]) video.addEventListener(t, this.onEvent);
+          this.mediaHash = null; // (Vera: the same address again is another playback)
+        }
       }
       if (video && this.mediaHash !== location.hash) this.loadMedia();
     },
@@ -50,6 +54,7 @@
     async loadMedia() {
       const hash = (this.mediaHash = location.hash);
       this.media = null;
+      this.veraDiaryOpens(hash);
       // Vera: time counted while the title is still being looked up goes to it once it's known (the first
       // progress report of every title and episode used to count for the day only)
       const wait = (this.veraTitleWait = { hash, data: this.data, sec: 0 });
@@ -80,16 +85,54 @@
 
     onEvent: (e) => stats.tick(e.type),
 
+    // Vera: the watch diary hears of the page's own video, on Windows (vera/stats/plays.js). On a phone or a TV the app's own
+    // player tells it (vera/bridge/playback/diary.js)
+    veraDiary(what, ...about) {
+      if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ !== "desktop") return;
+      if (typeof veraStats !== "undefined") veraStats.pageVideo(what, ...about);
+    },
+
+    // Vera: what the page's video is, for the diary. On its own, as the diary also needs the stream: just after a move to the
+    // next episode, Stremio's state can still have the last one
+    async veraDiaryOpens(hash) {
+      this.veraDiary("opens");
+      if (typeof __VERA_TARGET__ !== "undefined" && __VERA_TARGET__ !== "desktop") return;
+      const { getState } = core(), video = this.veraVideoOf(hash);
+      let selected = null, meta = null;
+      for (let i = 0; i < 20 && getState && !meta; i++) {
+        try {
+          const s = await getState("player");
+          if (s?.selected?.streamRequest?.path?.id === video) {
+            selected = s.selected;
+            meta = s.metaItem?.type === "Ready" ? s.metaItem.content : null;
+          }
+        } catch (_) { /* not ready yet */ }
+        if (this.mediaHash !== hash || !this.video) return;
+        if (!meta) await new Promise((r) => setTimeout(r, 500));
+        if (this.mediaHash !== hash || !this.video) return;
+      }
+      if (selected) this.veraDiary("plays", { selected, meta }); // (without its details: they never came)
+    },
+
+    // Vera: the film or episode a player address is for ("#/player/<stream>/<addon>/<addon>/<type>/<id>/<video>")
+    veraVideoOf(hash) {
+      const parts = hash.split("?")[0].split("/");
+      try { return parts.length >= 8 ? decodeURIComponent(parts[7]) : ""; } catch (_) { return ""; }
+    },
+
     tick(type) {
       this.veraSyncViewer();
       const v = this.video;
+      if (type === "ended") this.veraDiary("ended");
       const now = performance.now();
       if (type !== "timeupdate" || !v || v.paused || v.seeking) {
         this.last = 0;
         return;
       }
       // Count wall-clock time between updates while playing; gaps over 3s (stalls, sleep) don't count
-      if (this.last && now - this.last < 3000 && v.readyState >= 3) this.add((now - this.last) / 1000);
+      const sec = this.last && now - this.last < 3000 && v.readyState >= 3 ? (now - this.last) / 1000 : 0;
+      if (sec) this.add(sec);
+      this.veraDiary("played", sec, v);
       this.last = now;
     },
 
@@ -124,6 +167,7 @@
     },
 
     flush(periodic) {
+      if (typeof veraStats !== "undefined") veraStats.flushDiary(); // Vera: before the early returns, so it hears every flush
       if (!periodic && this.data && !this.unsaved && this.veraUnshared) { this.share(this.data, true, this.viewerId || viewers.current().id); return; } // Vera: 17b
       if (!this.data || !this.unsaved) return;
       this.unsaved = 0;
@@ -152,9 +196,44 @@
       }
     },
 
-    // Vera: a deleted viewer's stats must not come back from what is still in memory. Stub: does nothing yet, and nothing
-    // calls it
-    veraForget(_viewerId) {},
+    // Vera: Delete all takes these stats too, also what is still in memory, and they start again from now. [until]: only
+    // stats that began before that moment, so one Delete all, heard twice, doesn't take what was counted since.
+    // [everywhere]: the copies that the profile's other devices shared too (each of those forgets its own when it hears)
+    veraForget(viewerId, { until = Infinity, everywhere = false } = {}) {
+      const mine = this.viewerId === viewerId && !!this.data;
+      const kept = mine ? this.data : store.get("stats:" + viewerId, null);
+      const shared = `statsShare:${viewerId}_`, own = shared + this.device();
+      if (kept && Number(kept.since) >= until) return;
+      if (mine) {
+        if (this.veraShareTimer) { clearTimeout(this.veraShareTimer); this.veraShareTimer = 0; }
+        this.unsaved = 0;
+        this.veraTitleWait = null;
+      }
+      if (kept) store.set("stats:" + viewerId, null);
+      for (const k of Object.keys(store.data)) {
+        // (a viewer id that is another's beginning, "a" of "a_b", isn't this one: device ids have no "_")
+        if (k.startsWith(shared) && !k.slice(shared.length).includes("_") && (everywhere || k === own) && store.get(k, null)) store.set(k, null);
+      }
+      if (mine) this.load();
+    },
+
+    // Vera: the watch diary has its first line of this viewer on this device. From that line's day on the lines count, so the
+    // titles' old totals are kept as they were before it, once (WatchDiarySpec.lean section 11): before, what veraBefore said
+    // when that line began. The first save can come hours later, when more has been played (recorder.js, a page that sleeps)
+    veraBefore(viewerId) {
+      const d = this.viewerId === viewerId && this.data ? this.data : store.get("stats:" + viewerId, null);
+      if (d && d.old) return null;
+      const titles = Object.entries((d && d.v === 1 && d.titles) || {}).map(([id, t]) => [id, { n: t.n, type: t.type, s: Math.round(t.s) }]);
+      return Object.fromEntries(titles.filter(([, t]) => t.s > 0));
+    },
+    veraCutover(viewerId, day, before) {
+      const key = "stats:" + viewerId, saved = this.viewerId === viewerId && this.data ? this.data : store.get(key, null);
+      const d = saved && saved.v === 1 ? saved : this.empty();
+      if (d.old) return;
+      d.old = { day, titles: before || {} };
+      store.set(key, d);
+      this.share(d, true, viewerId);
+    },
 
     // Vera: this device's id for its shared copy (never synced: each device has its own)
     device() {
@@ -187,17 +266,22 @@
       if (totalSec <= 0 && !store.get(key, null)) { this.veraUnshared = false; return; }
       this.sharedAt = Date.now();
       const titles = Object.entries(d.titles).sort((a, b) => b[1].s - a[1].s).map(([id, t]) => [id, { n: t.n, type: t.type, p: t.p, s: r(t.s), y: each(t.y), last: t.last }]);
-      const out = { v: 1, since: d.since, at: Date.now(), days, hours: each(d.hours), titles: {}, genres: Object.fromEntries(Object.entries(d.genres).map(([g, y]) => [g, each(y)])) };
+      const out = { v: 1, since: d.since, at: Date.now(), days, hours: each(d.hours), titles: {}, genres: Object.fromEntries(Object.entries(d.genres).map(([g, y]) => [g, each(y)])), ...(d.old && { old: { day: d.old.day, titles: {} } }) };
+      const old = Object.entries((d.old && d.old.titles) || {}).sort((a, b) => b[1].s - a[1].s);
       // (the most watched titles that fit in 40 KB with the rest, in UTF-8 bytes as the sync service counts them:
       // a title in Japanese takes three bytes a letter)
       const size = (o) => new TextEncoder().encode(JSON.stringify(o)).length;
-      let n = Math.min(titles.length, 200);
-      for (;;) {
-        out.titles = Object.fromEntries(titles.slice(0, n));
-        if (size(out) <= 40000 || n === 0) break;
-        n = Math.floor(n * 0.7);
-      }
+      const fill = (into, list) => {
+        for (let n = Math.min(list.length, 200); ; n = Math.floor(n * 0.7)) {
+          into.titles = Object.fromEntries(list.slice(0, n));
+          if (size(out) <= 40000 || n === 0) return;
+        }
+      };
+      fill(out, titles);
       if (size(out) > 40000) return;
+      // (then what was before the diary, in the room that is left: the page of today adds up the others' titles. One with the
+      // same name there has only its seconds here)
+      if (out.old) fill(out.old, old.map(([id, t]) => [id, out.titles[id] && out.titles[id].n === t.n && out.titles[id].type === t.type ? { s: t.s } : t]));
       store.set(key, out);
       this.veraUnshared = false;
     },
