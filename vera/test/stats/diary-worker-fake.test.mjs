@@ -62,11 +62,13 @@ describe("the in-memory /diary", () => {
 
   test("packs are packed like a sync's values, and a device that can't unpack gets the list", async () => {
     const { ask } = setup();
-    ask("upload", { lines: [line(1), line(2)] });
+    ask("upload", { lines: [line(1)] });
+    assert.ok(Array.isArray(ask("pull").body.packs[0]), "a short one stays as it is");
+    ask("upload", { lines: [line(2), line(3)] });
     const [[packed], [plain]] = [{}, { plain: true }].map((how) => ask("pull", how).body.packs);
     assert.deepEqual(JSON.parse(await syncPack.text(packed)), plain);
     assert.deepEqual(plain.map(({ id: key, seq, lines }) => [key, seq, lines.length, "id" in lines[0], "seq" in lines[0]]),
-      [[id(1), 1, 1, false, false], [id(2), 1, 1, false, false]]);
+      [[id(1), 1, 1, false, false], [id(2), 2, 1, false, false], [id(3), 2, 1, false, false]]);
   });
 
   // Lines of four parts, by the first bits of their ids

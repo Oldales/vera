@@ -544,7 +544,7 @@ the same so installed apps keep updating.
 - **Sync (`tools/profile-sync/`):** Cloudflare Worker + D1 for profiles, settings, moods, watch stats, Share your setup
   and encrypted key sync. Before changing sync request headers, body fields, D1 queries, or adding version/platform
   counts, read [tools/profile-sync/README.md](tools/profile-sync/README.md) (an account is one row of `sync_accounts` and a
-  save writes only that row: `SyncStoreSpec.lean`; the watch diary, not live yet, is packed into few rows: `DiaryStoreSpec.lean`; keep client requests CORS-simple via
+  save writes only that row: `SyncStoreSpec.lean`; the watch diary, which no app uses yet, is packed into few rows: `DiaryStoreSpec.lean`; keep client requests CORS-simple via
   `text/plain` JSON body fields and keep any aggregate counts out of D1); what it stores is in [PRIVACY.md](PRIVACY.md).
 - **Catalog (`tools/catalog-builder/`, `tools/catalog-worker/`):** the multi-database catalog behind Browse, Highest
   Rated, Hidden Gems, Collections and vector Moods, plus daily static edge shards (`vera-catalog-static`,

@@ -64,16 +64,22 @@ export function createVeraStats(host) {
     diaryProgress(tick) { parts.recorder.diaryProgress(tick); },
     diaryClose(end) { parts.recorder.diaryClose(end); },
     flushDiary() { parts.recorder.flush(); },
-    // From vera/sync/cloud-sync.js
+    // From vera/sync/cloud-sync.js. diaryWaiting: { first, last, retryAt } since when something waits to be sent, or null
+    diaryWaiting() { return parts.queue.waits(); },
+    diaryAlong() { return parts.sync.along(); },
+    diaryHeard(body, answer) { return parts.sync.heard(body, answer); },
     viewersSeen(ids) { parts.sync.viewersSeen(ids); },
     viewersPurged(ids) { parts.sync.viewersPurged(ids); },
     viewersMerged(aliases) { parts.sync.viewersMerged(aliases); },
     endpointChanged() { parts.sync.endpointChanged(); },
     syncToggled(on) { parts.sync.syncToggled(on); },
     accountReady() { parts.sync.accountReady(); },
+    // From the app's calls (vera/bridge/engine-rpc.js): lookups wait while Home or Search is loading
+    pageLoads(method, work) { parts.metaFetch.pageLoads(method, work); },
     // The account-switch hook: synchronous. What is queued goes before the store closes
     accountSwitched() {
       parts.queue.clear();
+      parts.recorder.reset();
       parts.metaFetch.clear();
       parts.sync.reset();
       parts.imports.reset();

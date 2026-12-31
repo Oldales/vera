@@ -1899,7 +1899,9 @@ function createEngineRpc({
       if (viewer != null && !(await veraProfileSettled())) throw new Error("Profile changed");
       checkViewer();
       if (viewer != null && account !== window.__dxbi.veraResumeGeneration?.()) throw new Error("Profile changed");
-      const result = await fn.apply(owner, args || []);
+      const work = fn.apply(owner, args || []);
+      window.__dxbi.veraPageLoads?.(method, work);
+      const result = await work;
       checkViewer();
       veraRulesChanged();
       const phone = veraPhone();
