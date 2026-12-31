@@ -151,8 +151,8 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    while the video's own track isn't the one that's on. The thread stops before the player reads the track itself: two readers would each miss what the other took.
    **When the connection stalls** (`BorrowMixRules.backMs`, `BorrowMixSpec.lean` section 11): what arrives while there's still sound decoded goes
    straight to the decoder, so a short stall isn't heard. Once it ran out, the video's own comes in and stays until 8 seconds are loaded,
-   or 12 the second time within a minute, so the language doesn't go back and forth. After 3 seconds the viewer is told. The spare is
-   tried (`BorrowRules.triesSpare`) when it ran out twice within a minute, or when nothing came for 3 seconds with less than 6 left; if the
+   or 12 the second time within a minute, so the language doesn't go back and forth. Without a spare the viewer is told after 3 seconds. The spare is
+   tried (`BorrowRules.triesSpare`) when it ran out twice within a minute, when nothing came for 3 seconds with less than 6 left, or when it ran out for 3 seconds; if the
    spare can't be had, the first one stays. Each time the video's own sound comes in is in the local log (`VeraBorrow`): `own`, `back`, and `ran-out` or `hole`.
    **Before it's asked for** (`BorrowMixRules.early`): the first of the viewer's languages that another copy has and the video doesn't is opened
    and loaded a little, once per video, after 15 seconds of playing with 30 seconds of video loaded. Only on a connection that doesn't count its data,

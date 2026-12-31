@@ -96,7 +96,7 @@ object BorrowRules {
     const val MIXED_STARVED_MS = 60_000L
     /** It ran out this often within a minute: the spare is better */
     const val FALLS_MOST = 2
-    /** Less than this ahead, and nothing came for [THIN_MS]: the spare is turned to while there's still sound to play */
+    /** Less than this ahead, and nothing came for [THIN_MS]: the spare is turned to while there's still sound to play. And when it ran out for that long. */
     const val LITTLE_MS = 6_000L
     const val THIN_MS = 3_000L
 
@@ -104,9 +104,10 @@ object BorrowRules {
     fun givenUp(silentMs: Long, unreachableMs: Long, aheadMs: Long, spare: Boolean, mixed: Boolean = false): Boolean =
         silentMs >= (if (mixed && !spare) MIXED_STARVED_MS else STARVED_MS) || spare && unreachableMs >= UNREACHABLE_MS && aheadMs < SPARE_AHEAD_MS
 
-    /** Whether the spare is tried although the one that plays may go on. When it can't be had, that one stays (`triesSpare`). */
-    fun triesSpare(spare: Boolean, mixed: Boolean, falls: Int, thinMs: Long): Boolean =
-        spare && mixed && (falls >= FALLS_MOST || thinMs >= THIN_MS)
+    /** Whether the spare is tried although the one that plays may go on. When it can't be had, that one stays (`triesSpare`).
+     *  [outMs]: since it ran out and the video's own is heard. */
+    fun triesSpare(spare: Boolean, mixed: Boolean, falls: Int, thinMs: Long, outMs: Long): Boolean =
+        spare && mixed && (falls >= FALLS_MOST || thinMs >= THIN_MS || outMs >= THIN_MS)
 
     /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't */
     const val CLOSE_MS = 500L

@@ -360,11 +360,12 @@ class BorrowParallelTest {
 
     @Test
     fun theSpareIsTriedBeforeItsHeard() {
-        assertTrue("it ran out twice", BorrowRules.triesSpare(spare = true, mixed = true, falls = 2, thinMs = 0))
-        assertTrue("nothing comes", BorrowRules.triesSpare(spare = true, mixed = true, falls = 0, thinMs = 3_000))
-        assertFalse("once can happen", BorrowRules.triesSpare(spare = true, mixed = true, falls = 1, thinMs = 2_500))
-        assertFalse(BorrowRules.triesSpare(spare = false, mixed = true, falls = 9, thinMs = 9_000))
-        assertFalse("a TV goes on as before", BorrowRules.triesSpare(spare = true, mixed = false, falls = 9, thinMs = 9_000))
+        assertTrue("it ran out twice", BorrowRules.triesSpare(spare = true, mixed = true, falls = 2, thinMs = 0, outMs = 0))
+        assertTrue("nothing comes", BorrowRules.triesSpare(spare = true, mixed = true, falls = 0, thinMs = 3_000, outMs = 0))
+        assertTrue("the video's own is heard, and there's another", BorrowRules.triesSpare(spare = true, mixed = true, falls = 1, thinMs = 0, outMs = 3_000))
+        assertFalse("once can happen", BorrowRules.triesSpare(spare = true, mixed = true, falls = 1, thinMs = 2_500, outMs = 2_500))
+        assertFalse(BorrowRules.triesSpare(spare = false, mixed = true, falls = 9, thinMs = 9_000, outMs = 9_000))
+        assertFalse("a TV goes on as before", BorrowRules.triesSpare(spare = true, mixed = false, falls = 9, thinMs = 9_000, outMs = 9_000))
     }
 
     @Test

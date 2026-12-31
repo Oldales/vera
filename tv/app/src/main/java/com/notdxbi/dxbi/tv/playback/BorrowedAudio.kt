@@ -159,6 +159,7 @@ class BorrowedAudio(
     private var fallsTold = 0
     private var holesTold = false
     private var outSince = 0L
+    private var outTold = false
 
     private fun stateChanged() { onStateChanged?.invoke() }
 
@@ -1058,6 +1059,7 @@ class BorrowedAudio(
         fallsTold = 0
         holesTold = false
         outSince = 0
+        outTold = false
         starvedMs = 0
         has = language
         stateChanged()
@@ -1167,7 +1169,7 @@ class BorrowedAudio(
             told()
         } else thin.reset()
         val over = BorrowRules.givenUp(starvedMs, unreachable, aheadMs, spare != null, mixed)
-        if (!over && !BorrowRules.triesSpare(spare != null, mixed, mix?.falls ?: 0, thin.ms)) return
+        if (!over && !BorrowRules.triesSpare(spare != null, mixed, mix?.falls ?: 0, thin.ms, if (mix?.out == true) starvedMs else 0)) return
         lost(which, IOException(if (unreachable > 0) "its connection failed" else "its sound doesn't keep up"), mayStay = !over)
     }
 
@@ -1190,7 +1192,11 @@ class BorrowedAudio(
             holesTold = true
             lastLog?.copy(failoverReason = "hole", outcome = "own", falls = falls, holes = mix.holes)?.let { BorrowLog.record(it) }
         }
-        if (mix.out && starvedMs == TELL_MS) host.flash("The ${has?.name ?: "other"} audio is still loading. It comes back by itself", 4000)
+        if (!mix.out) outTold = false
+        else if (!outTold && starvedMs >= TELL_MS && spare == null) {
+            outTold = true
+            host.flash("The ${has?.name ?: "other"} audio is still loading. It comes back by itself", 4000)
+        }
     }
 
     /**

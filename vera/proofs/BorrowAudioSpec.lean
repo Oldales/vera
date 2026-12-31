@@ -1264,8 +1264,8 @@ theorem window_has_an_end (time : Nat → Nat) (n first till : Nat) (hf : first 
 
   [mixed]: on the phone the video's own sound is heard meanwhile, so nothing stands still. Without a spare it may take a minute then: the
   sound comes back by itself once enough is loaded (`BorrowMixSpec.lean` section 11). With one there's no reason to go through that
-  again: it's tried when the sound ran out twice within a minute ([falls]), or when nothing came for a while and
-  little is left ([thin]), before anything is heard of it (`triesSpare`). -/
+  again: it's tried when the sound ran out twice within a minute ([falls]), when nothing came for a while and little is left
+  ([thin]), before anything is heard of it, or when it ran out and the video's own is heard for that long ([out]) (`triesSpare`). -/
 
 def starvedMs : Nat := 10000
 def mixedStarvedMs : Nat := 60000
@@ -1283,13 +1283,15 @@ structure Trouble where
   mixed : Bool := false
   falls : Nat := 0
   thin : Nat := 0
+  out : Nat := 0
 
 def patience (t : Trouble) : Nat := if t.mixed && !t.spare then mixedStarvedMs else starvedMs
 
 def givenUp (t : Trouble) : Bool :=
   decide (patience t ≤ t.silent) || (t.spare && decide (unreachableMs ≤ t.unreachable) && decide (t.ahead < spareAheadMs))
 
-def triesSpare (t : Trouble) : Bool := t.spare && t.mixed && (decide (fallsMost ≤ t.falls) || decide (thinMs ≤ t.thin))
+def triesSpare (t : Trouble) : Bool :=
+  t.spare && t.mixed && (decide (fallsMost ≤ t.falls) || decide (thinMs ≤ t.thin) || decide (thinMs ≤ t.out))
 
 /-- The video never stands still for longer than ten seconds, whatever else is so. -/
 theorem silence_ends (t : Trouble) (hm : t.mixed = false) (h : starvedMs ≤ t.silent) : givenUp t = true := by
@@ -1307,6 +1309,10 @@ theorem spare_before_silence (t : Trouble) (hs : t.spare = true) (hu : unreachab
 
 /-- It ran out twice: the spare is tried, however quickly it recovered each time. -/
 theorem not_a_third_time (t : Trouble) (hs : t.spare = true) (hm : t.mixed = true) (h : fallsMost ≤ t.falls) : triesSpare t = true := by
+  simp [triesSpare, hs, hm, h]
+
+/-- With a spare nobody hears the video's own for longer than three seconds before something is done about it. -/
+theorem not_left_waiting (t : Trouble) (hs : t.spare = true) (hm : t.mixed = true) (h : thinMs ≤ t.out) : triesSpare t = true := by
   simp [triesSpare, hs, hm, h]
 
 /-- A TV and a sound the player reads itself go on as before. -/
@@ -1328,16 +1334,17 @@ theorem trying_costs_nothing (t : Trouble) (h : givenUp t = false) (had : Bool) 
 theorem tried_once (t : Trouble) : triesSpare { t with spare := false } = false := by simp [triesSpare]
 
 /-- A host that answers is kept, and so is one that only failed for a moment or while there's plenty loaded. -/
-theorem kept_while_it_can (t : Trouble) (hs : t.silent < starvedMs) (hf : t.falls < fallsMost) (ht : t.thin < thinMs)
+theorem kept_while_it_can (t : Trouble) (hs : t.silent < starvedMs) (hf : t.falls < fallsMost) (ht : t.thin < thinMs) (ho : t.out < thinMs)
     (h : t.unreachable < unreachableMs ∨ spareAheadMs ≤ t.ahead) (had goesOn : Bool) : after t had goesOn = .stay := by
   have h1 : ¬ patience t ≤ t.silent := by unfold patience; unfold starvedMs at *; unfold mixedStarvedMs; split <;> omega
   have h2 : ¬ fallsMost ≤ t.falls := by omega
   have h3 : ¬ thinMs ≤ t.thin := by omega
+  have h5 : ¬ thinMs ≤ t.out := by omega
   rcases h with h | h
   · have h4 : ¬ unreachableMs ≤ t.unreachable := by omega
-    simp [after, triesSpare, givenUp, h1, h2, h3, h4]
+    simp [after, triesSpare, givenUp, h1, h2, h3, h4, h5]
   · have h4 : ¬ t.ahead < spareAheadMs := by omega
-    simp [after, triesSpare, givenUp, h1, h2, h3, h4]
+    simp [after, triesSpare, givenUp, h1, h2, h3, h4, h5]
 
 /-- Without a spare a sound is never given up for running out: it's all there is of that language. -/
 theorem kept_without_a_spare (t : Trouble) (hs : t.spare = false) (hm : t.mixed = true) (h : t.silent < mixedStarvedMs) :
