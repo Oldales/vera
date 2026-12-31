@@ -861,7 +861,7 @@ class BorrowedAudio(
                 }
                 // (what plays goes first, and the film before that)
                 val short = which.map.known(at * 1000) && which.aheadUs / 1000 < BorrowRules.FRONT_MS
-                if (!mixed || !freeLine() || !stillAllowed() || filmBufMs < BorrowRules.FILM_LOW_MS || short || paceLeft(copy) < SPARE_NEEDS) continue
+                if (!mixed || !freeLine() || !stillAllowed() || filmBufMs < BorrowRules.FILM_LOW_MS || short || paceLeft(copy) < LOOK_NEEDS) continue
                 looked = true
                 val before = pieces.save()
                 compare.more(copy, exo.duration, at, till, PRIME_MS)
@@ -895,11 +895,11 @@ class BorrowedAudio(
                 val asked = now()
                 while (!which.over && paceLeft(copy) < SPARE_NEEDS && now() - asked < SPARE_MOST_MS) delay(SPARE_LATER_MS / 5)
                 if (track !== which || !stillAllowed()) break
-                compare.fit(copy, exo?.duration ?: 0, PRIME_MS)
+                compare.fit(copy, exo?.duration ?: 0, PRIME_MS, BorrowPace.LOW)
                 if (track !== which) break
                 if (way(copy) == null) {
                     val at = exo?.currentPosition ?: 0
-                    if (!looksOn(copy) || !compare.pieces(copy, exo?.duration ?: 0, at, at + PIECES_AHEAD_MS, PRIME_MS)) continue
+                    if (!looksOn(copy) || !compare.pieces(copy, exo?.duration ?: 0, at, at + PIECES_AHEAD_MS, PRIME_MS, BorrowPace.LOW)) continue
                     if (track !== which) break
                 }
                 spare = copy
@@ -1645,14 +1645,15 @@ class BorrowedAudio(
         const val LEAST_MS = 3_000L
         /** ... nor with so little when one was found that's only cut differently: that one takes this long */
         const val PIECES_MS = 12_000L
-        /** It has to be known this far ahead before it plays, and is looked at this far ahead while it does */
+        /** This far ahead it's looked at before it plays, if that's needed at all, and while it does */
         const val PIECES_AHEAD_MS = 60_000L
         const val KEEP_AHEAD_MS = 600_000L
         /** A spare is compared once the sound that plays has enough loaded, or after this long */
         const val SPARE_LATER_MS = 15_000L
         const val MOST_SPARES = 2
-        /** What comparing takes of a host at the most, over what it leaves alone */
-        const val SPARE_NEEDS = BorrowPace.RESERVE + 25 * BorrowPace.ONE
+        /** What comparing a spare mostly takes of a host, and one look at a copy that plays */
+        const val SPARE_NEEDS = BorrowPace.LOW + 12 * BorrowPace.ONE
+        const val LOOK_NEEDS = BorrowPace.LOW + 4 * BorrowPace.ONE
         const val SPARE_MOST_MS = 300_000L
         const val FILM_WAIT_MS = 2_000L
         const val WAIT_STEP_MS = 100L

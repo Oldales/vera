@@ -26,6 +26,8 @@ class BorrowEnd(val file: BorrowFile, val track: Int, val bytes: BorrowBytes, va
     val heard: HashMap<Pair<Long, Long>, FloatArray?> = HashMap(),
     /** Whether that many bytes may be read in one go ([BorrowFitRules.inOneGo]) */
     val inOneGo: (Long) -> Boolean = { true },
+    /** It leaves the host this much of what may be asked of it ([BorrowPace]) */
+    val leaves: Long = BorrowPace.RESERVE,
 )
 
 /** Compares a copy with the video before it's heard (the phone's `BorrowProver`). Off the main thread. */
@@ -200,7 +202,7 @@ internal fun BorrowEnd.sound(reader: BorrowReader, fromMs: Long, longMs: Long, s
         reader.seek(fromUs)
         while (!reader.ended && (out.isEmpty() || out.last().timeUs < toUs)) {
             if (stop()) throw BorrowStopped()
-            if (bytes.left < BorrowPace.RESERVE) throw IOException("the host was asked enough")
+            if (bytes.left < leaves) throw IOException("the host was asked enough")
             // (a whole file's reader rests with this much ahead)
             val ahead = out.lastOrNull()?.let { ((it.timeUs - fromUs) / 1000).coerceIn(0, BorrowRules.READY_MS) } ?: 0
             out += reader.read(ahead) ?: throw IOException("its sound didn't come")

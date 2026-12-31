@@ -191,7 +191,7 @@ are the same episode and cut. So a few seconds of both are read at 10, 50 and 85
 - The video's file is read as well, as the player only has what's around the viewer. An MKV's seconds are read in one request, picture and all, when that's at most 4 s of the
   line and 64 MB (`inOneGo`; 4 MB on mobile data); sound alone took 48 requests for one place. A check is 6 to 9 requests and 4 to 7 s in the emulator.
 - The copy's sound begins to load when the first place agrees, not before: that takes dozens of requests, and one spent on a copy that's then left was missing for the next.
-- A spare is compared later, once what plays has 15 s loaded and both hosts have requests left. One that wasn't compared never takes over.
+- A spare is compared later, once what plays has 15 s loaded and both hosts have 17 requests left. One that wasn't compared never takes over.
 - An answer is kept per profile and video, for the two files' sizes, the track and the video's length. *Can't tell* isn't, unless the viewer said yes.
 
 **In pieces, or at another speed** (phone; `BorrowPieces`, `BorrowMap`, `BorrowPiecesSpec.lean`). Of 17 real copies of eight episodes six had no one shift: two ran a
@@ -203,7 +203,7 @@ thousandth slower (24 pictures a second against 23.976: 2.5 s over an episode), 
   where the copy lacks something. A shift nobody found before counts once a second place close by has it too.
 - **Another speed** is only tried at a thousandth either way, and needs four places on one line. `MixChange` plays it that much faster or slower, which nobody hears. A PAL copy (4%) is refused: there was none to test with.
 - **It begins as soon as it's known around the viewer** and 10 s on. The rest is looked at while it plays, up to 10 minutes ahead (`BorrowedAudio.keep`): one look when the film has 10 s loaded, the
-  sound 15 s, and both hosts have requests left. Copies that fit with one shift are looked at the same way, as a cut can lie outside the three places, and two can cancel each other out.
+  sound 15 s, and both hosts have 9 requests left. That may go below the 20 kept for what plays: loading then goes on in one stream, and more is allowed a moment later. Copies that fit with one shift are looked at the same way, as a cut can lie outside the three places, and two can cancel each other out.
 - **`BorrowTrack` keeps the file's own times**, and `BorrowDonor` puts each bit where the video has it. What the video hasn't got is passed over, with 5 ms of fade where two pieces meet. The copy's subtitles move along within half a second.
 - Only where the sound is mixed (step 4) and the connection doesn't count its data. Otherwise such a copy is refused as before. A TV has none of this.
 - Numbers, from the same Kotlin on the real episodes' sound: with a language both files have, all six are right to 0.1 s all along, 12 looks in all for another speed and 38 to 40 for three cuts. With the dub alone
