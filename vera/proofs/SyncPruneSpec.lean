@@ -11,7 +11,7 @@
   1. Cron gating (`runDailyCron`): on the hourly cron (`"0 * * * *"`), daily maintenance runs at exactly one
      UTC hour (`3`) per 24-hour day; manual/test triggers (`none`) and non-hourly crons always run daily maintenance.
   2. Activity backfill guard: once `account_activity` is non-empty, cron never scans the accounts, and any account
-     without an `account_activity` row is never pruned as idle.
+     without an `account_activity` row is never pruned as idle. The watch diary goes with the entries, never apart from them.
   3. Raw-string per-device SQL predicate fidelity: the exact SQLite PK-range + length + no-`_`-in-suffix predicate
      (`k >= prefix ∧ k < end ∧ length(k) > prefix.length ∧ ¬suffix.contains '_'`, with ASCII `'_'` = 95 → ``'`'`` = 96)
      matches `<kind>:<viewer>_<device>` iff `(kind, viewer)` matches and `device` is non-empty with no `_`;
@@ -86,6 +86,17 @@ theorem active_account_never_pruned (seen cutoff : Nat) (h : cutoff ≤ seen) :
     isIdlePruned (some seen) cutoff = false := by
   simp [isIdlePruned]
   omega
+
+/-- What the daily clean-up leaves of a table that has an account's rows in it: the entries, and the watch diary's two. -/
+def afterIdlePrune {R : Type} (account : R → String) (seen : String → Option Nat) (cutoff : Nat) (rows : List R) : List R :=
+  rows.filter (fun r => !isIdlePruned (seen (account r)) cutoff)
+
+/-- One batch clears them all by the same rule, before the visits it goes by: an account's diary goes when its entries go,
+    and not before. So a device that comes back finds both or neither, and no part is left without its head. -/
+theorem diary_goes_with_the_entries {R S : Type} (ofR : R → String) (ofS : S → String) (seen : String → Option Nat) (cutoff : Nat)
+    (entries : List R) (diary : List S) (r : R) (s : S) (hr : r ∈ entries) (hs : s ∈ diary) (h : ofR r = ofS s) :
+    r ∈ afterIdlePrune ofR seen cutoff entries ↔ s ∈ afterIdlePrune ofS seen cutoff diary := by
+  simp [afterIdlePrune, hr, hs, h]
 
 -- ---------------------------------------------------------------------------
 -- 2. Raw-string per-device SQL predicate & viewer prefix isolation

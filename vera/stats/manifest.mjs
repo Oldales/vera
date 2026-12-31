@@ -8,6 +8,7 @@ export const STATS_BLOCKS = {
   "vera/stats/store": [
     "vera/stats/contract.js",
     "vera/stats/merge.js",
+    "vera/stats/rows.js",
     "vera/stats/store.js",
   ],
   "vera/stats/recorder": [
@@ -62,6 +63,9 @@ export const STATS_WIRING = `const veraStats = createVeraStats({
   signals: () => veraSignals,
   watch: () => veraWatch,
   catalog: () => veraCatalog,
+  addonServes: (manifest, resource, type, id) => addonServes(manifest, resource, type, id),
+  metaUrl: (addon, type, id) => metadataSource.url(addon, "meta", type, id),
+  pageState: () => (["board", "search"].includes(currentRoute()) ? core().getState?.(currentRoute()) : null),
   tmdbKey: () => apiKey("tmdbKey"),
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),

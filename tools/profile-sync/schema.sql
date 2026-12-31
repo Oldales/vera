@@ -297,8 +297,8 @@ CREATE TABLE IF NOT EXISTS share_tries (
 CREATE INDEX IF NOT EXISTS share_tries_hour ON share_tries(hour);
 -- VERA:END vera/sync/share.sql
 -- VERA:BEGIN vera/sync/diary.sql
--- The watch diary (vera/sync/worker/diary.js, DiaryStoreSpec.lean; a line's fields are in vera/stats/contract.js). Nothing
--- writes here yet. D1 counts written rows, and a row for each line would cost 240 of them for one film. So the lines are
+-- The watch diary (vera/sync/worker/diary.js, DiaryStoreSpec.lean; a line's fields are in vera/stats/contract.js).
+-- D1 counts written rows, and a row for each line would cost 240 of them for one film. So the lines are
 -- packed (vera/sync/pack.js) into few rows, and a save writes one: what it changed goes into `recent`. When that is past
 -- some 60 lines, a save also moves the ones of a single part into it.
 -- A pack is [{ id, seq, lines }, ...]: all lines of an id together, whichever viewer they are under, and the seq of the save

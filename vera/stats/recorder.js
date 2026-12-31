@@ -1,4 +1,6 @@
-// Turns playback into diary lines. STUB: Stream B writes it, Stream B2 feeds it; until then it keeps nothing.
+import { veraDiaryContract } from "./contract.js";
+
+// Turns playback into diary lines.
 //
 // createDiaryRecorder(host, parts). The first three are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics).
 //   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub,
@@ -11,11 +13,12 @@
 //     over an earlier one: each stream a line was played from is checked, and one marked stream marks the line. More than
 //     STUBS of them: the last one kept is marked cut.
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
+//     playedMs: what this playback has really played so far. When it is less than before, its counter started again.
 //     Ignored after that playbackId was closed.
-//   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, streamMarked, retry })
+//   diaryClose({ playbackId, timeMs, durationMs, playedMs, ended, creditsAt, finished, resumed, veraAdult, streamMarked, retry })
 //     finished is veraFinished's answer. retry: a retry or quality switch, so the line stays open JOIN_MS for the next
 //     playbackId of the same video and viewer. That one's entry takes the place of the old open:<playbackId> in one write.
-//     resumed: restored after a WebView restart.
+//     resumed: restored after a WebView restart; playedMs is then the player's own count, of the whole playback.
 //   flush() -> void
 //     Saves the open session on this device. Never uploads, never throws, and returns before it is saved.
 //     store.patchSession answers:
@@ -23,14 +26,14 @@
 //       "refused"  nothing is lost and nothing new starts. The line and its open:<playbackId> stay as they are, and the next
 //                  flush saves all of it, since a save always has the whole session. A closed line keeps its entry too, for
 //                  the next flush or closeStale. Only when the account isn't the one the session started under any more is
-//                  the session dropped.
+//                  the session dropped (reset).
 //       "over"     the line was deleted, found 18+ or taken by a Delete all, here or on another device. Playback goes on, so
 //                  a new line starts at that moment, for the same playbackId and viewer: its own start and so its own id,
 //                  only what is played from then on, and the streamStubs and labels of the old one. Its class is that of the
 //                  row under rawAgain(the old raw id), if there is one (the title was found 18+), else the old one's. It is
 //                  saved in open:<playbackId> before anything else, and it too exists from MIN_WATCH_SECONDS on. When
 //                  diaryClose or closeStale saved the line, nothing starts, and the entry goes.
-//     An answer for a line that was closed or replaced while the save was on its way starts nothing.
+//     What is told goes one after the other, so an answer is always for the line as it is.
 //     Accepted: a line that wasn't saved yet when Delete all was pressed is only found to be over at its first save, so what
 //     was played until then isn't counted (MIN_WATCH_SECONDS at most, or the time between two flushes).
 //     Accepted: when the stream wasn't checked, a lookup that makes the row clean while it still plays is undone by the next
@@ -40,16 +43,324 @@
 //     entry keeps that the line was marked, so an app killed in between does it at the next flush or closeStale.
 //     Accepted: that viewing is then two lines on this device, with the time split between them, and counts as two.
 //   closeStale() -> Promise<void>
-//     At startup: closes open sessions older than JOIN_MS, by their last saved tick.
+//     At startup: closes open sessions older than JOIN_MS, by their last saved tick. Their entry stays for a day: Android can
+//     close Vera while a paused video waits in the background, and what is played after that goes on in the same line. Then it
+//     looks up the titles of lines that wait for their class (at most RECLASSIFY_PER_LAUNCH).
+//   reset() -> void      account switch: what plays now belongs to the account that left
+//   idle() -> Promise<void>      once everything told so far is done
 // A line exists from MIN_WATCH_SECONDS on, joined time included. Its numbers are rounded to whole ones. Nothing is
-// recorded while Watch stats is off.
+// recorded while Watch stats is off. Its cast, year and class come from one lookup, once it exists.
 // Answers are always undefined: nothing in playback may wait for the diary.
-export function createDiaryRecorder(_host, _parts) {
-  return {
-    diaryStart(_session) {},
-    diaryProgress(_tick) {},
-    diaryClose(_end) {},
-    flush() {},
-    async closeStale() {},
+export function createDiaryRecorder(host, parts) {
+  const C = veraDiaryContract, { MIN_WATCH_SECONDS, JOIN_MS, GAVE_UP_MS, STUBS, STUB_CHARS, NAME_CHARS } = C.NUMBERS;
+  const DAY = 86400000, MISSED_MS = 30000;
+  const open = new Map(); // playbackId → what open:<playbackId> keeps (fresh, below)
+  let changed = new Set(), over = new Set(), missed = new Map(), asked = new WeakMap();
+  let era = 0, told = Promise.resolve();
+
+  const on = () => !!host.settings()?.watchStats;
+  // One after the other, each with the time it was told at
+  const then = (body) => {
+    const mine = era, at = host.now(), alive = () => era === mine;
+    told = told.then(() => (alive() ? body(at, alive) : null)).catch((error) => host.log("diary: the recorder:", error?.name, error?.message));
+    return told;
   };
+
+  // ---- What is known of a line ----
+
+  const rawOf = (one) => C.rawSession(one.device, one.start, one.titleId, one.season, one.episode);
+  // unsure: a stream whose name was cut had no marker in what was kept
+  const classOf = (one) => (one.title === "adult" || one.marked ? "adult" : one.title !== "clean" || one.stubs.length || one.unsure ? "legacy" : "clean");
+  const addStub = (one, text, cut) => {
+    if (typeof text !== "string" || (!text && !cut)) return;
+    const stub = { text: text.slice(0, STUB_CHARS), ...((cut || text.length > STUB_CHARS) && { cut: true }) };
+    if (one.stubs.some((had) => had.text === stub.text && !!had.cut === !!stub.cut)) return;
+    if (one.stubs.length < STUBS) one.stubs = [...one.stubs, stub];
+    else one.stubs = [...one.stubs.slice(0, -1), { ...one.stubs[one.stubs.length - 1], cut: true }];
+  };
+  /** What a start or a close says of the title and the stream. */
+  const heard = (one, id, { veraAdult, streamMarked, streamStub, streamStubCut }) => {
+    if (veraAdult === true) one.title = "adult";
+    if (typeof streamMarked === "boolean") {
+      if (streamMarked) one.marked = true;
+      if (veraAdult === false && one.title === "unknown") one.title = "clean";
+      // This playback's stream was judged after all
+      if (one.waits?.id === id) one.stubs = one.stubs.filter((stub) => stub.text !== one.waits.text);
+      delete one.waits;
+    } else if (typeof streamStub === "string") {
+      if (one.stubs.length < STUBS && !one.stubs.some((stub) => stub.text === streamStub)) one.waits = { id, text: streamStub.slice(0, STUB_CHARS) };
+      addStub(one, streamStub, streamStubCut);
+    }
+  };
+  /** By the title's details: its class with these streams, or null when they don't say. */
+  const judge = (meta, stubs, videoId) => {
+    const title = host.adultTitleClass(meta);
+    if (title === "unknown") return null;
+    const marked = title !== "adult" && stubs.some((stub) => host.streamAdultMarked({ title: stub.text }, meta, videoId || ""));
+    return { title, marked, unsure: !marked && title !== "adult" && stubs.some((stub) => stub.cut) };
+  };
+  const learn = (one, meta) => {
+    one.facts = parts.metaFetch.facts(meta);
+    const said = judge(meta, one.stubs, one.videoId);
+    if (!said) return;
+    if (one.title !== "adult") one.title = said.title;
+    one.marked ||= said.marked;
+    one.unsure ||= said.unsure;
+    one.stubs = [];
+    delete one.waits;
+  };
+
+  // ---- Saving ----
+
+  const secondsOf = (one) => Math.round(one.sum / 1000);
+  const fieldsOf = (one) => ({
+    titleId: one.titleId, ...(one.videoId && { videoId: one.videoId }), ...(one.season !== null && { season: one.season, episode: one.episode }),
+    type: one.type, name: one.name, day: one.day, start: one.start, end: Math.max(one.start, one.end), seconds: secondsOf(one),
+    ...(one.durationMs > 0 && { duration: Math.round(one.durationMs / 1000) }), ...one.facts,
+    finished: one.finished, source: "vera", adult: classOf(one), ...(one.stubs.length && { streamStubs: one.stubs }),
+  });
+  /** The line, when there is enough of it: "saved", "over", "refused", or "short". */
+  const saveLine = async (one, alive) => {
+    if (secondsOf(one) < MIN_WATCH_SECONDS) return "short";
+    const raw = rawOf(one), adult = classOf(one);
+    const answer = await parts.store.patchSession(one.viewer, raw, fieldsOf(one), { again: one.saved });
+    if (answer !== "saved" || !alive()) return answer;
+    const first = !one.saved;
+    one.saved = true;
+    // A save never makes a row's class cleaner, and "adult" is reclassify's to write
+    if (adult === "adult" || one.unsure || (!first && one.said !== adult)) {
+      // (not saved: this line isn't done, or an 18+ one would stay on the server)
+      if (!(await parts.store.reclassify(one.viewer, raw, adult))) return "refused";
+      if (alive()) one.said = adult;
+    } else one.said = adult;
+    return answer;
+  };
+  /** The line is over and playback isn't: a new one from here on. */
+  const startOver = async (id, one, alive) => {
+    const again = await parts.store.get(one.viewer, C.rawAgain(rawOf(one)));
+    if (!alive()) return;
+    if (again?.adult === "adult") one.title = "adult";
+    const start = Math.max(host.now(), one.start + 1);
+    Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false });
+    await parts.store.saveSession(id, one);
+  };
+  const forget = (id) => { open.delete(id); changed.delete(id); return parts.store.saveSession(id, null); };
+  /** One that closed. It goes once its line is kept, or there is none. */
+  const finish = async (id, one, alive) => {
+    one.closed = true;
+    const answer = await saveLine(one, alive);
+    if (!alive()) return;
+    if (answer !== "refused") await forget(id);
+    else {
+      changed.add(id);
+      await parts.store.saveSession(id, one);
+    }
+  };
+  const saveOpen = async (alive) => {
+    for (const id of [...changed]) {
+      const one = open.get(id);
+      changed.delete(id);
+      if (!one) continue;
+      if (one.closed) { await finish(id, one, alive); continue; }
+      const answer = await saveLine(one, alive);
+      if (!alive()) return;
+      if (answer === "refused") changed.add(id);
+      if (answer === "over") {
+        if (one.retry) await forget(id);
+        else await startOver(id, one, alive);
+      } else await parts.store.saveSession(id, one);
+      if (!alive()) return;
+    }
+  };
+
+  // ---- The title's details ----
+
+  const ask = (id, one) => {
+    if (one.facts || secondsOf(one) < MIN_WATCH_SECONDS) return;
+    const had = asked.get(one) || { times: 0, going: false };
+    if (had.going || had.times >= 2) return;
+    asked.set(one, { times: had.times + 1, going: true });
+    parts.metaFetch.meta(one.type, one.titleId, { why: "record" }).then((meta) => then(async (_at, alive) => {
+      asked.set(one, { times: had.times + 1, going: false });
+      if (!meta || one.joined) return;
+      learn(one, meta);
+      if (open.get(id) === one) { changed.add(id); await saveOpen(alive); }
+      else if (one.saved && await saveLine(one, alive) === "refused" && alive()) { // (closed meanwhile)
+        delete one.rest;
+        one.closed = true;
+        await parts.store.saveSession(id, one); // (18+ after all, perhaps: the next start tries again)
+      }
+    })).catch((error) => host.log("diary: a title's details:", error?.name));
+  };
+
+  // ---- What is told ----
+
+  const number = (value) => (Number.isFinite(value) && value >= 0 ? value : null);
+  const same = (one, other) => one.viewer === other.viewer && C.videoOf(one) === C.videoOf(other);
+
+  /** The session of a playback, also of one that began before the page restarted. */
+  const find = async (id, at) => {
+    if (over.has(id)) return null;
+    if (open.has(id)) return open.get(id);
+    if (missed.has(id) && Math.abs(at - missed.get(id)) < MISSED_MS) return null;
+    const kept = await parts.store.meta(`open:${id}`);
+    if (!kept || kept.closed || kept.retry) { missed.set(id, at); return null; }
+    kept.played = 0; // (the page's count began again with it)
+    delete kept.rest;
+    open.set(id, kept);
+    return kept;
+  };
+  const tick = (id, one, at, { timeMs, durationMs, playedMs, resumed }, counts) => {
+    const played = number(playedMs);
+    if (played !== null) {
+      const more = resumed ? Math.max(0, played - one.own) : played >= one.played ? played - one.played : played;
+      one.played = played;
+      one.own += more;
+      if (counts && more > 0) {
+        one.sum += more;
+        one.end = Math.max(one.end, at);
+      }
+    }
+    if (number(timeMs) !== null) one.timeMs = Math.round(timeMs);
+    if (number(durationMs)) one.durationMs = Math.round(durationMs);
+    one.at = at;
+    changed.add(id);
+  };
+  const fresh = (session, at) => {
+    const whole = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : null), text = (value) => (typeof value === "string" ? value : "");
+    const [season, episode] = [whole(session.season), whole(session.episode)], numbered = season !== null && episode !== null;
+    return {
+      viewer: session.viewer, device: host.stats().device(), titleId: session.metaId, type: session.type,
+      name: Array.from(text(session.name)).slice(0, NAME_CHARS).join(""),
+      videoId: text(session.videoId) === session.metaId ? "" : text(session.videoId),
+      season: numbered ? season : null, episode: numbered ? episode : null,
+      start: at, end: at, day: host.dayKey(new Date(at)),
+      sum: 0,               // ms played in this line, joined ones too
+      own: 0, played: 0,    // … by this playbackId, and its count at the last tick
+      timeMs: 0, durationMs: 0, finished: false,
+      title: "unknown", marked: false, unsure: false, stubs: [], facts: null,
+      saved: false, said: null, // whether the line is in the store, and as what class
+      at,
+    };
+  };
+
+  const self = {
+    diaryStart(session) {
+      const id = session?.playbackId;
+      if (!on() || !id || !session.metaId || !session.type || !session.viewer) return;
+      then(async (at, alive) => {
+        const there = await find(id, at);
+        if (over.has(id) || !alive()) return;
+        if (there) { heard(there, id, session); changed.add(id); return; }
+        const next = fresh(session, at);
+        // A retry, another quality, the TV, or the page came back with a new playback: the line goes on
+        const kept = new Map(await parts.store.sessions());
+        for (const [key, one] of open) kept.set(key, one);
+        if (!alive()) return;
+        const [before, old] = [...kept].filter(([key, one]) => key !== id && !one.closed && !one.rest && same(one, next) && Math.abs(at - one.at) <= JOIN_MS)
+          .sort(([, a], [, b]) => b.at - a.at)[0] || [];
+        const one = old ? { ...old, own: 0, played: 0, at } : next;
+        delete one.retry;
+        delete one.waits;
+        heard(one, id, session);
+        if (old) {
+          old.joined = true;
+          over.add(before);
+          open.delete(before);
+          changed.delete(before);
+        }
+        open.set(id, one);
+        await parts.store.saveSession(id, one, before);
+      });
+    },
+    diaryProgress(now) {
+      const id = now?.playbackId, counts = on();
+      if (!id) return;
+      then(async (at) => {
+        const one = await find(id, at);
+        if (!one) return;
+        tick(id, one, at, now, counts);
+        ask(id, one);
+      });
+    },
+    diaryClose(end) {
+      const id = end?.playbackId, counts = on();
+      if (!id) return;
+      then(async (at, alive) => {
+        const one = await find(id, at);
+        over.add(id);
+        if (!one || !alive()) return;
+        tick(id, one, at, end, counts);
+        heard(one, id, { veraAdult: end.veraAdult, streamMarked: end.streamMarked });
+        one.finished ||= !!end.finished;
+        if (end.retry) {
+          one.retry = true;
+          await saveOpen(alive);
+        } else await finish(id, one, alive);
+        ask(id, one);
+      });
+    },
+    flush() {
+      then((_at, alive) => saveOpen(alive));
+    },
+    closeStale() {
+      return then(async (at, alive) => {
+        for (const [id, one] of await parts.store.sessions()) {
+          if (!alive()) return;
+          const age = Math.abs(at - one.at);
+          if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
+          if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
+          if (!one.rest) {
+            // (veraFinished's rule for a close whose credits aren't known; a close was told, a retry's too)
+            if (!one.closed && !one.retry) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
+            const answer = await saveLine(one, alive);
+            if (answer === "refused" || !alive()) continue;
+            ask(id, one);
+            if (answer === "over") { await parts.store.saveSession(id, null); continue; }
+            one.rest = true;
+            await parts.store.saveSession(id, one.closed || one.retry || age > DAY ? null : one);
+          } else if (age > DAY) await parts.store.saveSession(id, null);
+        }
+        if (alive()) checkPending(alive).catch((error) => host.log("diary: the lines without a class:", error?.name));
+      });
+    },
+    idle() { return told; },
+    reset() {
+      era++;
+      open.clear();
+      [changed, over, missed, asked] = [new Set(), new Set(), new Map(), new WeakMap()];
+    },
+  };
+
+  // Not in the line of what is told: these lookups can take minutes
+  async function checkPending(alive) {
+    const titles = new Map();
+    for (const row of await parts.store.pending()) {
+      if (!row.titleId) continue;
+      const key = `${row.type} ${row.titleId}`;
+      titles.set(key, [...(titles.get(key) || []), row]);
+    }
+    // From anywhere in the list, or titles that nobody knows would take every turn
+    const list = [...titles.values()], from = Math.floor(Math.random() * list.length);
+    for (const rows of [...list.slice(from), ...list.slice(0, from)].slice(0, parts.metaFetch.budget("reclassify"))) {
+      if (!alive()) return;
+      const meta = await parts.metaFetch.meta(rows[0].type, rows[0].titleId, { why: "reclassify" });
+      if (!meta || !alive()) continue;
+      await then(async () => {
+        const playing = new Set([...open.values()].map(rawOf));
+        for (const row of rows) {
+          const said = !playing.has(row.rawId) && judge(meta, row.streamStubs || [], row.videoId);
+          if (!said) continue;
+          const adult = said.title === "adult" || said.marked ? "adult" : said.unsure ? "legacy" : "clean";
+          await parts.store.reclassify(row.viewer, row.rawId || row.id, adult);
+        }
+      });
+    }
+  }
+
+  // The app goes to the background: what plays is saved, whether or not anything else tells it to
+  if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("visibilitychange", () => { if (document.hidden) self.flush(); });
+  }
+  return self;
 }

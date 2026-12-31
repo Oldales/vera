@@ -387,16 +387,14 @@ describe("the diary's stubs", () => {
     for (const name of edits) assert.deepEqual(await stats[name]({ id: "tt1" }), { ok: false, reason: "off" }, name);
     const rest = Object.keys(stats).filter((name) => !answers.includes(name) && !edits.includes(name));
     assert.deepEqual(rest.sort(), [
-      "accountReady", "accountSwitched", "diaryClose", "diaryProgress", "diaryStart", "endpointChanged", "flushDiary",
-      "syncToggled", "viewersMerged", "viewersPurged", "viewersSeen",
+      "accountReady", "accountSwitched", "diaryAlong", "diaryClose", "diaryHeard", "diaryProgress", "diaryStart", "diaryWaiting",
+      "endpointChanged", "flushDiary", "pageLoads", "syncToggled", "viewersMerged", "viewersPurged", "viewersSeen",
     ]);
-    for (const name of rest) assert.equal(stats[name](), undefined, name);
   });
 
-  test("so does every module behind them", async () => {
+  test("so does every module behind them that isn't written yet", async () => {
     let methods = 0;
-    for (const file of Object.values(STATS_BLOCKS).flat()) {
-      if (file.endsWith("/api.js")) continue;
+    for (const file of [...STATS_BLOCKS["vera/stats/engine"], "vera/stats/opinions.js"]) {
       for (const [name, make] of Object.entries(await import(`../../../${file}`))) {
         if (!name.startsWith("create")) continue;
         const module = make(untouchable, untouchable);
@@ -406,15 +404,10 @@ describe("the diary's stubs", () => {
         }
       }
     }
-    assert.ok(methods > 40, `${methods} methods`);
+    assert.ok(methods > 0, `${methods} methods`);
   });
 
-  test("the pure rules change nothing", () => {
-    assert.equal(veraDiaryMerge.mergeLines(LINE, { ...LINE, seconds: 1 }), LINE);
-    assert.equal(veraDiaryMerge.asOne("main", [LINE, { ...LINE, viewer: "kid" }], 0), LINE);
-    assert.equal(veraDiaryMerge.asOne("main", [], 0), null);
-    assert.equal(veraDiaryMerge.overlaps(LINE, LINE), false);
-    assert.deepEqual(veraDiaryMerge.countOnce([LINE, LINE]), [LINE, LINE]);
+  test("the pure rules of split series change nothing", () => {
     assert.equal(veraSeriesMerge.judge({}, {}), null);
     assert.equal(veraSeriesMerge.isParentCandidate("a", 1, "a", 1), false);
     assert.equal(veraSeriesMerge.parentVideoFor(null, "tt1:1:1"), "tt1:1:1");
