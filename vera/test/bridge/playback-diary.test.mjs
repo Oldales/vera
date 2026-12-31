@@ -39,7 +39,8 @@ test("what counts as played between two reports", () => {
 
 for (const phone of [true, false]) describe(phone ? "on a phone" : "on a TV", () => {
   test("a film watched to the credits is one finished line", async (t) => {
-    const p = page(t, { phone }), a = await p.h.play("#/player/a");
+    const titles = { tt99999901: { id: "tt99999901", type: "movie", name: "Quiet Harbour", genres: ["Drama"] } };
+    const p = page(t, { phone, diary: diaryApp({ titles }) }), a = await p.h.play("#/player/a");
     const at = p.watch(a, 55 * M);
     await p.h.close(a, { timeMs: at, durationMs: FILM, veraNativePlayedMs: 55 * M });
     const [line, ...more] = await p.diary.lines();
@@ -177,5 +178,9 @@ test("the player's count and the page's: the longer one, never both", () => {
   const close = (playerMs, closing = active) => { diary.closed({ closing, playbackId: "p", timeMs: 10 * S, durationMs: FILM, playerMs }); return told.at(-1)[1]; };
   assert.deepEqual([close(4 * S).playedMs, close(4 * S).resumed], [10 * S, undefined]);
   assert.deepEqual([close(12 * S).playedMs, close(12 * S).resumed], [12 * S, true]);
+  at += 14 * S; // (it stood still, waiting for the network, since the last report)
+  assert.deepEqual([close(9 * S).playedMs, close(11 * S).playedMs], [10 * S, 11 * S], "what came after the last report is the player's to say");
+  active.veraTarget = "Cast";
+  assert.equal(close(9 * S).playedMs, 24 * S);
   assert.deepEqual([close(0, null).playedMs, close(7 * S, null).playedMs, close(7 * S, null).resumed], [undefined, 7 * S, true], "a page that had let go of it");
 });

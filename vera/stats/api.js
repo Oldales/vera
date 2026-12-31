@@ -48,6 +48,8 @@ export function createVeraStats(host) {
   parts.story = createStatsStory(host, parts);
   parts.opinions = createStatsOpinions(host, parts);
   const off = () => ({ ok: false, reason: "off" });
+  // Without sync no answer of the server says when to copy a profile's likes
+  const copyLikes = () => { if (!parts.sync.state().on) parts.opinions.copyOnce(host.viewers().current().id); };
 
   return {
     // Answers
@@ -72,11 +74,14 @@ export function createVeraStats(host) {
     // own video on Windows (vera/stats/legacy.js), a like or dislike, and the save stats.flush() starts with
     diaryStart(play) {
       parts.plays.started(play);
-      if (!parts.sync.state().on) parts.opinions.copyOnce(host.viewers().current().id);
+      copyLikes();
     },
     diaryProgress(tick) { parts.recorder.diaryProgress(tick); },
     diaryClose(end) { parts.recorder.diaryClose(end); },
-    pageVideo(what, ...about) { parts.plays[what](...about); },
+    pageVideo(what, ...about) {
+      parts.plays[what](...about);
+      if (what === "opens") copyLikes();
+    },
     rated(change) { parts.opinions.rated(change); },
     flushDiary() { parts.recorder.flush(); },
     // From vera/sync/cloud-sync.js. diaryWaiting: { first, last, retryAt } since when something waits to be sent, or null

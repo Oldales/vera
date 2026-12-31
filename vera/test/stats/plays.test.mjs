@@ -26,17 +26,55 @@ describe("a start", () => {
   test("an episode by the title's own list, else by its id", () => {
     const pick = (s) => [s.metaId, s.type, s.name, s.videoId, s.season, s.episode, s.veraAdult, s.streamMarked, s.streamStub];
     const play = { playbackId: "p", viewer: "v1", selected: selected("special"), meta: SHOW };
-    assert.deepEqual(pick(session(play)), [SHOW.id, "series", "Quiet Harbour", "special", 0, 3, false, false, undefined]);
-    assert.deepEqual(pick(session({ ...play, selected: selected("tt99999910:2:14"), meta: null })), [SHOW.id, "series", "", "tt99999910:2:14", 2, 14, undefined, undefined, "1080p"]);
+    assert.deepEqual(pick(session(play)), [SHOW.id, "series", "Quiet Harbour", "special", 0, 3, undefined, false, undefined]);
+    assert.deepEqual(pick(session({ ...play, selected: selected("tt99999910:2:14"), meta: null })), [SHOW.id, "series", "", "tt99999910:2:14", 2, 14, undefined, false, undefined]);
   });
 
   test("the details of another title count as none", () => {
-    const s = session({ playbackId: "p", viewer: "v1", selected: selected("tt99999910:1:2", { stream: { name: "4K", title: "a", behaviorHints: { filename: "b.mkv" } } }), meta: { ...SHOW, id: "tt99999911", name: "Other" } });
-    assert.deepEqual([s.name, s.season, s.episode, s.streamStub], ["", 1, 2, "4K\na\nb.mkv"]);
+    const s = session({ playbackId: "p", viewer: "v1", selected: selected("tt99999910:1:2", { stream: { name: "4K", title: "a", behaviorHints: { filename: "XXX.mkv" } } }), meta: { ...SHOW, id: "tt99999911", name: "Other" } });
+    assert.deepEqual([s.name, s.season, s.episode, s.streamStub], ["", 1, 2, "XXX.mkv"], "and only what may be a marker is kept");
   });
 
   test("what can't be a line isn't told", () => {
     for (const play of [undefined, {}, { playbackId: "p", viewer: "v1", selected: null, meta: SHOW }]) assert.equal(session(play), null);
+  });
+});
+
+describe("18+: never clean before it is known", () => {
+  const FILM = { id: "tt99999901", type: "movie", name: "Quiet Harbour", releaseInfo: "2001", genres: ["Drama"] };
+  const play = async (t, { stream = { name: "1080p" }, state = null, base = "https://streams.test/manifest.json", titles = { [FILM.id]: FILM }, ...more } = {}) => {
+    const clock = testClock(t), app = diaryApp({ titles, ...more });
+    const picked = selected(FILM.id, { stream, type: "movie", id: FILM.id });
+    app.dx.diaryStart({ playbackId: "p", viewer: "v1", selected: { ...picked, streamRequest: { ...picked.streamRequest, base } }, meta: state });
+    for (let i = 1; i <= 80; i++) { clock.pass(5 * S); app.dx.diaryProgress({ playbackId: "p", timeMs: i * 5 * S, durationMs: 60 * M, playedMs: i * 5 * S }); }
+    app.dx.diaryClose({ playbackId: "p", timeMs: 400 * S, durationMs: 60 * M, playedMs: 400 * S, finished: false });
+    const [line] = await app.lines();
+    t.mock.restoreAll();
+    return [line.adult, (await app.store.waiting(10)).length];
+  };
+
+  test("a marker anywhere in the stream, and its title's details came later", async (t) => {
+    for (const stream of [
+      { name: "1080p", description: "Quiet Harbour", title: "Quiet.Harbour.XXX.1080p" },
+      { name: "1080p", url: "https://files.test/Quiet%20Harbour%20XXX/a.mkv?token=1" },
+      { name: "1080p", adult: true },
+      { name: "1080p", behaviorHints: { adult: true } },
+      { name: "1080p", description: `${"Quiet Harbour ".repeat(40)}XXX` },
+    ]) assert.notEqual((await play(t, { stream }))[0], "clean", JSON.stringify(stream).slice(0, 80));
+    assert.deepEqual(await play(t), ["clean", 1]);
+  });
+
+  test("what Stremio's own details leave out", async (t) => {
+    const state = { ...FILM };
+    assert.deepEqual(await play(t, { state }), ["clean", 1]);
+    assert.equal((await play(t, { state, titles: { [FILM.id]: { ...FILM, adult: true } } }))[0], "adult");
+    assert.deepEqual(await play(t, { state, titles: {} }), ["legacy", 0], "no addon answers: it waits");
+  });
+
+  test("from an 18+ addon, or one that nobody can say it of", async (t) => {
+    const base = "https://adult.test/manifest.json";
+    assert.equal((await play(t, { base, adultAddons: [base], state: FILM }))[0], "adult");
+    assert.deepEqual(await play(t, { adultAddons: null }), ["legacy", 0]);
   });
 });
 
@@ -141,8 +179,9 @@ describe("a video in the page, on Windows", () => {
     w.plays(video, 6 * M);
     w.app.viewer.id = "v2";
     w.plays(video, 6 * M);
+    video.tell("ended");
     w.close();
-    assert.deepEqual([(await w.app.lines("v1")).map((line) => line.seconds), await w.app.lines("v2")], [[360], []]);
+    assert.deepEqual([(await w.app.lines("v1")).map((line) => [line.seconds, line.finished]), await w.app.lines("v2")], [[[360, false]], []]);
   });
 
   test("saved with every flush, also one that has nothing of the old stats", async (t) => {

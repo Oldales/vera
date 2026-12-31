@@ -1121,11 +1121,12 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
   }));
 
   test("the whole way: played on one device, there on the other after their next syncs", () => accounts(async (service, db, log) => {
+    let ahead = 0;
     const make = (name) => {
       const parts = {}, io = diaryHost({
-        device: name, account: "u1", cloudSync: () => dev.cloudSync, adultTitleClass: () => "clean", streamAdultMarked: () => false, creditsAt: () => 0,
-        search: () => ({ metaAddons: async () => [], isAdultItem: () => false, allowAdult: () => false }), addonServes: () => false, metaUrl: () => null,
-        fetch: (url, init) => service.fetch(new Request(url.replace("example.test", "example"), { ...init, headers: { ...init.headers, Origin: "https://web.stremio.com" } }), service.env),
+        now: () => Date.now() + ahead, device: name, account: "u1", cloudSync: () => dev.cloudSync, adultTitleClass: () => "clean", streamAdultMarked: () => false, creditsAt: () => 0,
+        search: () => ({ metaAddons: async () => [{ manifest: {} }], isAdultItem: () => false, allowAdult: () => false, isKidsViewer: () => true }), addonServes: () => true, metaUrl: () => "https://titles.test/tt1",
+        fetch: (url, init) => (url === "https://titles.test/tt1" ? Promise.resolve(Response.json({ meta: { id: "tt1", type: "movie", name: "Film", genres: ["Drama"] } })) : service.fetch(new Request(url.replace("example.test", "example"), { ...init, headers: { ...init.headers, Origin: "https://web.stremio.com" } }), service.env)),
       });
       const stats = createVeraStats(io.host), dev = device(name, { veraStats: stats }, service, log);
       return Object.assign(dev, { stats, io, parts });
@@ -1137,6 +1138,9 @@ describe("The watch diary goes with the sync (vera/stats/sync.js)", { skip }, ()
     phone.stats.diaryStart({ playbackId: "p", viewer: "main", selected: { stream: {}, streamRequest: { path }, metaRequest: { path } }, meta: { id: "tt1", type: "movie", name: "Film", genres: ["Drama"] } });
     phone.stats.diaryClose({ playbackId: "p", timeMs: 3000000, durationMs: 6000000, playedMs: 3000000, finished: false });
     const until = async (what, done) => { for (const end = Date.now() + 5000; !done(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, what); };
+    // (no title is looked up in the first seconds of the app)
+    await new Promise((r) => setTimeout(r, 50));
+    ahead = 20000;
     await until("the line waits", () => phone.stats.diaryWaiting());
     assert.ok(phone.cloudSync.worthSending());
     await phone.sync();

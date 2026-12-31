@@ -1,7 +1,7 @@
 // What a page of the app has of the watch diary, for tests that play something: vera/stats/plays.js and recorder.js on the
 // real store, and window.__dxbi's three calls. The clock is the one the page's own code reads too (pass(ms)).
 import { veraAdultStored, veraAdultTitleClass } from "../../core/adult-safety.js";
-import { veraStreamAdultMarked } from "../../picker/normalize.js";
+import { veraAdultStreamText, veraStreamAdultMarked } from "../../picker/normalize.js";
 import { veraDiaryContract as C } from "../../stats/contract.js";
 import { createStatsMetaFetch } from "../../stats/meta-fetch.js";
 import { createDiaryPlays } from "../../stats/plays.js";
@@ -17,13 +17,14 @@ export function testClock(t) {
   return { pass: (ms) => { ahead += ms; } };
 }
 
-/** titles: id -> what a lookup says of it. */
-export function diaryApp({ titles = {}, ...more } = {}) {
+/** titles: id -> what a lookup says of it. adultAddons: the addresses of 18+ addons; null: Stremio's core doesn't answer. */
+export function diaryApp({ titles = {}, adultAddons = [], ...more } = {}) {
   const viewer = { id: "v1" };
   const io = diaryHost({
     now: () => Date.now(), viewers: () => ({ current: () => viewer }), creditsAt: () => 0,
     adultTitleClass: veraAdultTitleClass, adultStored: veraAdultStored,
-    streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }), ...more,
+    streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }),
+    adultStreamText: veraAdultStreamText, adultAddons: async (urls) => adultAddons && urls.some((url) => adultAddons.includes(url)), ...more,
   });
   const it = {
     ...io, viewer, titles, lookups: [], told: [],

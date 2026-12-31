@@ -155,6 +155,34 @@ describe("the likes there were before the diary", () => {
     assert.equal(dev.markers.size, 1);
   });
 
+  test("one that couldn't be written: not marked as done, and the next time does it", async () => {
+    const dev = await device({ signals }).start(), real = dev.store.patchOpinion;
+    let calls = 0;
+    dev.store.patchOpinion = async (...about) => (++calls === 1 ? false : real(...about));
+    await dev.opinions.copyOnce("main");
+    assert.equal(dev.markers.size, 0);
+    await dev.opinions.copyOnce("main");
+    assert.deepEqual([(await dev.store.lines("main")).length, dev.markers.size], [2, 1]);
+  });
+
+  test("another profile came first: this one's are copied when it is back", async () => {
+    const dev = await device({ signals }).start(), copied = dev.opinions.copyOnce("main");
+    dev.viewer = { id: "other" };
+    await copied;
+    assert.equal(dev.markers.size, 0);
+    dev.viewer = { id: "main" };
+    await dev.opinions.copyOnce("main");
+    assert.equal((await dev.store.lines("main")).length, 2);
+  });
+
+  test("not over a later delete by a device whose clock is behind", async () => {
+    const dev = await device({ signals: { tt1: { type: "movie", name: "One", likedAt: T - 5 * M } } }).start();
+    const id = await dev.store.meta("salt") ? null : C.rawOpinion("tt1"), real = dev.store.get;
+    dev.store.get = async (viewer, raw) => (raw === id ? { id, viewer, deletedAt: T - 10 * M, serverDeletedAt: T, deletedAfter: 0 } : real(viewer, raw));
+    await dev.opinions.copyOnce("main");
+    assert.deepEqual(await dev.store.lines("main"), []);
+  });
+
   test("none that Delete all took, none of a kid, and none when another device did it", async () => {
     const dev = await device({ signals: { ...signals, tt6: { type: "movie", name: "Six", likedAt: T + M } } }).start();
     await dev.store.deleteAll("main");

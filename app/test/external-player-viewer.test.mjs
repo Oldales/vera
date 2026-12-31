@@ -103,10 +103,14 @@ test("the watch diary hears what played, by the clock: not a pause, a skip or a 
     at += 1;
     await w.at(at);
     await plays(5);
+    for (let i = 0; i < 3; i++) { // (stuck for 10 s, three times)
+        for (let s = 0; s < 9; s++) { ahead += 1000; await w.at(at); }
+        await plays(1);
+    }
     await w.close();
     const [end, ...more] = of("Close");
     assert.deepEqual([more, end.playbackId, end.finished, end.retry], [[], start.playbackId, false, true]);
-    assert.ok(Math.abs(end.playedMs - 35000) < 1500, `${end.playedMs} ms`);
+    assert.ok(Math.abs(end.playedMs - 41000) < 1500, `${end.playedMs} ms`);
     assert.ok(of("Progress").length >= 7 && of("Progress").every((one) => one.playbackId === start.playbackId && one.durationMs === HOUR * 1000));
 });
 

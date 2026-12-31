@@ -3994,7 +3994,9 @@ function createPlaybackDiary({ api, now = Date.now } = {}) {
      * for ten minutes: another stream or quality, the TV, or a short break (WatchDiarySpec.lean, joins).
      */
     closed({ closing, playbackId, timeMs, durationMs, ended, error, switched, playerMs = 0, creditsAt = [] }) {
-      const pageMs = closing ? count(closing, timeMs, !closing.diary?.playingSince) : 0;
+      // (the player's own count has what came after the last report; on a TV the page counts)
+      const own = playerMs > 0 && closing?.veraTarget !== "Cast";
+      const pageMs = !closing ? 0 : own ? closing.diary?.ms || 0 : count(closing, timeMs, !closing.diary?.playingSince);
       const longer = playerMs > pageMs;
       const finished = !switched && veraFinished(timeMs, durationMs, ended, error, creditsAt);
       tell("diaryClose", {

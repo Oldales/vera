@@ -1152,7 +1152,8 @@ final class Playback: Identifiable, PlayLaneActive {
         stremio?.partyTick(position: position, duration: duration, paused: paused, buffering: buffering, rate: speed)
         // Stremio's watch progress, every few seconds (defer while an async seek target is still settling)
         if mpv.pendingSeekTarget == nil, Date().timeIntervalSince(lastReport) > 5, mpv.started {
-            keepPlace(position, duration: duration, paused: paused, seek: false)
+            // (waiting for the network isn't watching)
+            keepPlace(position, duration: duration, paused: paused || buffering, seek: false)
         }
         nowPlaying()
     }

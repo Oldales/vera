@@ -225,12 +225,13 @@ const DROP = (opened: number) => `(() => {
 
 const ms = (seconds: number) => Math.max(0, Math.round(seconds * 1000));
 
-// Time by the clock while the place moves: not while it's paused or loading, and not what a sleeping PC missed
-const ASLEEP_MS = 15000;
+// Time by the clock while the place moves: not while it's paused or loading, and not what a sleeping PC missed.
+// The place stands still while it loads, so no more counts than the place moved on, at half the speed or faster
+const ASLEEP_MS = 15000, SLOWEST = 0.5;
 const countClock = (s: Session, status: ExternalPlayerStatus, prev: ExternalPlayerStatus | null, now: number) => {
     if (prev && prev.state === status.state && status.position === s.place) return;
     const passed = now - s.movedAt;
-    if (prev?.state === 'playing' && status.position !== s.place && passed > 0 && passed < ASLEEP_MS) s.clock += passed;
+    if (prev?.state === 'playing' && passed > 0 && passed < ASLEEP_MS) s.clock += Math.min(passed, ms(Math.abs(status.position - s.place) / SLOWEST));
     s.place = status.position;
     s.movedAt = now;
 };

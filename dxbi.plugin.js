@@ -28640,14 +28640,16 @@ function createStatsMetaFetch(host, parts) {
 // createDiaryRecorder(host, parts). The second and third are window.__dxbi methods too (PLUGIN_PLAYBACK_API.diagnostics);
 // what window.__dxbi.diaryStart is told comes through plays.js.
 //   diaryStart({ playbackId, metaId, type, name, videoId, season, episode, viewer, veraAdult, streamMarked, streamStub,
-//               streamStubCut })
+//               streamStubCut, fromAdult })
 //     Playback was handed to a player. Saves the open session, so a WebView restart before the first tick can still
 //     build the line. viewer is the one it started for, never the current one later on. streamMarked is
-//     veraStreamAdultMarked's answer when the title's meta was ready; when it wasn't, streamStub is the stream's name,
-//     title and file name (STUB_CHARS) and the line waits as classPending. A name that didn't fit sets streamStubCut: if
+//     veraStreamAdultMarked's answer, when it is the same whatever the title turns out to be or the title's meta was ready;
+//     else streamStub has what of its names holds a marker (STUB_CHARS). A name that didn't fit sets streamStubCut: if
 //     what was kept has no marker in it, the line stays "legacy". The stub is added to the line's streamStubs, never put
 //     over an earlier one: each stream a line was played from is checked, and one marked stream marks the line. More than
-//     STUBS of them: the last one kept is marked cut.
+//     STUBS of them: the last one kept is marked cut. veraAdult is only ever told as true, and the line waits as
+//     classPending until the title's details are there. fromAdult: a promise, whether an 18+ addon gave the stream or the
+//     title. true marks the line. No answer in ANSWER_MS: it stays "legacy".
 //   diaryProgress({ playbackId, timeMs, durationMs, playedMs })
 //     playedMs: what this playback has really played so far. When it is less than before, its counter started again.
 //     Ignored after that playbackId was closed.
@@ -28671,8 +28673,6 @@ function createStatsMetaFetch(host, parts) {
 //                  saved in open:<playbackId> before anything else, and it too exists from MIN_WATCH_SECONDS on. When
 //                  diaryClose or closeStale saved the line, nothing starts, and the entry goes.
 //     What is told goes one after the other, so an answer is always for the line as it is.
-//     Accepted: a line that wasn't saved yet when Delete all was pressed is only found to be over at its first save, so what
-//     was played until then isn't counted (MIN_WATCH_SECONDS at most, or the time between two flushes).
 //     Accepted: when the stream wasn't checked, a lookup that makes the row clean while it still plays is undone by the next
 //     save, and the line waits for the next lookup.
 //     When a stream turns out to be marked after the line was saved as clean, the save makes the row "legacy" at most
@@ -28693,7 +28693,7 @@ function createStatsMetaFetch(host, parts) {
 // Answers are always undefined: nothing in playback may wait for the diary.
 function createDiaryRecorder(host, parts) {
   const C = veraDiaryContract, { MIN_WATCH_SECONDS, JOIN_MS, GAVE_UP_MS, STUBS, STUB_CHARS, NAME_CHARS } = C.NUMBERS;
-  const DAY = 86400000, MISSED_MS = 30000, SAVE_MS = 30000;
+  const DAY = 86400000, MISSED_MS = 30000, SAVE_MS = 30000, ANSWER_MS = 5000;
   const open = new Map(); // playbackId → what open:<playbackId> keeps (fresh, below)
   let changed = new Set(), over = new Set(), missed = new Map(), asked = new WeakMap();
   let era = 0, told = Promise.resolve(), savedAt = 0;
@@ -28719,8 +28719,10 @@ function createDiaryRecorder(host, parts) {
     else one.stubs = [...one.stubs.slice(0, -1), { ...one.stubs[one.stubs.length - 1], cut: true }];
   };
   /** What a start or a close says of the title and the stream. */
-  const heard = (one, id, { veraAdult, streamMarked, streamStub, streamStubCut }) => {
+  const heard = (one, id, { veraAdult, streamMarked, streamStub, streamStubCut }, fromAdult = false) => {
     if (veraAdult === true) one.title = "adult";
+    if (fromAdult) one.marked = true;
+    else if (fromAdult === null) one.unsure = true;
     if (typeof streamMarked === "boolean") {
       if (streamMarked) one.marked = true;
       if (veraAdult === false && one.title === "unknown") one.title = "clean";
@@ -28838,6 +28840,16 @@ function createDiaryRecorder(host, parts) {
 
   // ---- What is told ----
 
+  /** Whether an 18+ addon gave it; null when nobody could say. What is told after it waits, with the time it was told at. */
+  const inTime = async (asked) => {
+    if (asked === undefined) return false;
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, ANSWER_MS, null); });
+    const said = await Promise.race([Promise.resolve(asked).catch(() => null), late]);
+    clearTimeout(timer);
+    return typeof said === "boolean" ? said : null;
+  };
+
   const number = (value) => (Number.isFinite(value) && value >= 0 ? value : null);
   const same = (one, other) => one.viewer === other.viewer && C.videoOf(one) === C.videoOf(other);
 
@@ -28891,10 +28903,11 @@ function createDiaryRecorder(host, parts) {
     diaryStart(session) {
       const id = session?.playbackId;
       if (!on() || !id || !session.metaId || !session.type || !session.viewer) return;
+      const fromAdult = inTime(session.fromAdult);
       then(async (at, alive) => {
-        const there = await find(id, at);
+        const adult = await fromAdult, there = await find(id, at);
         if (over.has(id) || !alive()) return;
-        if (there) { heard(there, id, session); changed.add(id); return; }
+        if (there) { heard(there, id, session, adult); changed.add(id); return; }
         const next = fresh(session, at);
         // A retry, another quality, the TV, or the page came back with a new playback: the line goes on
         const kept = new Map(await parts.store.sessions());
@@ -28905,7 +28918,7 @@ function createDiaryRecorder(host, parts) {
         const one = old ? { ...old, own: 0, played: 0, at } : next;
         delete one.retry;
         delete one.waits;
-        heard(one, id, session);
+        heard(one, id, session, adult);
         if (old) {
           old.joined = true;
           over.add(before);
@@ -29028,7 +29041,11 @@ function createDiaryRecorder(host, parts) {
 //   started({ playbackId, viewer, selected, meta })
 //     window.__dxbi.diaryStart: a playback was handed to a player. selected: what Stremio's player state has selected (stream,
 //     streamRequest, metaRequest). meta: the title's details, null while they aren't there. Details of another title count as
-//     none. With them the stream is judged now, else its name goes along and the line waits (classPending).
+//     none. Stremio's core drops the 18+ marks an addon gave a title, so these details only ever say "adult": that a title is
+//     clean comes from the addon's own answer (recorder.js, learn), and until then the line waits (classPending).
+//     A stream without a marker needs nothing kept (WatchDiarySpec.lean, unmarked_for_every_title). Of one that has some while
+//     the title isn't known, the pieces with a marker go along: they can be words of the title's own.
+//     An 18+ addon marks all it gives, whatever the names say (fromAdult).
 //   The page's own video, Windows only (stats in vera/stats/legacy.js tells). mpv inside the app has a stand-in <video>
 //     that mirrors it, so this is every video that plays in the window:
 //   opens()                              a video at a new address. What is known of it comes later
@@ -29046,14 +29063,20 @@ function createDiaryPlays(host, parts) {
     const [season, episode] = [video?.season, video?.episode].every(Number.isSafeInteger) ? [video.season, video.episode] : (found || []).slice(1).map(Number);
     return { season, episode };
   };
+  const judged = (stream, meta, videoId) => {
+    const marked = (one, title = null) => !!host.streamAdultMarked(one, title, videoId);
+    if (host.adultTitleClass(meta) !== "unknown") return { streamMarked: marked(stream, meta) };
+    if (!marked(stream)) return { streamMarked: false };
+    if (host.adultTitleClass(stream) === "adult") return { streamMarked: true };
+    const pieces = [...new Set(host.adultStreamText(stream).split(/[\n\\/]+/))].filter((title) => marked({ title }));
+    return { streamStub: pieces.join("\n"), streamStubCut: !pieces.length };
+  };
   const sessionOf = ({ playbackId, viewer, selected, meta }) => {
     const [path, title] = [selected?.streamRequest?.path || {}, selected?.metaRequest?.path || {}];
     const videoId = String(path.id || ""), metaId = String(title.id || meta?.id || ""), type = title.type || path.type || meta?.type || "";
     const own = meta && (!meta.id || meta.id === metaId) ? meta : null;
-    const stream = selected?.stream || {}, known = host.adultTitleClass(own);
-    const about = known === "unknown"
-      ? { streamStub: [stream.name, stream.description || stream.title, stream.behaviorHints?.filename].filter(Boolean).join("\n") }
-      : { veraAdult: known === "adult", streamMarked: !!host.streamAdultMarked(stream, own, videoId) };
+    const from = [selected?.streamRequest?.base, selected?.metaRequest?.base].filter(Boolean);
+    const about = { ...(host.adultTitleClass(own) === "adult" && { veraAdult: true }), ...(from.length && { fromAdult: host.adultAddons(from) }), ...judged(selected?.stream || {}, own, videoId) };
     return {
       playbackId, viewer, metaId, type, name: String(own?.name || ""), videoId,
       ...numbersOf((Array.isArray(own?.videos) ? own.videos : []).find((one) => one?.id === videoId), videoId), ...about,
@@ -29084,7 +29107,7 @@ function createDiaryPlays(host, parts) {
       page.told = host.now();
       parts.recorder.diaryProgress({ playbackId: page.playbackId, timeMs: page.timeMs, durationMs: page.durationMs, playedMs: Math.round(page.ms) });
     },
-    ended() { if (page) page.ended = true; },
+    ended() { if (page && host.viewers().current().id === page.viewer) page.ended = true; },
     closes() {
       const one = page;
       page = null;
@@ -30143,20 +30166,25 @@ function createStatsOpinions(host, parts) {
       copied.add(viewer);
       return then(async (alive) => {
         const current = host.viewers().current();
-        if (current?.id !== viewer || host.search().isKidsViewer() || await parts.sync.marker(viewer, C.MARKERS.OPINIONS)) return;
+        // (somebody else by now: asked again at this one's next video)
+        if (current?.id !== viewer || host.search().isKidsViewer()) { copied.delete(viewer); return; }
+        if (await parts.sync.marker(viewer, C.MARKERS.OPINIONS)) return;
         const signals = host.signals().forYouSignalsFor(viewer, current.stremioId || null) || {};
         const [cut, skew] = [await parts.store.cutOf(viewer), await parts.store.meta("skew") || 0];
+        let all = true;
         for (const [id, signal] of Object.entries(signals)) {
           const liked = host.taste().tasteIsExplicitLiked(signal), at = Number(liked ? signal.likedAt : signal.dislikedAt) || 0;
           if (!signal.type || !at || at + skew <= cut || (!liked && !host.taste().tasteIsExplicitDisliked(signal))) continue;
           const own = await ownRow(viewer, id);
           if (!alive()) return;
-          if (own.row?.opinion != null || (own.row?.deletedAt || 0) >= at) continue;
-          await parts.store.patchOpinion(viewer, own.raw, {
+          const gone = own.row?.serverDeletedAt ?? (own.row?.deletedAt ? own.row.deletedAt + skew : 0);
+          if (own.row?.opinion != null || gone >= at + skew) continue;
+          all = await parts.store.patchOpinion(viewer, own.raw, {
             opinion: liked ? "like" : "dislike", opinionAt: at, titleId: id, type: signal.type, name: String(signal.name || "").slice(0, C.NUMBERS.NAME_CHARS),
-          });
+          }) && all;
           if (!alive()) return;
         }
+        if (!all) { copied.delete(viewer); return; }
         // (last: copied twice is the same row with the same stamp, and an app killed in between copies again)
         if (!(await parts.sync.mark(viewer, C.MARKERS.OPINIONS)).at && alive()) copied.delete(viewer);
       });
@@ -30207,6 +30235,8 @@ function createVeraStats(host) {
   parts.story = createStatsStory(host, parts);
   parts.opinions = createStatsOpinions(host, parts);
   const off = () => ({ ok: false, reason: "off" });
+  // Without sync no answer of the server says when to copy a profile's likes
+  const copyLikes = () => { if (!parts.sync.state().on) parts.opinions.copyOnce(host.viewers().current().id); };
 
   return {
     // Answers
@@ -30231,11 +30261,14 @@ function createVeraStats(host) {
     // own video on Windows (vera/stats/legacy.js), a like or dislike, and the save stats.flush() starts with
     diaryStart(play) {
       parts.plays.started(play);
-      if (!parts.sync.state().on) parts.opinions.copyOnce(host.viewers().current().id);
+      copyLikes();
     },
     diaryProgress(tick) { parts.recorder.diaryProgress(tick); },
     diaryClose(end) { parts.recorder.diaryClose(end); },
-    pageVideo(what, ...about) { parts.plays[what](...about); },
+    pageVideo(what, ...about) {
+      parts.plays[what](...about);
+      if (what === "opens") copyLikes();
+    },
     rated(change) { parts.opinions.rated(change); },
     flushDiary() { parts.recorder.flush(); },
     // From vera/sync/cloud-sync.js. diaryWaiting: { first, last, retryAt } since when something waits to be sent, or null
@@ -30290,6 +30323,12 @@ const veraStats = createVeraStats({
   adultTitleClass: (meta) => veraAdultTitleClass(meta),
   adultStored: (title, marked) => veraAdultStored(title, marked),
   streamAdultMarked: (stream, meta, videoId) => veraStreamAdultMarked(stream, meta, { videoId }),
+  adultStreamText: (stream) => veraAdultStreamText(stream),
+  // Whether one of these addresses is an 18+ addon's; null when Stremio's core can't say which addons there are
+  adultAddons: async (urls) => {
+    const addons = (await core().getState("ctx"))?.profile?.addons;
+    return Array.isArray(addons) ? addons.some((one) => urls.includes(one?.transportUrl) && veraAdultTitleMarked(one.manifest)) : null;
+  },
   fetch: (url, init) => fetch(url, init),
   indexedDB: () => (typeof indexedDB === "undefined" ? null : indexedDB),
   localStorage: () => (typeof localStorage === "undefined" ? null : localStorage),

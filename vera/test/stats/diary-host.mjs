@@ -23,6 +23,7 @@ export function diaryHost({ device = "phone", now = Date.now, account = "a", fet
     viewers: () => ({ current: () => ({ id: "main" }) }),
     settings: () => ({ watchStats: true }),
     now,
+    fetch: (...args) => fetch(...args),
     dayKey: (date) => new Date(date).toISOString().slice(0, 10),
     log: (...args) => { logged.push(args.join(" ")); },
     ...more,

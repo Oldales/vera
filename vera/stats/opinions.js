@@ -94,20 +94,25 @@ export function createStatsOpinions(host, parts) {
       copied.add(viewer);
       return then(async (alive) => {
         const current = host.viewers().current();
-        if (current?.id !== viewer || host.search().isKidsViewer() || await parts.sync.marker(viewer, C.MARKERS.OPINIONS)) return;
+        // (somebody else by now: asked again at this one's next video)
+        if (current?.id !== viewer || host.search().isKidsViewer()) { copied.delete(viewer); return; }
+        if (await parts.sync.marker(viewer, C.MARKERS.OPINIONS)) return;
         const signals = host.signals().forYouSignalsFor(viewer, current.stremioId || null) || {};
         const [cut, skew] = [await parts.store.cutOf(viewer), await parts.store.meta("skew") || 0];
+        let all = true;
         for (const [id, signal] of Object.entries(signals)) {
           const liked = host.taste().tasteIsExplicitLiked(signal), at = Number(liked ? signal.likedAt : signal.dislikedAt) || 0;
           if (!signal.type || !at || at + skew <= cut || (!liked && !host.taste().tasteIsExplicitDisliked(signal))) continue;
           const own = await ownRow(viewer, id);
           if (!alive()) return;
-          if (own.row?.opinion != null || (own.row?.deletedAt || 0) >= at) continue;
-          await parts.store.patchOpinion(viewer, own.raw, {
+          const gone = own.row?.serverDeletedAt ?? (own.row?.deletedAt ? own.row.deletedAt + skew : 0);
+          if (own.row?.opinion != null || gone >= at + skew) continue;
+          all = await parts.store.patchOpinion(viewer, own.raw, {
             opinion: liked ? "like" : "dislike", opinionAt: at, titleId: id, type: signal.type, name: String(signal.name || "").slice(0, C.NUMBERS.NAME_CHARS),
-          });
+          }) && all;
           if (!alive()) return;
         }
+        if (!all) { copied.delete(viewer); return; }
         // (last: copied twice is the same row with the same stamp, and an app killed in between copies again)
         if (!(await parts.sync.mark(viewer, C.MARKERS.OPINIONS)).at && alive()) copied.delete(viewer);
       });

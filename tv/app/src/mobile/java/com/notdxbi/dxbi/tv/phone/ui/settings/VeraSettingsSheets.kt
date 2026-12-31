@@ -49,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -57,6 +58,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,10 +98,13 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    // (busy: a swipe, a tap beside it and Back leave it where it is)
+    val busyNow by rememberUpdatedState(busy)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busyNow }),
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !busy),
         containerColor = Dx.Surface,
         dragHandle = { VeraSheetHandle() },
     ) {
@@ -571,7 +576,7 @@ internal fun deleteHistoryError(answer: String?): String = when {
 /** Delete all history: this profile's stats, on every device. It stays open until it's done. */
 @Composable
 internal fun DeleteHistorySheet(error: String, busy: Boolean, onDismiss: () -> Unit, onDelete: () -> Unit) {
-    SettingSheet(onDismiss) {
+    SettingSheet(onDismiss, busy) {
         // (large text: the buttons stay in reach)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = VeraSpace.sm)) {
             Text("Delete all history?", color = Dx.Text, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
