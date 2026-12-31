@@ -29,6 +29,8 @@ on:
       - tv/gradle/**
       - ios/Tests/Fixtures/home.json
       - tools/android-lab-data.mjs
+      - tools/android-lab-stats.mjs
+      - vera/test/fixtures/stats-answers.json
       - dxbi.plugin.js
       - vera/module-script.mjs
       - vera/test/mood-app.mjs

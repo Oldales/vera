@@ -69,6 +69,7 @@ import com.notdxbi.dxbi.tv.tvui.parts.TvMessage
 import com.notdxbi.dxbi.tv.tvui.parts.TvOnPhone
 import com.notdxbi.dxbi.tv.tvui.parts.TvRail
 import com.notdxbi.dxbi.tv.tvui.parts.TvSetting
+import com.notdxbi.dxbi.tv.tvui.stats.TvDeleteHistory
 import com.notdxbi.dxbi.tv.tvui.px
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -303,6 +304,10 @@ internal fun TvSettingsPage(route: TvRoute) {
             key, "link", "Sync server",
             "Built-in default, custom self-hosted URL, or local-only", "", emptyList(), null,
         )
+        key == "go.deleteHistory" -> Setting(
+            key, "link", "Delete all history",
+            "Start your stats and History again for this profile", "", emptyList(), null,
+        )
         key == "go.reportProblem" -> Setting(
             key, "link", "Report a problem",
             "Send recent errors from this TV", "", emptyList(), null,
@@ -360,6 +365,7 @@ internal fun TvSettingsPage(route: TvRoute) {
             s.type == "select" -> host.open(TvPickDrawer(s) { pick(s, it) })
             s.key == "go.customise" -> host.open(TvHomeRowsDrawer)
             s.key == "go.libraryCategories" -> host.open(TvEditCategoriesDrawer(viewerId))
+            s.key == "go.deleteHistory" -> host.open(TvDeleteHistory(viewerId))
             s.key == "go.reportProblem" -> host.open(TvReportDrawer)
             s.key == "go.forgetSpeeds" -> {
                 VeraNetSpeed.forget(context)

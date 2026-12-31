@@ -192,6 +192,17 @@ class TvFocusRulesTest {
 
     /** The page changes under a remote pressed at random: the ring is on the page after every step. */
     @Test
+    fun `rows that show other things start at their first again, and the group that goes on doesn't`() {
+        val page = TvPage(listOf(row("tabs", 0, "t1", "t2", make = { copy(remembers = true) }), row("r", 100, "a", "b", "c", make = { copy(remembers = true) })))
+        val was = page.at("c").moved(page, "t2")
+        assertEquals("c", page.from(was, TvDir.DOWN))
+        val now = was.forgot(but = "tabs")
+        assertEquals("t2", now.shown)
+        assertEquals("a", page.from(now, TvDir.DOWN))
+        assertEquals("t2", page.from(now.moved(page, "a"), TvDir.UP))
+    }
+
+    @Test
     fun `focus is never lost`() {
         val random = Random(7)
         fun page(): TvPage {

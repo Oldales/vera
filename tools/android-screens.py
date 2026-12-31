@@ -65,6 +65,8 @@ APP = [
 # that touch dxbi.plugin.js or vera/reco/catalog.js skip the 10-minute screenshot run.
 LAB_DATA = [
     "tools/android-lab-data.mjs",
+    "tools/android-lab-stats.mjs",
+    "vera/test/fixtures/stats-answers.json",
     "dxbi.plugin.js",
     "vera/module-script.mjs",
     "vera/test/mood-app.mjs",

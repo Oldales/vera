@@ -13,6 +13,20 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   *Review setup*; notices, What's new, and update offers wait until setup finishes; per-account completion keys are
   SHA-256 hashed on disk; and *Profile → Setup guide* reopens it anytime (gated by the parental PIN on Kids profiles;
   `SetupRules.swift`, `SetupStore.swift`, `SetupWizardView.swift`, `SetupWizardSpec.lean`).
+- **Your stats and History on TV (Vera TV Beta):** the same numbers as the phone's new page, made for the remote: the last 30 days as
+  bars you walk along (OK opens that day in History, Back returns to the bar), top titles, the ones you liked, people,
+  genres, films by decade, your moments and what you dropped, for this year, last year or all time. *History* has the months on the left
+  and the days on the right. Hold OK on a title or a line for *Hide from stats* and *Remove from history*, with Undo until the menu closes.
+  *Hidden from stats* brings titles back, and *Delete all history* is in Settings → Privacy & sync too. The old stats never
+  counted what the TV's own player played, so what you watched on a TV before this only counts as your library's estimates
+  (`tvui/stats/`, `TvStatsSpec.lean`).
+- **Your stats is a new page, with a History (Android phone and tablet):** this year, last year or all time: hours, films and
+  episodes, your streak, a chart of the last 30 days next to last year's, your top titles and the ones you liked, the actors and
+  directors you watch most (with their photo when you have a TMDB key; a tap opens them in Search), genres, films by decade with
+  the best ones you haven't seen, when you watch, your biggest binge and what you dropped. *History* lists every day: tap
+  a row to rate it, open its page, delete it or one of its episodes, or hide the title from your stats, with Undo. What came from
+  your Stremio library says so, counts only in All time and can be removed. *Hidden from stats* and *Delete all history* are in its
+  menu (`mobile/.../phone/ui/stats/`, `VeraStatsAnswer.kt`, `VeraStatsLines.kt`, `VeraStatsHeld.kt`, `StatsHeldSpec.lean`).
 - **Audio from another copy (iPhone and iPad):** the player's Audio menu lists languages the playing video doesn't have, that
   other streams of the same episode or film say they do, among its own, as on Android. When another copy matches the
   video's length within 500 ms and supports multi-range reads, Vera range-reads only its audio track (MKV or MP4) under the
@@ -33,8 +47,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   minutes or more is kept as a line of its own: the title and episode, when, how long it really played and whether you finished
   it, with your like or dislike. It syncs with your other devices, waits on the device while there's no internet, and counts a video
   that stopped and went on as one. What you watched before comes from your Stremio library, once, as estimates without a date
-  (`vera/stats/import.js`). 18+ titles and streams, and ones Vera isn't sure of, never leave the device. *Your stats* looks
-  the same for now; the page that shows all this comes later. On Android, *Settings → Privacy & sync → Delete all history* clears it
+  (`vera/stats/import.js`). 18+ titles and streams, and ones Vera isn't sure of, never leave the device. *Your stats* on
+  the Android phone app and Vera TV Beta show it (above); elsewhere it looks the same for now. On Android, *Settings → Privacy & sync → Delete all history* clears it
   for the current profile on every device, and the stats with it. [PRIVACY.md](PRIVACY.md) says what is stored
   (`vera/stats/`, `vera/bridge/playback/diary.js`, `WatchDiarySpec.lean`).
 - **Night mode, a full Dialogue boost and Remove black bars (iPhone and iPad):** the player's Audio menu has *Night mode*, and

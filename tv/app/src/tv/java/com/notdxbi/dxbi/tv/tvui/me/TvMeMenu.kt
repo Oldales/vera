@@ -18,8 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.notdxbi.dxbi.tv.MainActivity
 import com.notdxbi.dxbi.tv.Updates
+import com.notdxbi.dxbi.tv.phone.ui.StatsAnswers
+import com.notdxbi.dxbi.tv.phone.ui.StatsDate
 import com.notdxbi.dxbi.tv.phone.ui.settings.Profile
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
+import com.notdxbi.dxbi.tv.phone.ui.stats.rememberStatsClock
 import com.notdxbi.dxbi.tv.tvui.LocalTvShell
 import com.notdxbi.dxbi.tv.tvui.TvColour
 import com.notdxbi.dxbi.tv.tvui.TvText
@@ -40,6 +43,7 @@ import com.notdxbi.dxbi.tv.tvui.parts.TvMenu
 import com.notdxbi.dxbi.tv.tvui.parts.TvOnPhone
 import com.notdxbi.dxbi.tv.tvui.px
 import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
 
 /** The menu of the viewer's picture in the top bar */
 internal data object TvMeMenu : TvOver {
@@ -62,6 +66,7 @@ private fun Me(key: Int, leaving: Boolean) {
     val context = LocalContext.current
     val list = people.data?.list.orEmpty()
     val now = people.now
+    val clock = rememberStatsClock()
     val stremioViewer by stremio.viewer.collectAsState()
     val viewerId = now?.id ?: stremioViewer?.id
     val availableUpdate by VeraUpdatePrompt.availableVersion.collectAsState()
@@ -76,7 +81,9 @@ private fun Me(key: Int, leaving: Boolean) {
             return@LaunchedEffect
         }
         val fetched = try {
-            stremio.stats()
+            // (with a year: a menu is no reason to ask the server)
+            val year = StatsDate.of(clock.today)?.year
+            StatsAnswers.page(stremio.veraStatsV3(JSONObject().put("v", 3).put("year", year).toString(), viewerId), 0)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             null
