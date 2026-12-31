@@ -131,6 +131,7 @@ async function synced(body, count = 1) {
     async fetch(url, init) {
       await dev.before?.();
       const res = await active.post(new URL(url).pathname, JSON.parse(init.body), "a");
+      await dev.after?.(JSON.parse(init.body));
       return new Response(JSON.stringify(res.body), { status: res.status });
     },
   });
@@ -181,3 +182,188 @@ test("a server that was emptied has room again", () => synced(async (dev) => {
   await dev.run(); // (its first answer: a salt that isn't the one here)
   assert.equal(dev.queue.quotaFull(), false);
 }));
+
+// ---- The second look at them ----
+
+const LIKE = C.rawOpinion("tt1");
+const rating = (opinion, at, more = {}) => ({ opinion, opinionAt: at, titleId: "tt1", type: "movie", name: "Film", adult: "clean", ...more });
+const ratedLine = (id, viewer, opinion, at, seq) => ({
+  id, viewer, titleId: "tt1", type: "movie", name: "Film", day: "", start: 0, end: 0, seconds: 0, finished: false, editedAt: at, serverEditedAt: at,
+  opinion, opinionAt: at, serverOpinionAt: at, serverStart: 0, serverEnd: 0, device: "tv", source: "opinion", adult: "clean", seq,
+});
+
+describe("one line in two viewers' rows", () => {
+  const both = async (kid) => {
+    const dev = await device();
+    await dev.store.patchSession("kid", RAW, played({ adult: "legacy", ...kid }));
+    await dev.store.patchSession("main", RAW, played({ adult: "legacy" }));
+    return dev;
+  };
+  const classes = async (dev) => Object.fromEntries((await dev.rows()).map((row) => [row.viewer, [row.adult, !!row.classPending]]));
+
+  test("one that stays unknown isn't made clean by the other's lookup", async () => {
+    const dev = await both({ streamStubs: [{ text: "Fil", cut: true }] });
+    await dev.store.reclassify("kid", RAW, "legacy");
+    await dev.store.merged("kid", "main");
+    await dev.store.reclassify("main", RAW, "clean");
+    assert.deepEqual(await classes(dev), { kid: ["legacy", false], main: ["clean", false] });
+    assert.deepEqual((await dev.store.waiting()).map((row) => row.viewer), ["main"]);
+  });
+
+  for (const adult of ["clean", "legacy"]) test(`names that nobody looked at yet get a lookup of their own (the other: ${adult})`, async () => {
+    const dev = await both({ streamStubs: [{ text: "Film" }] });
+    await dev.store.merged("kid", "main");
+    await dev.store.reclassify("main", RAW, adult);
+    assert.deepEqual(await classes(dev), { kid: ["legacy", true], main: [adult, false] });
+    assert.deepEqual((await dev.store.pending()).map((row) => row.viewer), ["kid"]);
+  });
+
+  test("18+ after all: what only this device has goes along to the other id", async () => {
+    const dev = await device(), id = await C.opaqueId("s", LIKE);
+    await dev.store.patchOpinion("kid", LIKE, rating("like", T + 100, { adult: "legacy" }));
+    await dev.store.apply({ salt: "s", upto: 2, lines: [ratedLine(id, "main", "dislike", T + 50, 1)], aliases: [{ from: "kid", to: "main", seq: 2 }] });
+    const now = async () => (await dev.store.lines("main")).filter((row) => row.opinion).map((row) => row.opinion);
+    assert.deepEqual(await now(), ["like"]);
+    await dev.store.reclassify("kid", LIKE, "adult");
+    assert.deepEqual(await now(), ["like"]);
+    const wire = (await dev.store.waiting()).map((row) => C.wireLine(row));
+    assert.deepEqual(wire.map((line) => [line.id, line.viewer, !!line.deletedAt]), [[id, "main", true]], "the server only hears that its line is deleted");
+  });
+
+  test("read under the id that was merged away, it is the kept one's", async () => {
+    const dev = await device();
+    await dev.store.patchSession("kid", RAW, played());
+    await dev.store.merged("kid", "main");
+    assert.deepEqual([(await dev.store.get("kid", RAW)).viewer, ...(await dev.store.lines("kid")).map((row) => row.viewer)], ["main", "main"]);
+  });
+});
+
+test("a line that comes home to a viewer whose lines the server let go of goes too", async () => {
+  const dev = await device();
+  await merges(dev, 1);
+  await dev.store.rehash("s", () => true); // (another server, which has no room for the merge)
+  const [row] = await dev.store.waiting();
+  assert.deepEqual([row.viewer, row.madeUnder], ["main", "kid"]);
+  await dev.store.settle([{ viewer: "main", line: C.wireLine(row) }], [{ status: "accepted", seq: 4 }], { sentAt: T, now: T, prev: -1, seq: 4, salt: "s", current: () => true });
+  await dev.store.apply({ salt: "s", upto: 5, viewers: [{ viewer: "kid", state: "deleted", stateAt: T, deletedAt: null, emptiedSeq: 5, seq: 5 }] });
+  assert.deepEqual(await dev.rows(), []);
+});
+
+describe("what fails or comes too late", () => {
+  test("the server changes while the rows are read for new ids: nothing is written", async () => {
+    const dev = await device();
+    await dev.store.patchSession("main", RAW, played());
+    let asked = 0;
+    // (looked at before the rows are read, and once more after it)
+    await dev.store.rehash("other", () => ++asked < 3);
+    assert.deepEqual([await dev.store.meta("salt"), (await dev.rows()).map((row) => row.id)], ["s", [dev.id]]);
+  });
+
+  test("closed before the credits: the next start doesn't call it finished", async () => {
+    const dev = await device(), save = dev.store.patchSession;
+    dev.store.patchSession = async () => "refused";
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    dev.clock += 91 * M;
+    dev.recorder.diaryClose({ playbackId: "p1", timeMs: 91 * M, durationMs: 100 * M, playedMs: 91 * M, finished: false });
+    await dev.quiet();
+    dev.store.patchSession = save;
+    dev.clock += 30 * S;
+    const next = createDiaryRecorder(dev.host, dev.parts);
+    await next.closeStale();
+    assert.deepEqual((await dev.store.lines("main")).map((row) => row.finished), [false]);
+  });
+
+  test("18+ at the end, and that isn't saved: the next start takes it off the server", async () => {
+    const dev = await device(), { reclassify } = dev.store;
+    dev.recorder.diaryStart({ playbackId: "p1", metaId: "tt1", type: "movie", name: "Film", videoId: "tt1", viewer: "main", veraAdult: false, streamMarked: false });
+    dev.clock += 10 * M;
+    dev.recorder.diaryProgress({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M });
+    dev.recorder.flush();
+    await dev.quiet();
+    const [row] = await dev.store.waiting();
+    await dev.store.settle([{ viewer: "main", line: C.wireLine(row) }], [{ status: "accepted", seq: 1 }], { sentAt: dev.clock, now: dev.clock, prev: 0, seq: 1, salt: "s" });
+    dev.store.reclassify = async () => false;
+    dev.recorder.diaryClose({ playbackId: "p1", timeMs: 10 * M, durationMs: 100 * M, playedMs: 10 * M, finished: false, streamMarked: true });
+    await dev.quiet();
+    dev.store.reclassify = reclassify;
+    const next = createDiaryRecorder(dev.host, dev.parts);
+    await next.closeStale();
+    assert.deepEqual((await dev.store.waiting()).map((one) => [one.id, !!C.wireLine(one).deletedAt]), [[dev.id, true]]);
+    assert.deepEqual(await dev.store.sessions(), []);
+  });
+
+  test("a store that opens and then doesn't answer: the /sync goes without it", { timeout: 5000 }, (t) => synced(async (dev) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    dev.queue.next = () => new Promise(() => {});
+    const along = dev.sync.along();
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    t.mock.timers.tick(5000);
+    assert.equal(await along, null);
+  }));
+});
+
+describe("a viewer in the list this device merged", () => {
+  const states = async (worker) => Object.fromEntries((await worker.pull()).viewers.map(({ viewer, state }) => [viewer, state]));
+  const other = (dev, worker, op, more = {}) => worker.post("/diary", { v: 1, op, sentAt: dev.clock, ...more }, "a");
+
+  test("that list is old by the time another device hides them: they stay hidden", () => synced(async (dev, [server]) => {
+    await dev.store.patchSession("kid", RAW, played());
+    dev.clock = T + 20 * M;
+    await dev.run();
+    dev.sync.viewersSeen(["main", "kid"]); // (and no run after it)
+    dev.clock += 60 * M;
+    await other(dev, server, "hideViewer", { viewer: "kid" });
+    await dev.run();
+    assert.deepEqual(await states(server), { kid: "hidden" });
+  }));
+
+  test("hidden just before that, while a run was on its way: they are back", () => synced(async (dev, [server]) => {
+    await dev.store.patchSession("kid", RAW, played());
+    dev.clock = T + 20 * M;
+    dev.after = async (body) => {
+      if (body.op !== "upload") return;
+      dev.after = null;
+      await other(dev, server, "hideViewer", { viewer: "kid" });
+      dev.clock += S;
+      dev.sync.viewersSeen(["main", "kid"]);
+    };
+    await dev.run();
+    await dev.run();
+    assert.deepEqual(await states(server), { kid: "restored" });
+  }));
+});
+
+describe("no room on the server", () => {
+  const fill = async (dev) => {
+    await dev.store.patchSession("main", RAW, played());
+    const { sent } = await dev.queue.next(20);
+    await dev.queue.settle(sent, [{ status: "full" }], { sentAt: dev.clock, now: dev.clock, prev: -1, seq: 0, salt: await dev.store.meta("salt") || "", current: () => true });
+    assert.equal(dev.queue.quotaFull(), true);
+    return sent[0].line;
+  };
+
+  test("a hidden viewer's lines went for good: there is room again", () => synced(async (dev, [server]) => {
+    const HOUR = 60 * M;
+    await dev.store.patchSession("kid", C.rawSession("phone", T, "tt2"), played({ titleId: "tt2" }));
+    dev.clock = T + 20 * M;
+    await dev.run();
+    await server.post("/diary", { v: 1, op: "hideViewer", sentAt: dev.clock, viewer: "kid" }, "a");
+    await dev.run();
+    dev.clock += 30 * 24 * HOUR - HOUR;
+    await fill(dev);
+    dev.clock += 2 * HOUR;
+    await dev.run();
+    assert.equal(dev.queue.quotaFull(), false);
+    assert.deepEqual((await server.pull()).lines.map((line) => line.titleId), ["tt1"]);
+  }));
+
+  test("the line that had no room is gone: nothing is full any more", () => synced(async (dev) => {
+    await fill(dev);
+    await dev.store.remove("main", [RAW]);
+    await dev.queue.settle((await dev.queue.next(20)).sent, [{ status: "full" }], { sentAt: dev.clock, now: dev.clock, prev: -1, seq: 0, salt: "", current: () => true });
+    assert.equal(dev.queue.quotaFull(), true);
+    dev.store.waiting = async () => [];
+    await dev.queue.check();
+    assert.equal(dev.queue.quotaFull(), false);
+  }));
+});

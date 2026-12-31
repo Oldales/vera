@@ -65,7 +65,8 @@ import { syncPack } from "../sync/pack.js";
 //   state() -> { on, quotaFull, lastAt }          for the page
 // Called by vera/sync/cloud-sync.js through veraStats:
 //   viewersSeen(ids)       every viewer id present after each `viewers` merge, the first pull included. One that the diary
-//                          has as hidden or deleted is restored
+//                          has as hidden or deleted is restored, and one that a later pull says was hidden before
+//                          this list was merged
 //   viewersPurged(ids)     purgeDeleted's `sure` ids, after its early returns, on every sync: hidden once
 //   viewersMerged(aliases) { from: to } when profiles merge: store.merged for each
 //   endpointChanged()      migrateForEndpoint: store.rehash with the stored salt, so all of it is sent again even when the
@@ -92,7 +93,7 @@ export function createDiarySync(host, parts) {
   let running = null; // { snapshot, over }
   let server = null; // whether the last /sync's answer had a diary; null: not known
   let failedTrips = 0, lastAt = 0, swept = "";
-  let seen = new Set(); // the viewers of the last merged list, until the diary was up to date after it
+  let seen = { ids: new Set(), at: 0 }; // the viewers of the last merged list, and when it was merged
   const free = () => { trip?.done(); trip = null; };
 
   // What cloud-sync.js tells, one after the other and before the next request. Never for another account than it was told for
@@ -125,11 +126,15 @@ export function createDiarySync(host, parts) {
     if (!current()) return FAILED;
     if (answer.salt !== salt) {
       await parts.store.rehash(answer.salt, current);
+      if (!current()) return FAILED;
       parts.queue.room(); // (nothing is there yet, and what was full had another id)
       return AGAIN;
     }
     return { ...answer, sentAt };
   };
+
+  // When a viewer was hidden, in server time. Deleted: at the latest then
+  const hiddenAt = ({ state, stateAt }) => (state === "hidden" ? stateAt : state === "deleted" ? stateAt - C.NUMBERS.HARD_DELETE_MS : Infinity);
 
   const broken = () => { parts.queue.failed(); return FAILED; };
   // A round of a pull: { more }, once all of it is in and applied
@@ -156,9 +161,10 @@ export function createDiarySync(host, parts) {
         salt: a.salt, current: () => isCurrent(snapshot),
       });
       if (done.refused) return FAILED;
-      if (viewers.some((one) => one.deletedAt)) parts.queue.room();
-      // Hidden by another device, and back in the list that this one merged before it could know that
-      const back = viewers.filter((one) => ["hidden", "deleted"].includes(one.state) && seen.has(one.viewer)).map((one) => one.viewer);
+      if (viewers.some((one) => one.deletedAt || one.emptiedSeq)) parts.queue.room();
+      // Hidden by another device, and in a list that this one merged after that, before it could know. An older list says nothing
+      const heardAt = seen.at + await meta("skew", 0);
+      const back = viewers.filter((one) => seen.ids.has(one.viewer) && hiddenAt(one) <= heardAt).map((one) => one.viewer);
       if (back.length && isCurrent(snapshot)) {
         viewersAre(back, false);
         await told;
@@ -216,10 +222,7 @@ export function createDiarySync(host, parts) {
   };
 
   // Nothing waits, here or there
-  const upToDate = () => {
-    lastAt = host.now();
-    seen = new Set();
-  };
+  const upToDate = () => { lastAt = host.now(); };
 
   // ---- Markers ----
 
@@ -247,13 +250,11 @@ export function createDiarySync(host, parts) {
       if (!snapshot || !on()) return null;
       // (a /sync doesn't wait long for it: thousands of rows can be getting new ids)
       let late = null;
-      const ready = await Promise.race([
-        told.then(() => parts.store.open()), new Promise((resolve) => { late = setTimeout(resolve, SOON, false); }),
-      ]);
-      clearTimeout(late);
-      if (!ready) return null;
-      const [next, salt, cursor] = await Promise.all([parts.queue.next(ALONG_LINES), meta("salt", ""), meta("cursor", 0)]);
-      if (!isCurrent(snapshot)) return null;
+      const read = told.then(async () => ((await parts.store.open())
+        ? Promise.all([parts.queue.next(ALONG_LINES), meta("salt", ""), meta("cursor", 0)]) : null));
+      const ready = await Promise.race([read, new Promise((resolve) => { late = setTimeout(resolve, SOON, null); })]).finally(() => clearTimeout(late));
+      if (!ready || !isCurrent(snapshot)) return null;
+      const [next, salt, cursor] = ready;
       const free = !(running && isCurrent(running.snapshot)) && !(trip && isCurrent(trip.snapshot));
       const sent = next && salt && free && server !== false && !next.ops.length && !next.left && failedTrips < 2 ? next.sent : [];
       const body = { v: C.VERSION, salt, cursor, sentAt: host.now(), lines: sent.map((one) => one.line) };
@@ -331,11 +332,11 @@ export function createDiarySync(host, parts) {
     state() { return { on: !!session().auth() && on(), quotaFull: parts.queue.quotaFull(), lastAt }; },
 
     viewersSeen(ids) {
-      seen = new Set(ids);
+      seen = { ids: new Set(ids), at: host.now() };
       viewersAre(ids, false);
     },
     viewersPurged(ids) {
-      for (const id of ids) seen.delete(id);
+      for (const id of ids) seen.ids.delete(id);
       viewersAre(ids, true);
     },
     viewersMerged(aliases) {
@@ -379,7 +380,7 @@ export function createDiarySync(host, parts) {
       bodies = new WeakMap();
       running = null;
       server = null;
-      seen = new Set();
+      seen = { ids: new Set(), at: 0 };
       failedTrips = lastAt = 0;
       swept = "";
     },

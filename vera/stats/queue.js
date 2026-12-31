@@ -56,6 +56,9 @@ export function createDiaryQueue(host, parts) {
   };
   const list = async () => {
     const [ops, rows] = await Promise.all([parts.store.meta("outbox"), parts.store.waiting()]);
+    // (a pull can have brought it, or it went)
+    const there = new Set(rows.map((row) => `${row.viewer} ${row.id}`));
+    for (const key of full.keys()) if (!there.has(key)) full.delete(key);
     return { ops: ops || [], sent: rows.map((row) => ({ viewer: row.viewer, line: C.wireLine(row) })).filter((one) => !noRoom(one)) };
   };
 

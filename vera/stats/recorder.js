@@ -129,7 +129,9 @@ export function createDiaryRecorder(host, parts) {
     one.saved = true;
     // A save never makes a row's class cleaner, and "adult" is reclassify's to write
     if (adult === "adult" || one.unsure || (!first && one.said !== adult)) {
-      if (await parts.store.reclassify(one.viewer, raw, adult) && alive()) one.said = adult;
+      // (not saved: this line isn't done, or an 18+ one would stay on the server)
+      if (!(await parts.store.reclassify(one.viewer, raw, adult))) return "refused";
+      if (alive()) one.said = adult;
     } else one.said = adult;
     return answer;
   };
@@ -305,8 +307,8 @@ export function createDiaryRecorder(host, parts) {
           if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
           if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
           if (!one.rest) {
-            // (veraFinished's rule for a close whose credits aren't known)
-            one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
+            // (veraFinished's rule for a close whose credits aren't known; one that closed was told)
+            if (!one.closed) one.finished ||= one.durationMs > 0 && one.timeMs >= one.durationMs * 0.9;
             const answer = await saveLine(one, alive);
             if (answer === "refused" || !alive()) continue;
             ask(id, one);

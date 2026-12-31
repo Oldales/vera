@@ -508,6 +508,7 @@ describe("viewers", () => {
     await tv.sync();
     assert.deepEqual(await state(server), { kid: "restored" });
     // Not by a list from before: hidden again later on, it stays hidden
+    server.pass(M);
     await phone.sync();
     phone.sync1.viewersPurged(["kid"]);
     await phone.sync();

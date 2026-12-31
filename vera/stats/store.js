@@ -226,6 +226,9 @@ import { createDiaryRows } from "./rows.js";
 //                                           leaves the tombstone: it is an opinion that came back on a deleted line, and
 //                                           the title's own row has the rating. false: a guard, a tombstone, or no such
 //                                           row: a row that no server can have only gets its class.
+//                                           Rows of the line that no server can have go along to that other id. clean and
+//                                           legacy only settle a class that still waits (classPending), and not that of
+//                                           another viewer's row with stream names of its own: those get their own lookup.
 //                                           A row that turns clean loses local, in the same write as its class. Accepted:
 //                                           a clean copy that a pull adds to a row that is "adult" already stays on the
 //                                           server, until that row is deleted
@@ -441,6 +444,8 @@ export function createDiaryStore(host, parts) {
         const rows = createDiaryRows({ meta, device: host.stats().device(), now: host.now, log });
         const out = await body(rows, loader(tx, rows));
         if (out === AGAIN || out === REFUSED) return out;
+        // (the server or the account can have changed while the rows were read)
+        if (current && !current()) return REFUSED;
         const [lines, keys] = [tx.objectStore("lines"), tx.objectStore("meta")];
         for (const [key, row] of rows.changedRows) {
           if (row) lines.put(row);

@@ -186,21 +186,27 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
     if (!live.length) return false;
     let ok = true;
     const save = (row) => { if (!put(row.viewer, row.id, row)) ok = false; };
+    const known = (row) => row.adult === "clean" || !missing(row.seq);
+    // One that only this device has goes along to the other id: beside a delete it would be read as deleted
+    const moves = again && live.some(known);
     for (const row of live) {
       const plain = without(row, ["classPending", "streamStubs"]);
+      // Looked up, and it stays unknown; or another viewer's, with names of its own that nobody looked at yet
+      const settled = row.adult !== "legacy" || !row.classPending || (row.viewer !== viewer && !!row.streamStubs);
+      if (adult !== "adult" && settled) continue;
       if (adult === "clean") {
-        if (row.adult !== "legacy") continue;
         const { local, ...rest } = plain;
         save({ ...rest, adult, ...(local ? { unsent: [...new Set([...(row.unsent || []), "delete"])] } : {}) });
       } else if (adult === "legacy") {
-        if (row.adult === "legacy" && row.classPending) save(without(row, ["classPending"]));
-      } else if (row.adult === "clean" || !missing(row.seq)) {
+        save(without(row, ["classPending"]));
+      } else if (known(row) || (moves && row.rawId && !rows.has(keyOf(row.viewer, again.id)))) {
         // It stays here under another id, without the delete of a rating that had come back
         const copy = without(plain, ["seq", "local", "rejected", "deletedAt", "serverDeletedAt", "deletedAfter"]);
         if (again && row.rawId && !rows.has(keyOf(row.viewer, again.id))) {
           save({ ...copy, ...again, adult, unsent: partsOf(copy) });
         }
-        save(write(row, "delete", {}, live.filter((one) => one !== row)));
+        if (known(row)) save(write(row, "delete", {}, live.filter((one) => one !== row)));
+        else put(row.viewer, row.id, null);
       } else save({ ...plain, adult });
     }
     return ok;
@@ -243,11 +249,16 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
     return removeBefore(viewer, deletedAt).waited;
   };
 
+  // What stays of a viewer's row once the Worker let go of all it had of them up to emptiedSeq: a delete, or nothing (null)
+  const leftOf = (row, emptiedSeq) => {
+    if (!emptiedSeq || missing(row.seq) || row.seq > emptiedSeq || row.unsent || isTombstone(row)) return row;
+    return missing(row.deletedAt) ? null : M.mergeLines(null, row, { cutOf: () => Infinity, skew: skew() });
+  };
   const emptied = ({ viewer, emptiedSeq }) => {
-    if (!emptiedSeq) return;
     for (const row of [...rows.values()]) {
-      if (row.viewer !== viewer || missing(row.seq) || row.seq > emptiedSeq || row.unsent || isTombstone(row)) continue;
-      put(viewer, row.id, missing(row.deletedAt) ? null : M.mergeLines(null, row, { cutOf: () => Infinity, skew: skew() }));
+      if (row.viewer !== viewer) continue;
+      const left = leftOf(row, emptiedSeq);
+      if (left !== row) put(viewer, row.id, left);
     }
   };
 
@@ -306,8 +317,11 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
       put(row.viewer, row.id, null);
       const other = rows.get(keyOf(home, row.id));
       // This server never heard of the merge (it went the other way there, or it has no room for it): it has the line
-      // where it was made, and said nothing of it because it is as it was sent
-      if (!other && !alias(madeOf(row))?.heard) put(home, row.id, { ...without(row, ["madeUnder"]), viewer: home });
+      // where it was made, and said nothing of it because it is as it was sent. Unless it let go of all of that viewer's
+      if (!other && !alias(madeOf(row))?.heard) {
+        const left = leftOf({ ...without(row, ["madeUnder"]), viewer: home }, record(home).emptiedSeq);
+        if (left) put(home, row.id, left);
+      }
       if (!other) continue;
       let out = { ...other, rawId: other.rawId ?? row.rawId ?? null };
       if (!isTombstone(other) && !isTombstone(row)) {
@@ -450,7 +464,7 @@ export function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), d
   // What the pages read
   const read = (viewer, id) => {
     const found = group(viewer, id);
-    return found.length ? M.asOne(viewer, found, skew()) : null;
+    return found.length ? M.asOne(kept(viewer), found, skew()) : null;
   };
   const readAll = (viewer) => [...new Set(family(viewer).flatMap((one) => [...rows.values()].filter((row) => row.viewer === one).map((row) => row.id)))]
     .map((id) => read(viewer, id)).filter(Boolean);
