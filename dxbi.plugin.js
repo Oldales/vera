@@ -26471,7 +26471,7 @@ function veraLogText(kind, code, details) {
 //   count    how often a film was finished, or how many episodes of a show were: a second time counts again. 0: only its
 //            time is known (begun and not finished, or an old total)
 //   episodes counted as different ones are those with another videoOf (below), never just another season and episode: a
-//            split's episode that the merged show doesn't have keeps its own numbers, and those can be another one's there
+//            split's episode that the merged show doesn't have has neither
 //   estimated: true    some of it is from before the diary, an import or an old total, so the page says "about". Of a person:
 //            one of the titles is. Left out otherwise, as every "?" field
 //   order    equal ones in a list go by name, compared as plain text (a < b, not localeCompare), then by id
@@ -29896,9 +29896,11 @@ function createDiarySync(host, parts) {
 //   startYear(meta) -> number | null            of a /meta answer or a search result
 //   parentVideoFor(verdict, videoId) -> string
 //   asMerged(row, verdict) -> row
-//     A copy of a line or an opinion as the merged show's: its id and name, and the video, season and episode it is there. An
-//     episode the map doesn't have keeps its own three, so it still counts as another one. A line that lost its videoId
-//     (wireLine) gets the one it had, or it would be taken for the merged show's own season 1. Its own id (a line's) stays.
+//     A copy of a line or an opinion as the merged show's: its id and name, and the video, season and episode it is there. The map has
+//     Cinemeta's video ids: one of another addon is found by its season and episode, or in a split of one season by its episode. An
+//     episode the map doesn't have keeps its video, so it still counts as another one, but no season and episode: those of the
+//     split are another episode's in the merged show. A special stays one. A line that lost its videoId (wireLine) gets the one
+//     it had, or it would be taken for the merged show's own season 1. Its own id (a line's) stays.
 //   shown(rows, known, refused) -> rows
 //     Lines, imports, old titles or opinions for one viewer, splits merged. A row is out when refused(id, type, row) is true for
 //     its own id or for the merged show's (WatchDiarySpec, refused_under_either_id): a Hide from stats made before the show was
@@ -30033,13 +30035,21 @@ const veraSeriesMerge = (() => {
   // ---- Rows ----
 
   const idKey = (row) => (row.titleId ? "titleId" : "id"); // an opinion has only an id
+  // Cinemeta's id of this video. An addon can have its own ids, and call a split's one season 1 where Cinemeta has the year
+  const cinemetaVideo = (own, id, { season, episode }, map) => {
+    if (map[own] || season == null || episode == null) return own;
+    const same = veraDiaryContract.videoOf({ titleId: id, season, episode });
+    if (map[same] || season === 0) return same;
+    const seasons = new Set(Object.keys(map).map((key) => Number(FROM_ID.exec(key)?.[1])).filter((n) => n !== 0));
+    return seasons.size === 1 ? veraDiaryContract.videoOf({ titleId: id, season: [...seasons][0], episode }) : same;
+  };
   const asMerged = (row, verdict) => {
-    const id = row[idKey(row)], own = veraDiaryContract.videoOf({ ...row, titleId: id }), there = verdict.map?.[own];
-    const at = there && FROM_ID.exec(there);
-    return {
-      ...row, [idKey(row)]: verdict.parentId, name: verdict.parentName || row.name,
-      ...(own === id ? {} : { videoId: there || own }), ...(at ? { season: Number(at[1]), episode: Number(at[2]) } : {}),
-    };
+    const id = row[idKey(row)], own = veraDiaryContract.videoOf({ ...row, titleId: id }), map = verdict.map || {}, there = map[cinemetaVideo(own, id, row, map)];
+    const at = there && FROM_ID.exec(there), merged = { ...row, [idKey(row)]: verdict.parentId, name: verdict.parentName || row.name };
+    if (own !== id) merged.videoId = there || own;
+    if (at) [merged.season, merged.episode] = [Number(at[1]), Number(at[2])];
+    else if (own !== id && row.season !== 0) { delete merged.season; delete merged.episode; }
+    return merged;
   };
   const shown = (rows, known, refused) => rows.flatMap((row) => {
     const id = row[idKey(row)];
@@ -30074,7 +30084,8 @@ const veraSeriesMerge = (() => {
 // Everything is asked of Cinemeta, whose ids these are, so that every device comes to the same answer. Its search is asked
 // for shorter and shorter names of the show. Titles that are watched too are candidates without a search.
 // "Not a split" is only kept when every step was answered. Merges are one level deep: a show that has splits isn't judged,
-// and one that is a split is nobody's parent (SeriesMergeSpec, one_level).
+// and one that is a split is nobody's parent (SeriesMergeSpec, one_level). Before a show takes a split in it is judged itself, so
+// the order they are looked at in changes nothing (any_order).
 function createSeriesMergeClient(host, parts) {
   const M = veraSeriesMerge, { META_PER_MINUTE } = veraDiaryContract.NUMBERS;
   const DAY = 86400000, SPLIT = 30 * DAY, NOT_SPLIT = 14 * DAY, SOONER = 3 * DAY, RECENT_DAYS = 60;
@@ -30091,7 +30102,10 @@ function createSeriesMergeClient(host, parts) {
     const mine = era, saved = await parts.store.meta(SAVED);
     if (era !== mine || !saved || typeof saved !== "object") return;
     for (const [id, one] of Object.entries(saved)) if (!known.has(id) && usable(id, one)) known.set(id, one);
-  })();
+  })().catch((error) => {
+    loading = null; // (read again the next time)
+    throw error;
+  });
   const parentIds = () => new Set([...known.values()].flatMap(({ verdict }) => verdict?.parentId || []));
   const keep = async (id, verdict, ms) => {
     known.set(id, { verdict, until: host.now() + ms });
@@ -30100,7 +30114,7 @@ function createSeriesMergeClient(host, parts) {
     await parts.store.setMeta(SAVED, Object.fromEntries(known));
   };
 
-  /** Half of a minute's lookups at most: posters and what is being recorded wait for the same ones. */
+  /** About half of a minute's lookups: posters and what is being recorded wait for the same ones. */
   const room = async (alive) => {
     while (alive() && parts.metaFetch.budget("series") <= META_PER_MINUTE / 2) {
       await new Promise((resolve) => { const timer = setTimeout(resolve, WAIT_MS); timer?.unref?.(); });
@@ -30123,6 +30137,16 @@ function createSeriesMergeClient(host, parts) {
     return typeof own?.name === "string" && own.name.trim() ? { ...verdict, parentName: own.name.trim() } : verdict;
   };
 
+  /** The show that this one belongs to: itself, or the one it is a split of. FAILED: nobody could say (SeriesMergeSpec, any_order). */
+  const rootOf = async (id, near, alive) => {
+    if (parentIds().has(id)) return id;
+    if (!known.has(id) && !tried.has(id)) {
+      tried.add(id);
+      await look(id, near, alive);
+    }
+    return known.has(id) ? known.get(id).verdict?.parentId || id : FAILED;
+  };
+
   const look = async (id, near, alive) => {
     const split = await showOf(id, alive);
     if (split === FAILED || !alive()) return;
@@ -30131,15 +30155,23 @@ function createSeriesMergeClient(host, parts) {
     let judged = 0, failed = false, capped = false;
     const tryAll = async (candidates) => {
       for (const one of candidates) {
-        if (seen.has(one.id) || !IMDB.test(one.id) || known.get(one.id)?.verdict) continue;
-        seen.add(one.id);
+        const parentId = known.get(one.id)?.verdict?.parentId || one.id;
+        if (seen.has(parentId) || !IMDB.test(parentId)) continue;
+        seen.add(parentId);
         if (judged >= MOST_PARENTS) { capped = true; return null; }
         judged++;
-        const parent = await showOf(one.id, alive);
+        const parent = await showOf(parentId, alive);
         if (!alive()) return null;
         if (parent === FAILED) { failed = true; continue; }
-        const verdict = M.judge(split, parent);
-        if (verdict) return verdict;
+        const verdict = M.judge(split, parent), root = verdict && await rootOf(parentId, near, alive);
+        if (!alive()) return null;
+        if (root === FAILED) { failed = true; continue; }
+        if (root === parentId) return verdict;
+        if (!root) continue;
+        // A season of another show itself: that one has this split too, or nobody has
+        judged--;
+        const whole = await tryAll([{ id: root }]);
+        if (whole || !alive()) return whole;
       }
       return null;
     };

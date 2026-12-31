@@ -339,13 +339,13 @@ describe("a split series", () => {
   const lines = [
     line(split, "2026-03-01T20:00", 1200, episode(1)), line(whole, "2026-03-01T20:25", 1200, seventh(1)),
     line(split, "2026-03-01T20:50", 1200, episode(2)), line(split, "2026-03-01T21:15", 1200, episode(3)),
-    line(whole, "2026-03-01T21:40", 1200, episode(3)), // another one than tt7's third, with the same numbers
+    line(whole, "2026-03-01T21:40", 1200, episode(3)), // another one than tt7's third
   ];
 
   test("its rows are the merged show's, with its episodes, and stay in the diary as they were", () => {
     const before = structuredClone(lines), merged = shown(lines);
     assert.deepEqual(only(merged, "titleId", "name", "videoId", "season", "episode"), [
-      ["tt1", "Power Rangers", "tt1:7:1", 7, 1], ["tt1", "Power Rangers", "tt1:7:1", 7, 1], ["tt1", "Power Rangers", "tt1:7:2", 7, 2], ["tt1", "Power Rangers", "tt7:1:3", 1, 3],
+      ["tt1", "Power Rangers", "tt1:7:1", 7, 1], ["tt1", "Power Rangers", "tt1:7:1", 7, 1], ["tt1", "Power Rangers", "tt1:7:2", 7, 2], ["tt1", "Power Rangers", "tt7:1:3", undefined, undefined],
       ["tt1", "Power Rangers", "tt1:1:3", 1, 3],
     ]);
     assert.deepEqual([only(merged, "id", "start"), lines], [only(lines, "id", "start"), before]);
@@ -360,7 +360,7 @@ describe("a split series", () => {
   test("it is out when its own id is refused, or the merged show's", () => {
     const refuse = (...ids) => shown([...lines, ...opinions(split, ["like", "2026-03-02T10:00"])], (id) => ids.includes(id)).length;
     assert.deepEqual([refuse(), refuse("tt1"), refuse("tt7"), refuse("tt5")], [7, 0, 2, 7]);
-    assert.deepEqual(only(shown(lines, (_id, _type, row) => row.episode === 2), "episode"), [[1], [1], [3], [3]], "one row by itself");
+    assert.deepEqual(only(shown(lines, (_id, _type, row) => row.episode === 2), "episode"), [[1], [1], [undefined], [3]], "one row by itself");
   });
 
   test("showing it again takes out every id it was hidden under", () => {
