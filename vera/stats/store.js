@@ -276,8 +276,8 @@ import { createDiaryRows } from "./rows.js";
 //   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
 //   account() -> string                     whose diary this is, "" for the guest's
 //   sessions() -> Promise<[playbackId, entry][]>    every open:<playbackId>
-//   saveSession(playbackId, entry, instead?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
-//                                           playbackId whose entry goes in the same transaction
+//   saveSession(playbackId, entry, instead?, trace?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
+//                                           playbackId whose entry goes in the same transaction, or becomes trace
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
 export function createDiaryStore(host, parts) {
@@ -644,9 +644,9 @@ export function createDiaryStore(host, parts) {
       return look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").getAll(IDBKeyRange.bound(OPEN, `${OPEN}\uffff`))))
         .map(({ key, value }) => [key.slice(OPEN.length), value]), []);
     },
-    async saveSession(playbackId, entry, instead) {
+    async saveSession(playbackId, entry, instead, trace = null) {
       return (await change((rows) => {
-        if (instead) rows.set(OPEN + instead, null);
+        if (instead) rows.set(OPEN + instead, trace);
         rows.set(OPEN + playbackId, entry);
         return true;
       })) === true;

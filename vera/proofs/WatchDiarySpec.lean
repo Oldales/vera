@@ -1668,6 +1668,40 @@ theorem last_is_enough (sum had last : Nat) (ps : List Nat) (h : Up had last ps)
 theorem twice_is_once (sum had last : Nat) : tick (tick (sum, had) last) last = tick (sum, had) last := by
   unfold tick; split <;> simp
 
+/-! The app can be closed after the page has done and saved some of what the note says. An entry is saved together with the
+    number of the last thing it has (`has` in `vera/stats/recorder.js`), and the next page skips what it has. -/
+
+def take {S T : Type} (f : S → T → S) (s : S × Nat) (one : Nat × T) : S × Nat :=
+  if one.1 ≤ s.2 then s else (f s.1 one.2, one.1)
+
+theorem skips {S T : Type} (f : S → T → S) (s : S × Nat) (done : List (Nat × T)) (h : ∀ one ∈ done, one.1 ≤ s.2) :
+    done.foldl (take f) s = s := by
+  induction done with
+  | nil => rfl
+  | cons one rest ih =>
+    have e : take f s one = s := by simp [take, h one (by simp)]
+    rw [List.foldl_cons, e]
+    exact ih fun x hx => h x (by simp [hx])
+
+/-- The number only goes up, and is at least that of everything done. -/
+theorem has_all {S T : Type} (f : S → T → S) (s : S × Nat) (done : List (Nat × T)) :
+    s.2 ≤ (done.foldl (take f) s).2 ∧ ∀ one ∈ done, one.1 ≤ (done.foldl (take f) s).2 := by
+  induction done generalizing s with
+  | nil => simp
+  | cons one rest ih =>
+    have le : s.2 ≤ (take f s one).2 ∧ one.1 ≤ (take f s one).2 := by
+      unfold take; split <;> simp <;> omega
+    obtain ⟨up, all⟩ := ih (take f s one)
+    refine ⟨Nat.le_trans le.1 up, fun x hx => ?_⟩
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact Nat.le_trans le.2 up
+    · exact all x hx
+
+/-- Closed after any part of it was saved, the whole note done again ends the same as done once. -/
+theorem done_again {S T : Type} (f : S → T → S) (s : S × Nat) (done rest : List (Nat × T)) :
+    (done ++ rest).foldl (take f) (done.foldl (take f) s) = (done ++ rest).foldl (take f) s := by
+  rw [List.foldl_append, List.foldl_append, skips f _ done (has_all f s done).2]
+
 /-- An estimated line: `import:title[:S:E]`, or `legacy:title` with no video. -/
 structure Est where
   imported : Bool

@@ -106,7 +106,7 @@ test("closed, and only its save failed: the next start saves it, however soon", 
   const next = createDiaryRecorder(dev.host, dev.parts);
   await next.closeStale();
   await next.idle();
-  assert.deepEqual([(await dev.store.lines("main")).map((row) => row.seconds), await dev.store.sessions()], [[1200], []]);
+  assert.deepEqual([(await dev.store.lines("main")).map((row) => row.seconds), (await dev.store.sessions()).filter(([, one]) => !one.gone)], [[1200], []]);
 });
 
 test("a Delete all takes the server's time only from lines the server took", async () => {
@@ -337,7 +337,7 @@ describe("what fails or comes too late", () => {
     const next = createDiaryRecorder(dev.host, dev.parts);
     await next.closeStale();
     assert.deepEqual((await dev.store.waiting()).map((one) => [one.id, !!C.wireLine(one).deletedAt]), [[dev.id, true]]);
-    assert.deepEqual(await dev.store.sessions(), []);
+    assert.deepEqual((await dev.store.sessions()).filter(([, one]) => !one.gone), []);
   });
 
   test("a store that opens and then doesn't answer: the /sync goes without it", { timeout: 5000 }, (t) => synced(async (dev) => {

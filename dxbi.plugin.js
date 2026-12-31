@@ -27972,8 +27972,8 @@ function createDiaryRows({ rows: loaded = [], meta: stored = new Map(), device, 
 //   meta(key) -> Promise<any>, setMeta(key, value, current?) -> Promise<boolean>
 //   account() -> string                     whose diary this is, "" for the guest's
 //   sessions() -> Promise<[playbackId, entry][]>    every open:<playbackId>
-//   saveSession(playbackId, entry, instead?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
-//                                           playbackId whose entry goes in the same transaction
+//   saveSession(playbackId, entry, instead?, trace?) -> Promise<boolean>    writes one, or takes it away (null). instead: the
+//                                           playbackId whose entry goes in the same transaction, or becomes trace
 //   reset() -> void                         the account-switch hook: synchronous
 //   sweep() -> Promise<void>                the startup sweep
 function createDiaryStore(host, parts) {
@@ -28340,9 +28340,9 @@ function createDiaryStore(host, parts) {
       return look(async (_rows, _load, tx) => (await ask(tx.objectStore("meta").getAll(IDBKeyRange.bound(OPEN, `${OPEN}\uffff`))))
         .map(({ key, value }) => [key.slice(OPEN.length), value]), []);
     },
-    async saveSession(playbackId, entry, instead) {
+    async saveSession(playbackId, entry, instead, trace = null) {
       return (await change((rows) => {
-        if (instead) rows.set(OPEN + instead, null);
+        if (instead) rows.set(OPEN + instead, trace);
         rows.set(OPEN + playbackId, entry);
         return true;
       })) === true;
@@ -28708,7 +28708,10 @@ function createStatsMetaFetch(host, parts) {
 //   A page behind the player goes to sleep: after five minutes Android's WebView still runs what the player tells it, but the
 //     database and the timers stand still until the page is seen again, so nothing told is saved. Once the first of it has
 //     waited for BEHIND_MS, all that waits is noted in localStorage, which does answer. A page that finds such a note at its
-//     start (the app was closed meanwhile) does what it says before anything else (WatchDiarySpec, last_is_enough).
+//     start (the app was closed meanwhile) does what it says before anything else (WatchDiarySpec, last_is_enough). It can have
+//     been closed after the page had done some of it: an entry keeps what of the note it has (has: page -> number, saved with
+//     the entry), and nothing is done twice (done_again). One that is over leaves { gone } behind for a day: localStorage can
+//     be seconds late on the disk, so a note can come back after it was cleared.
 //   deleted(viewers, until = now) -> Promise<void>
 //                  Delete all, here or on another device: what is kept of sessions from before it goes too, with its titles.
 //                  What plays goes on in a new line.
@@ -28729,11 +28732,13 @@ function createDiaryRecorder(host, parts) {
   let era = 0, told = Promise.resolve(), savedAt = 0;
   let waiting = [], notedAt = null; // what was told and isn't done yet
   let left = null; // … to the page before this one; null: not looked at yet
+  const page = Math.random().toString(36).slice(2);
+  let count = 0; // of what this page was told
 
   const on = () => !!host.settings()?.watchStats;
   // One after the other, each with the time it was told at
-  const then = (body) => {
-    const mine = era, at = host.now(), alive = () => era === mine;
+  const then = (body, at = host.now()) => {
+    const mine = era, alive = () => era === mine;
     if (!left) {
       const kept = noteOf();
       left = Array.isArray(kept?.told) && kept.account === parts.store.account() ? kept.told : [];
@@ -28754,36 +28759,44 @@ function createDiaryRecorder(host, parts) {
   };
   const note = (at) => {
     notedAt = at;
-    // Of a playback's ticks only the last one: each has the whole count
-    const later = new Set(), list = waiting.filter(Boolean).reverse().filter(({ what, about: { playbackId } }) => {
+    // Of a playback's ticks only the last one: each has the whole count, and so has a close, mostly
+    const later = new Set(), list = [...waiting].reverse().filter(({ what, about: { playbackId, playedMs } }) => {
       if (what === "progress" && later.has(playbackId)) return false;
       if (what === "start") later.delete(playbackId);
-      else later.add(playbackId);
+      else if (number(playedMs) !== null) later.add(playbackId);
       return true;
     });
     noteOf({ account: parts.store.account(), told: [...left || [], ...list.reverse()] });
   };
   const tell = (what, about) => {
-    const mine = era, one = { what, about, counts: on(), at: host.now() }, body = doing[what](about, one.counts);
+    const mine = era, one = { what, about, counts: on(), at: host.now(), page, n: ++count }, body = doing[what](about, one);
     waiting.push(one);
     if (Math.abs(one.at - waiting[0].at) >= BEHIND_MS && (what !== "progress" || notedAt === null || Math.abs(one.at - notedAt) >= SAVE_MS)) note(one.at);
-    then(body).then(() => {
+    then(body, one.at).then(() => {
       if (era !== mine) return;
       waiting.shift();
       if (waiting.length || notedAt === null) return;
-      notedAt = null;
-      if (!left.length) noteOf(null);
+      // The note goes once all of it is saved
+      then((_at, alive) => saveOpen(alive)).then(() => {
+        if (era !== mine || waiting.length || changed.size) return;
+        notedAt = null;
+        if (!left.length) noteOf(null);
+      });
     });
   };
-  /** What an earlier page was told and never got to. Done twice it changes nothing: the same line, with the same count. */
+  /** That it has this one. A playback can be told of by a few pages, one after the other. */
+  const has = (one, { page: from, n }) => { one.has = Object.fromEntries([...Object.entries(one.has || {}).filter(([key]) => key !== from).slice(-3), [from, n]]); };
+  /** What an earlier page was told and didn't get to. */
   const catchUp = async (alive) => {
     const list = left.filter((one) => Object.hasOwn(doing, one?.what) && one.about?.playbackId && Number.isFinite(one.at));
     const ids = new Set(list.map((one) => one.about.playbackId));
     // (as they were saved: the count is the one of that page)
-    for (const [id, one] of await parts.store.sessions()) if (ids.has(id) && !one.closed && !one.retry) open.set(id, one);
-    for (const { what, about, counts, at } of list) {
+    const kept = new Map(await parts.store.sessions());
+    for (const [id, one] of kept) if (ids.has(id) && !one.closed && !one.retry) open.set(id, one);
+    for (const one of list) {
       if (!alive()) return;
-      await doing[what](about, counts)(at, alive);
+      const id = one.about.playbackId, entry = open.get(id) || kept.get(id);
+      if (!entry?.gone && !(entry?.has?.[one.page] >= one.n)) await doing[one.what](one.about, one)(one.at, alive);
     }
     await saveOpen(alive);
     if (!alive()) return;
@@ -28880,13 +28893,14 @@ function createDiaryRecorder(host, parts) {
     Object.assign(one, { start, end: start, day: host.dayKey(new Date(start)), sum: 0, saved: false, said: null, finished: false, before: null });
     await parts.store.saveSession(id, one);
   };
-  const forget = (id) => { open.delete(id); changed.delete(id); return parts.store.saveSession(id, null); };
+  const trace = (one) => ({ viewer: one.viewer, at: host.now(), closed: true, gone: true });
+  const forget = (id, one) => { open.delete(id); changed.delete(id); return parts.store.saveSession(id, one ? trace(one) : null); };
   /** One that closed. It goes once its line is kept, or there is none. */
   const finish = async (id, one, alive) => {
     one.closed = true;
     const answer = await saveLine(one, alive);
     if (!alive()) return;
-    if (answer !== "refused") await forget(id);
+    if (answer !== "refused") await forget(id, one);
     else {
       changed.add(id);
       await parts.store.saveSession(id, one);
@@ -28903,7 +28917,7 @@ function createDiaryRecorder(host, parts) {
       if (!alive()) return;
       if (answer === "refused") changed.add(id);
       if (answer === "over") {
-        if (one.retry) await forget(id);
+        if (one.retry) await forget(id, one);
         else await startOver(id, one, alive);
       } else await parts.store.saveSession(id, one);
       if (!alive()) return;
@@ -28937,7 +28951,11 @@ function createDiaryRecorder(host, parts) {
     if (from === undefined) return false;
     if (!from.length) return null;
     let timer;
-    const late = new Promise((resolve) => { timer = setTimeout(resolve, ANSWER_MS, null); });
+    const late = new Promise((resolve) => {
+      // (a page that slept: the timer is long due when it wakes, and the answer didn't have its time yet)
+      const wait = (since) => { timer = setTimeout(() => (host.now() - since > 2 * ANSWER_MS ? wait(host.now()) : resolve(null)), ANSWER_MS); };
+      wait(host.now());
+    });
     const said = await Promise.race([(async () => host.adultAddons(from))().catch(() => null), late]);
     clearTimeout(timer);
     return typeof said === "boolean" ? said : null;
@@ -28993,14 +29011,14 @@ function createDiaryRecorder(host, parts) {
     };
   };
 
-  // What each of the three does, in its turn. at: when it was told
+  // What each of the three does, in its turn. at: when it was told. noted: what tell knows of it
   const doing = {
-    start(session) {
+    start(session, noted) {
       const answer = adultOf(session.from);
       return async (at, alive) => {
         const id = session.playbackId, adult = await answer, there = await find(id, at);
         if (over.has(id) || !alive()) return;
-        if (there) { heard(there, id, session, adult); changed.add(id); return; }
+        if (there) { heard(there, id, session, adult); has(there, noted); changed.add(id); return; }
         const next = fresh(session, at);
         // A retry, another quality, the TV, or the page came back with a new playback: the line goes on
         const kept = new Map(await parts.store.sessions());
@@ -29012,6 +29030,7 @@ function createDiaryRecorder(host, parts) {
         delete one.retry;
         delete one.waits;
         heard(one, id, session, adult);
+        has(one, noted);
         if (old) {
           old.joined = true;
           over.add(before);
@@ -29019,26 +29038,29 @@ function createDiaryRecorder(host, parts) {
           changed.delete(before);
         }
         open.set(id, one);
-        await parts.store.saveSession(id, one, before);
+        await parts.store.saveSession(id, one, before, old && trace(old));
       };
     },
-    progress(now, counts) {
+    progress(now, noted) {
       const id = now.playbackId;
       return async (at, alive) => {
         const one = await find(id, at);
         if (!one) return;
-        tick(id, one, at, now, counts);
+        tick(id, one, at, now, noted.counts);
+        has(one, noted);
         ask(id, one);
-        if (Math.abs(at - savedAt) >= SAVE_MS) await saveOpen(alive);
+        // (by the clock of now: what waited for an hour is one save, not hundreds)
+        if (Math.abs(host.now() - savedAt) >= SAVE_MS) await saveOpen(alive);
       };
     },
-    close(end, counts) {
+    close(end, noted) {
       const id = end.playbackId;
       return async (at, alive) => {
         const one = await find(id, at);
         over.add(id);
         if (!one || !alive()) return;
-        tick(id, one, at, end, counts);
+        tick(id, one, at, end, noted.counts);
+        has(one, noted);
         heard(one, id, { veraAdult: end.veraAdult, streamMarked: end.streamMarked });
         one.finished ||= !!end.finished;
         if (end.retry) {
@@ -29065,6 +29087,10 @@ function createDiaryRecorder(host, parts) {
         for (const [id, one] of await parts.store.sessions()) {
           if (!alive()) return;
           const age = Math.abs(at - one.at);
+          if (one.gone) {
+            if (age > DAY && !left.length) await parts.store.saveSession(id, null);
+            continue;
+          }
           if (open.has(id) || (age <= JOIN_MS && !one.closed)) continue; // (closed: only its save failed)
           if (age > GAVE_UP_MS) { await parts.store.saveSession(id, null); continue; }
           if (!one.rest) {
@@ -29073,9 +29099,9 @@ function createDiaryRecorder(host, parts) {
             const answer = await saveLine(one, alive);
             if (answer === "refused" || !alive()) continue;
             ask(id, one);
-            if (answer === "over") { await parts.store.saveSession(id, null); continue; }
+            if (answer === "over") { await parts.store.saveSession(id, trace(one)); continue; }
             one.rest = true;
-            await parts.store.saveSession(id, one.closed || one.retry || age > DAY ? null : one);
+            await parts.store.saveSession(id, one.closed || one.retry || age > DAY ? trace(one) : one);
           } else if (age > DAY) await parts.store.saveSession(id, null);
         }
         if (alive()) checkPending(alive).catch((error) => host.log("diary: the lines without a class:", error?.name));

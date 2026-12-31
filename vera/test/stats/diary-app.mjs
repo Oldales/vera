@@ -52,7 +52,7 @@ export function diaryApp({ titles = {}, adultAddons = [], adultAddonsHost, ...mo
       await it.quiet();
       return (await it.store.lines(id)).filter((row) => !C.isTombstone(row)).sort((a, b) => a.start - b.start);
     },
-    async sessions() { await it.quiet(); return (await it.store.sessions()).map(([key]) => key); },
+    async sessions() { await it.quiet(); return (await it.store.sessions()).filter(([, one]) => !one.gone).map(([key]) => key); },
   };
   return it.start();
 }

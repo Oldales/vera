@@ -400,13 +400,13 @@ describe("the diary's stubs", () => {
     }), forgot = [];
     device.host.stats = () => ({ device: () => "phone", veraBefore: () => null, veraForget: (id, how) => forgot.push([id, how]) });
     const stats = createVeraStats(device.host);
+    const until = async (done) => { for (const end = Date.now() + 5000; !done(await dump(device.databases)); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, String(done)); };
     stats.viewersMerged({ kid: "main" });
-    await new Promise((r) => setTimeout(r, 20));
+    await until((now) => now?.meta.has("alias:kid"));
     const path = { type: "movie", id: "tt1" };
     stats.diaryStart({ playbackId: "p1", viewer: "kid", selected: { stream: {}, streamRequest: { path }, metaRequest: { path } }, meta: null });
     stats.diaryClose({ playbackId: "p1", timeMs: 5000, durationMs: 6000000, playedMs: 5000, finished: false, retry: true });
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal([...(await dump(device.databases)).meta.keys()].filter((key) => key.startsWith("open:")).length, 1);
+    await until((now) => now.meta.get("open:p1")?.retry);
     assert.deepEqual(await stats.statsDeleteAll(), { ok: true });
     assert.deepEqual(forgot, [["main", { everywhere: true }], ["kid", { everywhere: true }]]);
     const { meta } = await dump(device.databases);
