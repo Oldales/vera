@@ -11,7 +11,8 @@ import { veraSeriesMerge } from "./series-merge.js";
 //                                          hidden and the Kids limit are those of the moment the answer is made
 //   hidden(raw) -> [title]                 History's list of what is hidden from stats (contract.js)
 //   unknown(raw) -> [{ type, id }]         the titles that nobody has judged yet for this Kids viewer
-//   judge(titles) -> Promise<void>         looks those up, and waits for WAIT_MS at most. A lookup that fails leaves a title
+//   judge(titles, waited?) -> Promise<void>    looks those up, and waits for WAIT_MS at most, less what this answer waited
+//                                          already. A lookup that fails leaves a title
 //                                          unknown: it stays out, and is asked for again the next time
 //   allowed({ type, id, adult }) -> boolean
 //   pictured(raw, title) -> title          with its poster, when the id doesn't lead to one
@@ -78,7 +79,8 @@ export function createStatsGather(host, parts) {
       for (const row of titled(raw)) if (shows.has(showOf(row.titleId))) rows.set(showOf(row.titleId), [...(rows.get(showOf(row.titleId)) || []), row]);
       return [...shows].flatMap(([id, stored]) => {
         const own = rows.get(id) || [], name = parts.series.known(stored)?.parentName || "";
-        if (!own.length) return kids ? [] : [{ id, type: name ? "series" : "movie", name }];
+        // (nothing here says that it isn't 18+: its picture alone can be too much)
+        if (!own.length) return kids || !adultToo ? [] : [{ id, type: name ? "series" : "movie", name }];
         if (own.some((row) => (!adultToo && row.adult !== "clean") || !verdict(row.type, row.titleId) || !verdict(row.type, id))) return [];
         const named = own.filter((row) => row.name).sort((a, b) => (b.titleId === id) - (a.titleId === id) || b.start - a.start);
         return [{ id, type: own[0].type, name: name || named[0]?.name || "" }];
@@ -92,7 +94,7 @@ export function createStatsGather(host, parts) {
       }
       return [...titles.values()];
     },
-    async judge(titles) {
+    async judge(titles, waited = 0) {
       if (!titles.length) return;
       const one = async ({ type, id }) => {
         await host.ages().get(type, id);
@@ -103,7 +105,7 @@ export function createStatsGather(host, parts) {
       };
       let timer;
       const all = Promise.all(titles.map((title) => one(title).catch((error) => host.log("diary: a title's rating:", error?.name))));
-      await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, WAIT_MS); })]);
+      await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, WAIT_MS - waited)); })]);
       clearTimeout(timer);
     },
     allowed,

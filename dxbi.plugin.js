@@ -26537,8 +26537,8 @@ function veraLogText(kind, code, details) {
 //     hidden       [title], the ids in statsHidden, by name, but none that another filter leaves out (api.js): an 18+ title's name
 //                  isn't here with 18+ off. One for each show, also when two of its ids are stored.
 //                  Only the id is stored: one that nothing here knows has name "" and type "movie",
-//                  because phone.veraKeep drops a title without a type and then it could never be shown again. A Kids viewer
-//                  doesn't get such a one: nothing can judge it
+//                  because phone.veraKeep drops a title without a type and then it could never be shown again. With 18+ off,
+//                  and for a Kids viewer, such a one isn't here: nothing can judge it, and its id leads to a picture
 //   statsStory({ year })
 //     { year, ready, titles, slides }      ready: STORY_MIN_WATCHES lines that year, finished or not, and today from STORY_FROM
 //                  of that year to STORY_TO of the next, both days too.
@@ -29639,7 +29639,7 @@ function createDiaryQueue(host, parts) {
 //                                                 When a Delete all is answered the cursor goes back to 0 (store.opDone).
 //                                                 While it was queued it counted with a guessed skew, and can have taken a
 //                                                 newer line of another device that was pulled in the meantime
-//                                                 why: "sync" (heard) | "page" (Stats, or an edit there). "page" doesn't wait
+//                                                 why: "sync" (heard) | "edit" (on Stats) | "page" (Stats opens). "page" doesn't wait
 //                                                 for the backoff. true: all of it is done. Called during a run it is that run
 //   marker(viewer, name, device?) -> Promise<number>
 //                                                 when it was set, 0 when it wasn't: store meta, else the mark in the outbox
@@ -30680,7 +30680,8 @@ function createStatsImport(host, parts) {
 //                                          hidden and the Kids limit are those of the moment the answer is made
 //   hidden(raw) -> [title]                 History's list of what is hidden from stats (contract.js)
 //   unknown(raw) -> [{ type, id }]         the titles that nobody has judged yet for this Kids viewer
-//   judge(titles) -> Promise<void>         looks those up, and waits for WAIT_MS at most. A lookup that fails leaves a title
+//   judge(titles, waited?) -> Promise<void>    looks those up, and waits for WAIT_MS at most, less what this answer waited
+//                                          already. A lookup that fails leaves a title
 //                                          unknown: it stays out, and is asked for again the next time
 //   allowed({ type, id, adult }) -> boolean
 //   pictured(raw, title) -> title          with its poster, when the id doesn't lead to one
@@ -30747,7 +30748,8 @@ function createStatsGather(host, parts) {
       for (const row of titled(raw)) if (shows.has(showOf(row.titleId))) rows.set(showOf(row.titleId), [...(rows.get(showOf(row.titleId)) || []), row]);
       return [...shows].flatMap(([id, stored]) => {
         const own = rows.get(id) || [], name = parts.series.known(stored)?.parentName || "";
-        if (!own.length) return kids ? [] : [{ id, type: name ? "series" : "movie", name }];
+        // (nothing here says that it isn't 18+: its picture alone can be too much)
+        if (!own.length) return kids || !adultToo ? [] : [{ id, type: name ? "series" : "movie", name }];
         if (own.some((row) => (!adultToo && row.adult !== "clean") || !verdict(row.type, row.titleId) || !verdict(row.type, id))) return [];
         const named = own.filter((row) => row.name).sort((a, b) => (b.titleId === id) - (a.titleId === id) || b.start - a.start);
         return [{ id, type: own[0].type, name: name || named[0]?.name || "" }];
@@ -30761,7 +30763,7 @@ function createStatsGather(host, parts) {
       }
       return [...titles.values()];
     },
-    async judge(titles) {
+    async judge(titles, waited = 0) {
       if (!titles.length) return;
       const one = async ({ type, id }) => {
         await host.ages().get(type, id);
@@ -30772,7 +30774,7 @@ function createStatsGather(host, parts) {
       };
       let timer;
       const all = Promise.all(titles.map((title) => one(title).catch((error) => host.log("diary: a title's rating:", error?.name))));
-      await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, WAIT_MS); })]);
+      await Promise.race([all, new Promise((resolve) => { timer = setTimeout(resolve, Math.max(0, WAIT_MS - waited)); })]);
       clearTimeout(timer);
     },
     allowed,
@@ -31441,7 +31443,7 @@ function createStatsOpinions(host, parts) {
 // all five kinds of row have) isn't "clean". A missing one isn't.
 // A show that known() says undefined about is its own show in this answer; resolve() looks it up for a later one.
 // statsHistory's hidden goes through the same filter, only without statsHidden. It has names, and phone.veraKeep can't tell an
-// 18+ one: with 18+ off a title is left out when any row of it has another class than "clean". Its name is only ever one that
+// 18+ one: with 18+ off a title is left out when no row says what it is, or any row has another class than "clean". Its name is only ever one that
 // such a row has. After shown a show that was hidden under two ids is one entry.
 // statsHide and statsSetOpinion get the id of an answer, so the merged show's, while statsHidden and the diary have the ids
 // things were saved under: veraSeriesMerge.idsOf finds those.
@@ -31474,14 +31476,21 @@ function createVeraStats(host) {
     try {
       first?.();
       const { viewer, still } = asker();
+      // (an answer waits once for ratings, however many lists it needs them for)
+      let waited = 0;
+      const judge = async (titles) => {
+        const from = Date.now();
+        await parts.gather.judge(titles, waited);
+        waited += Date.now() - from;
+      };
       let raw = await parts.gather.read(viewer);
       if (!raw || !still()) return null;
       const unknown = parts.gather.unknown(raw);
       if (unknown.length) {
-        await parts.gather.judge(unknown);
+        await judge(unknown);
         if (!still()) return null;
       }
-      const made = await make({ raw, input: parts.gather.rows(raw), still });
+      const made = await make({ raw, input: parts.gather.rows(raw), judge });
       return still() ? made : null;
     } catch (error) {
       host.log("diary: an answer:", error?.name, error?.message);
@@ -31492,19 +31501,17 @@ function createVeraStats(host) {
     try {
       const { viewer, still } = asker();
       const done = await make({ viewer, still });
-      if (done.ok) sync();
+      // (after a failed send it waits its turn, unlike the page opening)
+      if (done.ok) parts.sync.run({ why: "edit" });
       return done;
     } catch (error) {
       host.log("diary: a change on the page:", error?.name, error?.message);
       return FAILED;
     }
   };
-  const sync = () => {
-    pulling = true;
-    parts.sync.run({ why: "page" }).finally(() => { pulling = false; });
-  };
+  const hasNothing = (raw) => !raw.rows.length && !raw.legacy.length && !Object.keys(raw.legacyDays).length;
   const stateOf = (raw) => ({
-    ...(!host.settings()?.watchStats && { off: true }), ...(pulling && !raw.rows.length && { loading: true }), ...(parts.sync.state().quotaFull && { full: true }),
+    ...(!host.settings()?.watchStats && { off: true }), ...(pulling && hasNothing(raw) && { loading: true }), ...(parts.sync.state().quotaFull && { full: true }),
   });
   const once = (raw, input) => ({ ...input, lines: veraDiaryMerge.countOnce(input.lines, raw.skew) });
   const yearOf = (year, now) => (year === ALL || Number.isInteger(year) ? year : Number(veraStatsCount.dayOf(now).slice(0, 4)));
@@ -31519,7 +31526,8 @@ function createVeraStats(host) {
     page?.abort();
     page = new AbortController();
     parts.recorder.flush();
-    sync();
+    pulling = true;
+    parts.sync.run({ why: "page" }).finally(() => { pulling = false; });
     copyLikes();
     if (!parts.sync.state().on) parts.imports.importTitles();
   };
@@ -31562,12 +31570,12 @@ function createVeraStats(host) {
       });
     },
     statsDecadeTitles({ decade } = {}) {
-      return answer(async ({ raw, input }) => {
+      return answer(async ({ raw, input, judge }) => {
         // (also those that are left out here: what someone hides from their stats, they have seen)
         const seen = new Set([...raw.rows, ...raw.legacy].filter((row) => row.type === "movie").map((row) => row.titleId));
         const found = await parts.lists.decadeTitles(decade, seen);
         if (!found) return null;
-        await parts.gather.judge(found.items.filter(({ type, id }) => host.restrict().verdict(type, id) === null));
+        await judge(found.items.filter(({ type, id }) => host.restrict().verdict(type, id) === null));
         // (what the viewer may see is asked again: that took a while)
         const { topTitles } = parts.summary.build({ ...once(raw, parts.gather.rows(raw)), year: ALL, weekStart: 0 }), label = veraStatsCount.labels(input);
         return {
@@ -31586,14 +31594,8 @@ function createVeraStats(host) {
         if (!still() || !wanted.size || found.length < wanted.size) return FAILED;
         const isLine = (row) => row.source === "vera" && row.start > 0 && !C.isTombstone(row), showOf = (row) => parts.series.known(row.titleId)?.parentId || row.titleId;
         const lines = found.filter(isLine), kept = new Set(rows.filter((row) => isLine(row) && !wanted.has(row.id)).map(showOf));
-        // What a server can have first, by itself: the first row says whether the tombstones of what it covers are sent
-        const shared = (row) => row.adult === "clean" || !!row.seq;
-        for (const some of [lines.filter(shared), lines.filter((row) => !shared(row))]) {
-          if (!some.length) continue;
-          const covered = (await Promise.all(some.map((line) => parts.imports.tombsForLine(line, !kept.has(showOf(line)))))).flat();
-          if (!still() || !(await parts.store.remove(viewer, [...new Set([...some.map((row) => row.rawId || row.id), ...covered])]))) return FAILED;
-        }
-        return OK;
+        const deletes = await Promise.all(lines.map(async (line) => [...new Set([line.rawId || line.id, ...(await parts.imports.tombsForLine(line, !kept.has(showOf(line))))])]));
+        return still() && await parts.store.remove(viewer, ...deletes) ? OK : FAILED;
       });
     },
     statsSetOpinion(change) {
@@ -31612,13 +31614,15 @@ function createVeraStats(host) {
       });
     },
     // The diary, and the old stats with it, on every device (PLAN, item 15). What plays goes on in a new line
-    async statsDeleteAll() {
-      const viewer = host.viewers().current().id, family = await parts.store.family(viewer);
-      if (!(await parts.store.deleteAll(viewer))) return { ok: false, reason: "storage" };
-      for (const id of family) host.stats().veraForget(id, { everywhere: true });
-      await parts.recorder.deleted(family);
-      sync();
-      return { ok: true };
+    statsDeleteAll() {
+      return edit(async ({ viewer, still }) => {
+        const family = await parts.store.family(viewer);
+        if (!still()) return FAILED;
+        if (!(await parts.store.deleteAll(viewer))) return { ok: false, reason: "storage" };
+        for (const id of family) host.stats().veraForget(id, { everywhere: true });
+        await parts.recorder.deleted(family);
+        return OK;
+      });
     },
     statsRemoveImport() { return edit(async ({ viewer }) => ((await parts.imports.remove(viewer)) ? OK : FAILED)); },
     // What the players tell (window.__dxbi.diaryStart …: vera/bridge/playback/diary.js, and mpv or VLC on Windows), the page's
