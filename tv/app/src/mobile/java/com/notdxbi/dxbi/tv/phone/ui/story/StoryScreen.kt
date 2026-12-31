@@ -79,6 +79,7 @@ import com.notdxbi.dxbi.tv.phone.ui.StorySlide
 import com.notdxbi.dxbi.tv.phone.ui.StoryWords
 import com.notdxbi.dxbi.tv.phone.ui.search.VeraBioMemory
 import com.notdxbi.dxbi.tv.phone.ui.settings.SettingSheet
+import com.notdxbi.dxbi.tv.phone.ui.shared.LumiCoversScreen
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCalm
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraHaptics
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
@@ -89,7 +90,9 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 import com.notdxbi.dxbi.tv.phone.ui.stats.StatsMenuRow
 import com.notdxbi.dxbi.tv.phone.ui.stats.rememberStatsClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,11 +106,13 @@ internal val StoryRed = Color(0xFFD42D10)
 private const val BACK_PART = .29f
 /** A photo that hasn't come by then: the slide has the person's first title, or their initials */
 private const val PHOTOS_MS = 3_000L
+/** The same for the pictures the colours come from: the slide keeps its own */
+private const val LOOKS_MS = 2_500L
 
 private enum class StoryUse { SHARE, KEEP }
 
 /** A story with what it needs before its first slide */
-private class StoryReady(val story: Story, val photos: Map<String, String>, val pics: StoryPics)
+private class StoryReady(val story: Story, val pics: StoryPics, val photos: Map<String, String>, val looks: Map<StorySlide, StoryLook>)
 
 /**
  * The December story: a year in slides (StoryPlace has its rules, StoryScene plays them). A tap goes on, one at the left goes
@@ -125,9 +130,15 @@ internal fun StoryScreen(stremio: Stremio, year: Int, onClose: () -> Unit) {
         if (story == null) {
             VeraNotice.say(context, "Your year didn't load. Try again in a moment.")
             close()
-        } else ready = StoryReady(story, storyPhotos(context, stremio, story), StoryPics(context.applicationContext))
+        } else {
+            val pics = StoryPics(context.applicationContext)
+            // (this one's own scope: a picture that is late still comes, for the slides)
+            val looks = async { storyLooks(this@LaunchedEffect, story, pics) }
+            ready = StoryReady(story, pics, storyPhotos(context, stremio, story), looks.await())
+        }
     }
     StoryUpright()
+    LumiCoversScreen()
     val got = ready
     if (got == null) Box(Modifier.fillMaxSize().background(StoryRed)) {
         StoryCross(Color(CREAM), Modifier.align(Alignment.TopEnd).padding(top = storyInsets().calculateTopPadding() + 14.dp), onClose)
@@ -148,6 +159,16 @@ private suspend fun storyPhotos(context: Context, stremio: Stremio, story: Story
         }.joinAll()
     }
     return photos.toMap()
+}
+
+private suspend fun storyLooks(scope: CoroutineScope, story: Story, pics: StoryPics): Map<StorySlide, StoryLook> {
+    val posters = story.slides.flatMap(::storyArtwork).distinctBy { it.id }.associateWith(pics::poster)
+    pics.start(scope)
+    withTimeoutOrNull(LOOKS_MS) { posters.values.forEach { it?.wait() } }
+    return withContext(Dispatchers.Default) {
+        val found = posters.mapValues { (_, pic) -> pic?.bitmap?.let { p -> pictureHues(IntArray(p.width * p.height).also { p.getPixels(it, 0, p.width, 0, 0, p.width, p.height) }) } }
+        storyLooks(story.slides) { found[it] }
+    }
 }
 
 @Composable
@@ -223,7 +244,7 @@ private fun StoryPages(ready: StoryReady, onClose: () -> Unit) {
         val lumi = VeraLook.lumiAppearance.value
         LaunchedEffect(i) {
             val slide = slides[i.coerceAtMost(slides.size - 1)]
-            storyUse(context, use, "Vera ${story.year} ${i + 1}") { storyPicture(context, story, slide, clock, ready.pics, lumi, ready.photos) }
+            storyUse(context, use, "Vera ${story.year} ${i + 1}") { storyPicture(context, story, slide, clock, ready.pics, lumi, ready.photos, ready.looks) }
             place = place.made()
         }
     }
@@ -253,7 +274,7 @@ private fun BoxScope.StoryCanvas(
         val stage = with(density) { StoryStage(width, height, (top - 24.dp).coerceAtLeast(0.dp).toPx(), (under - 24.dp).coerceAtLeast(0.dp).toPx()) }
         val made by produceState<StoryScene?>(null, ready, width, height, top, under, calm, clock.hours24, density.fontScale) {
             value = withContext(Dispatchers.Default) {
-                val parts = StoryParts(ready.story, clock, stage, StoryPen(context), ready.pics, own, ready.photos, density.fontScale.coerceIn(1f, 1.2f))
+                val parts = StoryParts(ready.story, clock, stage, StoryPen(context), ready.pics, own, ready.photos, ready.looks, density.fontScale.coerceIn(1f, 1.2f))
                 StoryScene(slides.map { storyArt(parts, it) }, calm)
             }
             ready.pics.start(scope)

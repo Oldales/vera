@@ -49,7 +49,10 @@ private fun light(color: Int): Double {
 }
 
 /** Whether a star of [color] can be told from [ground] */
-internal fun starShows(color: Int, ground: Int): Boolean = light(color).let { a -> light(ground).let { b -> (max(a, b) + .05) / (min(a, b) + .05) > 1.75 } }
+internal fun starShows(color: Int, ground: Int): Boolean = storyContrast(color, ground) > 1.75
+
+/** WCAG's, 1 to 21 */
+internal fun storyContrast(a: Int, b: Int): Double = light(a).let { x -> light(b).let { y -> (max(x, y) + .05) / (min(x, y) + .05) } }
 
 /**
  * One block of the year. Every slide has the same ones, somewhere else. [x] and [y] are its middle.

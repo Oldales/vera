@@ -343,7 +343,9 @@ Android phone uses one value per role from `VeraMotion.Dur`: `Press 100`, `Exit 
 ### The December Story (Android phone and tablet)
 
 The one place with loud colours: every slide has one flat ground, one text colour and one key colour (`StoryInk`), and no gradient,
-glow or glass. What moves is the year itself: one block for every play, the same blocks on every slide, filled with the posters and
+glow or glass. The slides about one title or person take both from its poster: the two strongest hues, at the lightness the slide was
+designed with, so the words keep their contrast (`4.5:1`, headlines `3:1`). Two slides in a row never have the same colour at the same
+lightness, a yellow is never dark, and artwork without colour leaves the slide its own. What moves is the year itself: one block for every play, the same blocks on every slide, filled with the posters and
 stills of what was played. The ground opens from where the finger was (`560 ms`), the blocks fly to their next place in `860 ms`, and the
 headline comes up line by line from behind an edge. Headlines are Bricolage Grotesque 700 at `48`, small text Inter 500 at `17`, on a stage of
 `412 × 860`. Lumi stands on the slide's shapes, never on a poster. It wears the viewer's own look, with an extra only on four slides

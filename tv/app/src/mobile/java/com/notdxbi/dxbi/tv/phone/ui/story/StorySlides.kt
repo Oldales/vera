@@ -422,12 +422,12 @@ private class TopArt(parts: StoryParts, slide: StorySlide.Top) : StoryArt(parts,
             val y = r * h
             val first = Block().apply { if (own) cut(Frame(parts.pics.still(slide.title, wanted[k].season, wanted[k].episode), w, h)) else cut(whole, x, y, w, h) }
             tiles[i] = Tile(x, y, first, k)
-            made[i] = box(left + x, TOP + y, w + .5f, h + .5f, 0xFF1A1510.toInt(), 0f).cut(poster, x, y, w, h).apply {
+            made[i] = box(left + x, TOP + y, w + .5f, h + .5f, grounds(0xFF1A1510.toInt()), 0f).cut(poster, x, y, w, h).apply {
                 im = 1f
                 front = true
             }
         }
-        set = List(n) { i -> made[i] ?: block(hash(i) * STORY_W, STORY_H + 60f + hash(i + 3) * 120f, 14f, 14f, 0xFFD8C6A6.toInt()) }
+        set = List(n) { i -> made[i] ?: block(hash(i) * STORY_W, STORY_H + 60f + hash(i + 3) * 120f, 14f, 14f, mixColor(ink.ground, ink.text, .16f)) }
     }
 
     override fun late(i: Int) = tiles[i]?.let { it.place * 34f } ?: (hash(i) * 160f)
@@ -469,6 +469,7 @@ private class BingeArt(parts: StoryParts, slide: StorySlide.Binge) : StoryArt(pa
     private val slab = IntArray(n) { -1 }
     private val wide = parts.stage.right - parts.stage.left
     private val ends = comes(count - 1) + 460f
+    private val tones = intArrayOf(grounds(0xFF2A0716.toInt()), keys(RED), grounds(0xFF7A0A32.toInt()))
     override val set: List<Block>
     override val text = words()
     override val settled = ends + 1500f
@@ -481,8 +482,8 @@ private class BingeArt(parts: StoryParts, slide: StorySlide.Binge) : StoryArt(pa
         own.forEachIndexed { j, i -> if (i >= 0) slab[i] = j }
         set = List(n) { i ->
             val j = slab[i]
-            if (j < 0) block(hash(i) * STORY_W, STORY_H + 40f, 10f, 10f, RED).apply { a = 0f }
-            else box(parts.stage.left, STORY_H - (j + 1) * high, wide, high + .6f, TONES[j % 3], 0f)
+            if (j < 0) block(hash(i) * STORY_W, STORY_H + 40f, 10f, 10f, ink.key).apply { a = 0f }
+            else box(parts.stage.left, STORY_H - (j + 1) * high, wide, high + .6f, tones[j % 3], 0f)
                 .cut(Frame(parts.pics.still(slide.title, episodes[j].season, episodes[j].episode), PICTURE, high, .5f, .22f)).apply {
                     im = 1f
                     share = PICTURE / wide
@@ -514,7 +515,7 @@ private class BingeArt(parts: StoryParts, slide: StorySlide.Binge) : StoryArt(pa
     /** What is under the lowest one, where the screen goes on */
     override fun under(t: Float, a: Float) {
         val p = part(t, comes(0), 380f)
-        if (p > 0f) pen.rect(parts.stage.left + side(0) * (1f - out(p)) * (wide + 30f), STORY_H - .5f, wide, parts.stage.low - STORY_H + 1f, 0f, TONES[0])
+        if (p > 0f) pen.rect(parts.stage.left + side(0) * (1f - out(p)) * (wide + 30f), STORY_H - .5f, wide, parts.stage.low - STORY_H + 1f, 0f, tones[0])
     }
 
     override val lumi = LumiPart(
@@ -529,6 +530,5 @@ private class BingeArt(parts: StoryParts, slide: StorySlide.Binge) : StoryArt(pa
         const val MOST = 9
         const val PICTURE = 232f
         const val RED = 0xFFC4003F.toInt()
-        val TONES = intArrayOf(0xFF2A0716.toInt(), RED, 0xFF7A0A32.toInt())
     }
 }

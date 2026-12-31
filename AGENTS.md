@@ -233,7 +233,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   canvas in units of 412 × 860. Each slide is a `StoryArt` (`StorySlides.kt`, `StoryEndSlides.kt`) that follows from the time alone: `move` says
   where block `i` is at `t`, and `StoryScene` flies it there from the slide before. So nothing in there may remember a frame. The saved
   picture is the same slide drawn on a bitmap at its `settled` moment, which is also what *Remove animations* shows and what the
-  lab's pictures are of. A new slide needs its kind in `contract.js`, its words, its art and a step in `statsStory` of `ScreenTests.kt`. Lumi's outfit
+  lab's pictures are of. The slides about a title or a person take their hues from its poster (`StoryColours.kt`, `StoryColoursTest`): a slide
+  keeps how light and strong its own colours are, so use `ink`, `grounds()` and `keys()` there, not a colour of your own. A new slide needs its kind in `contract.js`, its words, its art and a step in `statsStory` of `ScreenTests.kt`. Lumi's outfit
   for a slide is `LumiPart.wear`; the last slide always has the viewer's own. The emulator's software graphics crash on it at tablet size: start
   that one with `-gpu host`.
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure

@@ -31,9 +31,9 @@ private const val HEIGHT = 1920
 private const val WAIT_MS = 8_000L
 
 /** Draws [slide] beside the screen, at the moment it says itself, with the pictures [pics] has for the screen */
-internal suspend fun storyPicture(context: Context, story: Story, slide: StorySlide, clock: StatsClock, pics: StoryPics, own: LumiAppearance, photos: Map<String, String>): Bitmap =
+internal suspend fun storyPicture(context: Context, story: Story, slide: StorySlide, clock: StatsClock, pics: StoryPics, own: LumiAppearance, photos: Map<String, String>, looks: Map<StorySlide, StoryLook>): Bitmap =
     withContext(Dispatchers.Default) {
-        val parts = StoryParts(story, clock, StoryStage(WIDTH.toFloat(), HEIGHT.toFloat(), 0f, 0f), StoryPen(context, saves = true), pics, own, photos, grow = 1f)
+        val parts = StoryParts(story, clock, StoryStage(WIDTH.toFloat(), HEIGHT.toFloat(), 0f, 0f), StoryPen(context, saves = true), pics, own, photos, looks, grow = 1f)
         val (art, wanted) = pics.asking { storyArt(parts, slide) }
         withTimeoutOrNull(WAIT_MS) { wanted.forEach { it.wait() } }
         Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888).also { picture ->

@@ -10,7 +10,7 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   your year: up to 13 slides, drawn from everything you played. Every play is one block, and the same blocks build each slide: the
   year itself, your hours as days without a break, your film night, the hour you press play, your top title, your biggest binge,
   your genres, the oldest film, the title you changed your mind about, the show that's still waiting, and the actor and director
-  you saw most. A slide with nothing to say is left out. Your own Lumi comes along and dresses up for a few of them. Tap to go
+  you saw most. A slide about one title or person takes its colours from the artwork. A slide with nothing to say is left out. Your own Lumi comes along and dresses up for a few of them. Tap to go
   on, tap at the left to go back, and hold a slide to share it or save it as a picture. With *Remove animations* on, each slide
   shows its last moment. It needs at least 10 things watched that year (`vera/stats/story.js`, `mobile/.../phone/ui/story/`,
   `VeraStory.kt`, `StorySpec.lean`).

@@ -35,7 +35,9 @@ internal class StoryStage(val width: Float, val height: Float, top: Float, botto
 internal class StoryParts(
     val story: Story, val clock: StatsClock, val stage: StoryStage, val pen: StoryPen, val pics: StoryPics, own: LumiAppearance,
     /** The photos of the two people, by name */
-    val photos: Map<String, String>, val grow: Float,
+    val photos: Map<String, String>,
+    /** The colours of the slides that take them from the artwork */
+    val looks: Map<StorySlide, StoryLook>, val grow: Float,
 ) {
     val blocks = StoryBlocks(story.plays)
     val n = blocks.count
@@ -59,7 +61,9 @@ internal class StoryInk(val ground: Int, val text: Int, val key: Int, val gold: 
  * One slide: where its blocks are, and what else is there, at any moment. Everything here follows from the time alone, so a
  * slide can be drawn at any point of it.
  */
-internal abstract class StoryArt(val parts: StoryParts, val slide: StorySlide, val ink: StoryInk) {
+internal abstract class StoryArt(val parts: StoryParts, val slide: StorySlide, own: StoryInk, dark: Boolean = false) {
+    private val look = parts.looks[slide]
+    val ink: StoryInk = if (look == null) own else own.hued(look.hues, look.light && !dark)
     protected val pen get() = parts.pen
     protected val n get() = parts.n
     abstract val set: List<Block>
@@ -88,6 +92,12 @@ internal abstract class StoryArt(val parts: StoryParts, val slide: StorySlide, v
     open fun last(o: LumiNow, t: Float) = Unit
     /** Round corners around all blocks: left, top, right, bottom, radius */
     open fun clip(t: Float): FloatArray? = null
+
+    /** A colour that belongs to the ground, and one that belongs to the key */
+    protected fun grounds(color: Int) = color.hued(look?.hues?.main)
+    protected fun keys(color: Int) = color.hued(look?.hues?.second)
+    /** (a second ground is always a light one) */
+    protected fun inks(own: StoryInk) = if (look == null) own else own.hued(look.hues, light = true)
 
     protected fun words(size: Float = 48f, logo: StoryPic? = null, logoSize: LogoSize? = null, top: Float = 80f, countAt: Float = 0f, countMs: Float = 1f) =
         StoryText(parts.say(slide), pen, size, top, parts.grow, ink.text, ink.ground, logo, logoSize, countAt, countMs)
