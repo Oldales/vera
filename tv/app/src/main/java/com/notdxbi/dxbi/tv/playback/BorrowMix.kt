@@ -21,6 +21,12 @@ interface BorrowMix {
     fun rest(track: BorrowTrack)
     /** The borrowed sound goes to the speaker now */
     val heard: Boolean
+    /** It ran out while it was heard. The video's own goes on until enough is loaded ([BorrowMixRules.backMs]). */
+    val out: Boolean
+    /** How often that happened within the last minute of the video */
+    val falls: Int
+    /** How often the video's own came in for a hole in the copy itself, since [play] */
+    val holes: Int
     /** It can't be decoded after all */
     var onBroken: (BorrowTrack) -> Unit
     /** Nothing is mixed or decoded any more, so the player itself may read what was. [play] begins again. */
@@ -31,6 +37,12 @@ interface BorrowMix {
 object BorrowMixRules {
     /** A fade: too short to hear as one, long enough not to click */
     const val FADE_MS = 20
+    /** A hole up to this long is silence: a piece or two that got lost, for which the language doesn't change */
+    const val HOLE_MS = 100
+    /** ... going in and coming out this softly */
+    const val SOFT_MS = 5
+    /** [falls] are counted for this long */
+    const val FALLS_MS = 60_000L
     /** After a jump the video's own isn't let through at once: the other copy is there in a moment */
     const val WAIT_MS = 1_200L
     /** The phone's sound output looks at the times again when they're this far off (`DefaultAudioSink`) */
@@ -50,6 +62,12 @@ object BorrowMixRules {
     fun step(full: Int, gain: Int, left: Int, up: Boolean): Int = minOf(if (up) minOf(full, gain + 1) else maxOf(0, gain - 1), left)
 
     fun goal(want: Boolean, there: Int, frames: Int, full: Int): Boolean = want && frames + full <= there
+
+    /** Whether [frames] without sound in the copy are silence, or long enough for the video's own */
+    fun silent(rate: Int, frames: Long): Boolean = frames <= rate.toLong() * HOLE_MS / 1000
+
+    /** It ran out: with this much loaded it's heard again, so that it doesn't come and go with every bit that arrives. [falls]: with this one. */
+    fun backMs(falls: Int): Long = if (falls <= 1) 8_000L else 12_000L
 
     /** Whether the voices before this one get quieter. [begun]: this one was heard. */
     fun sinks(want: Boolean, there: Boolean, begun: Boolean): Boolean = !want || there || begun

@@ -23,6 +23,8 @@ interface MixSource {
     val ended: Boolean
     /** It's known to have nothing somewhere in these frames */
     fun lacks(from: Long, to: Long): Boolean
+    /** Loaded without a gap from where the video is, in milliseconds */
+    val aheadMs: Long
     fun shape(shape: MixShape?)
     fun at(frame: Long, hurry: Boolean)
 }
@@ -59,6 +61,47 @@ class MixBlend {
     private var spent = false
     private var own = ShortArray(0)
 
+    /** The one that was heard in the last piece (`hear` in the proof) */
+    private var up: Voice? = null
+    /** It ran out: the video's own is heard until enough of it is loaded */
+    @Volatile private var short = false
+    /** Where in the video that happened, within the last minute of it */
+    private val fell = ArrayDeque<Long>()
+    @Volatile private var recent = 0
+    @Volatile private var gaps = 0
+    /** Whose these are: just after another one was picked they're still the last one's */
+    @Volatile private var of: MixSource? = null
+    val out: Boolean get() = short && of === wanted
+    val falls: Int get() = if (of === wanted) recent else 0
+    val holes: Int get() = if (of === wanted) gaps else 0
+
+    /** Another place, or another copy: what was before says nothing about it */
+    private fun anew() {
+        up = null
+        short = false
+        fell.clear()
+        recent = 0
+    }
+
+    /** Whether [target] is heard in this piece */
+    private fun hears(target: Voice, first: Long, frames: Int): Boolean {
+        val shape = shape!!
+        val source = target.source
+        val there = goal(target, first, frames)
+        if (up === target && on && !there) {
+            val at = first - target.later
+            if (source.lacks(at, at + frames + shape.fade)) gaps++
+            else if (!source.ended) {
+                short = true
+                fell += first
+            }
+        }
+        while (fell.isNotEmpty() && first - fell.first() > shape.rate * BorrowMixRules.FALLS_MS / 1000) fell.removeFirst()
+        recent = fell.size
+        if (short && there && (source.ended || source.aheadMs >= BorrowMixRules.backMs(recent))) short = false
+        return (there && !short).also { up = if (it) target else null }
+    }
+
     fun play(source: MixSource) { wanted = source; on = true }
     fun own() { on = false; loud = null }
     fun forget(source: MixSource) { if (wanted === source) { on = false; loud = null; wanted = null } }
@@ -71,6 +114,7 @@ class MixBlend {
             counted = UNKNOWN
             loud = null
             next = null
+            anew()
         }
         wanted?.shape(to)
     }
@@ -81,6 +125,7 @@ class MixBlend {
         others.clear()
         target?.gain = 0
         next = null
+        anew()
     }
 
     /** The output has the last piece now */
@@ -104,6 +149,11 @@ class MixBlend {
     private fun aim(first: Long, frames: Int) {
         val shape = shape!!
         val source = wanted
+        if (source !== of) {
+            anew()
+            gaps = 0
+            of = source
+        }
         val was = target
         if (source == null) {
             if (was != null) { others += was; target = null }
@@ -145,7 +195,7 @@ class MixBlend {
         counted = first + frames
         aim(first, frames)
         val target = target
-        val up = target != null && goal(target, first, frames)
+        val up = target != null && hears(target, first, frames)
         val fade = shape.fade
         if (fresh) {
             fresh = false
@@ -213,6 +263,9 @@ class BorrowMixer(
     @Volatile override var plain = false
         private set
     override val heard: Boolean get() = blend.full
+    override val out: Boolean get() = blend.out
+    override val falls: Int get() = blend.falls
+    override val holes: Int get() = blend.holes
     override var onBroken: (BorrowTrack) -> Unit = {}
 
     private class Donor(val of: BorrowDonor) : MixSource {
@@ -220,6 +273,7 @@ class BorrowMixer(
         override val ring: MixRing? get() = of.ring
         override val ended: Boolean get() = of.ended || of.over
         override fun lacks(from: Long, to: Long) = of.lacks(from, to)
+        override val aheadMs: Long get() = of.track.aheadUs / 1000
         override fun shape(shape: MixShape?) { if (of.shape != shape) of.shape = shape }
         override fun at(frame: Long, hurry: Boolean) = of.at(frame, hurry)
     }

@@ -154,6 +154,11 @@ class BorrowedAudio(
     private var warmSince = 0L
     private var aheadSince = 0L
     private val filmWatch = BorrowFilmWatch()
+    private val thin = BorrowThin()
+    /** What was written down of the video's own sound coming in ([told]) */
+    private var fallsTold = 0
+    private var holesTold = false
+    private var outSince = 0L
 
     private fun stateChanged() { onStateChanged?.invoke() }
 
@@ -175,6 +180,7 @@ class BorrowedAudio(
             val seek = reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             if (!BorrowRules.isJump(old.positionMs, new.positionMs, seek)) return
             filmWatch.reset()
+            thin.reset()
             // (mixed in, the player doesn't read it, so nobody else tells it)
             if (returning || mixed || warmSince > 0) track?.seek(new.positionMs * 1000)
             if (!returning) trying?.seek(new.positionMs * 1000)
@@ -1048,6 +1054,10 @@ class BorrowedAudio(
         trackTurn = turn
         wholeBps = whole
         filmWatch.reset()
+        thin.reset()
+        fallsTold = 0
+        holesTold = false
+        outSince = 0
         starvedMs = 0
         has = language
         stateChanged()
@@ -1145,23 +1155,52 @@ class BorrowedAudio(
         else if (filmWatch.loses(now(), buffered(exo))) return lost(which, IOException("the line isn't enough for both"))
         // (the player goes back and forth between waiting and ready while its sound has run out, so READY says nothing here)
         val state = exo.playbackState
-        val waits = turns.sound == BorrowTurns.Sound.BORROWED && which.starving && (state == Player.STATE_BUFFERING || state == Player.STATE_READY) && exo.playWhenReady && exo.totalBufferedDuration >= 2000
+        val waits = turns.sound == BorrowTurns.Sound.BORROWED && silent(which) && (state == Player.STATE_BUFFERING || state == Player.STATE_READY) && exo.playWhenReady && exo.totalBufferedDuration >= 2000
         // (not the video's connection)
         if (!waits) waitTold = false
         else if (state == Player.STATE_BUFFERING && !waitTold && !mixed) { waitTold = true; onWait() }
         starvedMs = if (waits) starvedMs + TICK_MS else 0
         val unreachable = which.unreachableMs
-        if (!BorrowRules.givenUp(starvedMs, unreachable, which.aheadUs(exo.currentPosition * 1000) / 1000, spare != null)) return
-        lost(which, IOException(if (unreachable > 0) "its connection failed" else "its sound doesn't keep up"))
+        val aheadMs = which.aheadUs(exo.currentPosition * 1000) / 1000
+        if (mixed && turns.sound == BorrowTurns.Sound.BORROWED) {
+            thin.look(aheadMs, buffered(exo), TICK_MS)
+            told()
+        } else thin.reset()
+        val over = BorrowRules.givenUp(starvedMs, unreachable, aheadMs, spare != null, mixed)
+        if (!over && !BorrowRules.triesSpare(spare != null, mixed, mix?.falls ?: 0, thin.ms)) return
+        lost(which, IOException(if (unreachable > 0) "its connection failed" else "its sound doesn't keep up"), mayStay = !over)
+    }
+
+    /** Nothing of it is heard for want of sound. Mixed in, what's decoded can still play while the track has nothing more. */
+    private fun silent(which: BorrowTrack): Boolean = if (mixed) mix?.out == true || which.starving && mix?.heard != true else which.starving
+
+    /** Each time the video's own sound comes in, and why, for the local log. A viewer who hears it for a while is told once. */
+    private fun told() {
+        val mix = mix ?: return
+        val falls = mix.falls
+        if (falls > fallsTold) {
+            if (outSince == 0L) outSince = now()
+            lastLog?.copy(failoverReason = "ran-out", outcome = "own", falls = falls, holes = mix.holes)?.let { BorrowLog.record(it) }
+        } else if (outSince > 0 && !mix.out) {
+            lastLog?.copy(failoverReason = "ran-out", outcome = if (mix.heard) "back" else "jump", falls = falls, ownMs = now() - outSince, holes = mix.holes)?.let { BorrowLog.record(it) }
+            outSince = 0
+        }
+        fallsTold = falls
+        if (!holesTold && mix.holes > 0) {
+            holesTold = true
+            lastLog?.copy(failoverReason = "hole", outcome = "own", falls = falls, holes = mix.holes)?.let { BorrowLog.record(it) }
+        }
+        if (mix.out && starvedMs == TELL_MS) host.flash("The ${has?.name ?: "other"} audio is still loading. It comes back by itself", 4000)
     }
 
     /**
      * The sound that plays can't go on. What's loaded of it plays while the spare gets ready, so mostly nothing is heard of it. When
-     * that runs out first, the video goes on with its own sound until the spare is there.
+     * that runs out first, the video goes on with its own sound until the spare is there. [mayStay]: it could still go on, so it goes on
+     * loading, and stays when the spare can't be had.
      */
-    private fun lost(which: BorrowTrack, e: IOException, httpCode: Int = 0) {
+    private fun lost(which: BorrowTrack, e: IOException, httpCode: Int = 0, mayStay: Boolean = false) {
         val exo = exo ?: return
-        if (which !== track || failoverJob?.isActive == true) return
+        if (which !== track || failoverJob?.isActive == true || mayStay && asking?.isActive == true) return
         val reason = BorrowLog.reasonOf(httpCode, e.message)
         val language = has
         val next = spare
@@ -1169,8 +1208,8 @@ class BorrowedAudio(
         // (another language is being looked for: that one comes, or the video's own)
         val promoted = if (next == null || language == null || turns.sound != BorrowTurns.Sound.BORROWED || asking?.isActive == true) null
             else promoteSpareLink(next, LinkedHashSet())
-        if (promoted == null || language == null) return finishLost(exo, which, language, reason)
-        which.stop()
+        if (promoted == null || language == null) return if (mayStay) stays(reason) else finishLost(exo, which, language, reason)
+        if (!mayStay) which.stop()
         starvedMs = 0
         failoverJob = scope.launch {
             val began = now()
@@ -1178,7 +1217,8 @@ class BorrowedAudio(
             val created = failover(exo, which, language, promoted) { if (!mixed) choose(exo, own); brief = true }
             if (created == null) {
                 failoverJob = null
-                return@launch finishLost(exo, which, language, reason)
+                // (while the spare was tried nobody heard it say that it can't go on)
+                return@launch if (mayStay && !which.over) stays(reason) else finishLost(exo, which, language, reason)
             }
             lastLog?.copy(failoverReason = reason, outcome = "failover", primeWallMs = now() - began, sparePresent = false)?.let {
                 lastLog = it
@@ -1189,6 +1229,12 @@ class BorrowedAudio(
         }
         failoverJob?.invokeOnCompletion { host.activity.runOnUiThread(onWorking) }
         onWorking()
+    }
+
+    /** The spare couldn't be had, and the one that plays may still go on */
+    private fun stays(reason: String) {
+        thin.reset()
+        lastLog?.copy(failoverReason = reason, outcome = "kept", sparePresent = false)?.let { lastLog = it; BorrowLog.record(it) }
     }
 
     private fun now() = System.nanoTime() / 1_000_000
@@ -1248,7 +1294,7 @@ class BorrowedAudio(
             created.prime(at * 1000, buffered(exo))
             while (created.aheadUs(at * 1000) < READY_US) {
                 if (created.over || !stillAllowed() || now() - began >= PRIME_MS) return null
-                if (!swapped && which.starving) {
+                if (!swapped && silent(which)) {
                     if (silentAt == 0L) silentAt = now()
                     val silent = now() - silentAt
                     if (silent >= FAILOVER_SILENT_MS && this.own != null) {
@@ -1308,6 +1354,8 @@ class BorrowedAudio(
     internal companion object {
         const val TAG = BorrowLog.TAG
         const val TICK_MS = 500L
+        /** The video's own sound is heard for this long because the other ran out: the viewer is told why */
+        const val TELL_MS = 3_000L
         /** For one copy's first sound: a host that answers in 140 ms can take 15 s */
         const val PRIME_MS = 20_000L
         /** For all of them */

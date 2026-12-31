@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Audio from another copy no longer flips back and forth (Android phone and tablet):** on a slow connection the sound could change
+  between the two languages every few seconds. A short stall is no longer heard. After a longer one the video's own sound stays until
+  8 seconds of the other are loaded (12 the second time within a minute), and a piece that got lost is a tenth of a second of silence at the most
+  instead of the other language. The spare copy takes over sooner, and the first one stays when the spare can't be opened
+  (`BorrowMixRules.backMs`, `BorrowRules.triesSpare`, `BorrowMixSpec.lean` section 11).
 - **Audio from another copy without a hitch (Android phone and tablet):** the other copy's sound is now mixed into the video's own just
   before the speaker instead of replacing the track the player reads, so the picture doesn't stop and there's no gap: a fade of
   20 ms, about half a second after the tap (`BorrowMixer.kt`, `BorrowDonor.kt`, `BorrowMixSpec.lean`). Where the other copy has no sound the video's own

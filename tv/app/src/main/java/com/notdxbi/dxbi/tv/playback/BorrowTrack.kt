@@ -162,9 +162,10 @@ class BorrowTrack(
     }
 
     /** The next one for a decoder beside the player ([BorrowMix]), which reads instead of [Stream]; null: not there yet, or it began
-     *  anew since [of]. What ends before [fromUs] of the file is passed over. */
-    fun take(of: Int, fromUs: Long): BorrowSample? = synchronized(lock) {
-        if (of != turn || !serves()) return null
+     *  anew since [of]. What ends before [fromUs] of the file is passed over. [going]: it still has sound to play, so it takes whatever
+     *  there is, and a stall that ends in time isn't heard (`gets` in the proof). */
+    fun take(of: Int, fromUs: Long, going: Boolean = false): BorrowSample? = synchronized(lock) {
+        if (of != turn || !serves() && !(going && jump == null)) return null
         while (at < samples.size - 1 && samples[at + 1].timeUs <= fromUs) {
             behindBytes += sampleBytes(samples[at].data.size)
             at++
@@ -253,6 +254,9 @@ class BorrowTrack(
         val inFile = (timeUs - wantUs).coerceAtLeast(0)
         if (jump != null) 0 else if (ended) C.MICROS_PER_SECOND * 86_400 else ((samples.lastOrNull()?.timeUs ?: inFile) - inFile).coerceAtLeast(0)
     }
+
+    /** The same from where the video was last ([follow]) */
+    val aheadUs: Long get() = synchronized(lock) { aheadUs(place) }
 
     /** The player waits for sound that isn't there yet */
     val starving: Boolean get() = synchronized(lock) { wanted && !serves() }

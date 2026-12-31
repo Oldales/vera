@@ -46,6 +46,20 @@ class BorrowMixerTest {
         assertArrayEquals(ShortArray(5), into.copyOf(5))
     }
 
+    @Test fun `it goes down softly before a hole`() {
+        val ring = MixRing(MixShape(1000, 1), size = 100)
+        ring.restart(0)
+        ring.add(ShortArray(150) { 1000 }, 0, 150)
+        ring.soften(10)
+        val into = ShortArray(100)
+        assertEquals(100, ring.read(50, 100, into))
+        assertTrue(into.take(90).all { it.toInt() == 1000 })
+        assertEquals((9 downTo 0).map { it * 100 }, into.drop(90).map { it.toInt() })
+        val short = MixRing(MixShape(1000, 1), size = 100)
+        short.soften(10)
+        assertTrue("nothing to go down from", short.empty)
+    }
+
     @Test fun `before a file's beginning there is silence`() {
         val ring = MixRing(MixShape(1000, 1), size = 100)
         ring.restart(0)
@@ -113,6 +127,7 @@ class BorrowMixerTest {
     private inner class Copy(override var laterUs: Long = 0, var level: ((Long) -> Int) = ::dub) : MixSource {
         override var ring: MixRing? = MixRing(stereo)
         override var ended = false
+        override var aheadMs = Long.MAX_VALUE
         var asked = 0L
         var hurried = false
         override fun shape(shape: MixShape?) = Unit
@@ -189,6 +204,78 @@ class BorrowMixerTest {
         val again = b.go(8 * 1024L).toList()
         assertEquals(-ownLevel, again.last())
         for (i in 1 until again.size) assertTrue(abs(again[i] - again[i - 1]) <= most)
+    }
+
+    @Test fun `once it ran out it's heard again with eight seconds loaded, the second time with twelve`() {
+        val b = blend()
+        val copy = Copy().has(0, 5_000)
+        copy.aheadMs = 0
+        b.play(copy)
+        for (k in 0 until 6) b.go(k * 1024L)
+        assertTrue(b.out)
+        assertEquals(1, b.falls)
+        copy.more(48_000L * 3)
+        for ((k, ahead) in listOf(2_000L, 0L, 5_000L, 7_999L).withIndex()) {
+            copy.aheadMs = ahead
+            assertTrue("$ahead ms loaded", b.go((6 + k) * 1024L).all { it == ownLevel })
+        }
+        copy.aheadMs = 8_000
+        assertEquals(dub(11 * 1024L - 1), b.go(10 * 1024L).last())
+        assertTrue(b.full && !b.out)
+        copy.aheadMs = 100
+        assertEquals("from then on it's heard as long as it's there", dub(12 * 1024L - 1), b.go(11 * 1024L).last())
+        // again, within a minute
+        for (k in 12..141) b.go(k * 1024L)
+        assertTrue(b.out)
+        assertEquals(2, b.falls)
+        copy.more(48_000L * 6)
+        copy.aheadMs = 11_999
+        assertEquals(ownLevel, b.go(142 * 1024L).last())
+        copy.aheadMs = 12_000
+        assertEquals(dub(144 * 1024L - 1), b.go(143 * 1024L).last())
+        // a jump, or another one, begins anew
+        b.flush()
+        assertEquals(0, b.falls)
+        assertFalse(b.out)
+    }
+
+    @Test fun `a time it ran out is forgotten after a minute`() {
+        val b = blend()
+        val copy = Copy().has(0, 5_000)
+        b.play(copy)
+        for (k in 0 until 6) b.go(k * 1024L)
+        assertEquals(1, b.falls)
+        copy.has(48_000L * 50, 48_000L * 53)
+        b.go(48_000L * 50)
+        assertEquals(1, b.falls)
+        copy.has(48_000L * 62, 48_000L * 65)
+        b.go(48_000L * 62)
+        assertEquals(0, b.falls)
+        val other = Copy()
+        for (k in 0..4) b.go(48_000L * 65 - 2_000 + k * 1024)
+        assertTrue(b.out)
+        b.play(other)
+        assertFalse("that was the last one", b.out)
+        assertEquals(0, b.falls)
+    }
+
+    @Test fun `its end is no shortage, and neither is going back to the video's own`() {
+        val b = blend()
+        val copy = Copy().has(0, 48_000)
+        b.play(copy)
+        b.go(0)
+        b.own()
+        b.go(1024)
+        copy.ring!!.restart(90_000)
+        b.play(copy)
+        b.go(2048)
+        assertFalse(b.out)
+        copy.has(3072, 6_000)
+        b.go(3072)
+        copy.ended = true
+        for (k in 4..8) b.go(k * 1024L)
+        assertFalse(b.out)
+        assertEquals(0, b.falls)
     }
 
     @Test fun `another language takes over from the last, and never below both`() {
@@ -517,24 +604,101 @@ class BorrowMixerTest {
         return out.subList(from, to).count { it == ownLevel }
     }
 
-    @Test fun `in a short hole the video's own is heard too, and nothing between two of them is lost`() = with(Playing()) {
-        // a quarter of a second, a tenth later 60 ms more, and one piece alone
-        val track = track(File(60, 48_000L * 3 until 48_000L * 3 + 12_000, 48_000L * 3 + 18_000 until 48_000L * 3 + 21_000, 1536L * 190 until 1536L * 190 + 1))
+    @Test fun `in a longer hole the video's own is heard too, and nothing between two of them is lost`() = with(Playing()) {
+        // a quarter of a second, and a tenth later an eighth
+        val track = track(File(60, 48_000L * 3 until 48_000L * 3 + 12_000, 48_000L * 3 + 18_000 until 48_000L * 3 + 24_000))
         mixer.play(track)
         until { mixer.heard }
         val began = at.toInt()
         while (at < 48_000L * 8) { piece(); Thread.sleep(4) }
         val out = speaker.left()
         val all = ownIn(out, began, out.size)
-        assertTrue("the video's own in all of them: $all", all in 12_000..30_000)
+        assertTrue("the video's own in both of them: $all", all in 12_000..30_000)
+        assertEquals(2, mixer.holes)
+        assertFalse("a hole is no shortage", mixer.out)
+        assertEquals(0, mixer.falls)
         assertTrue("never silence", (began until out.size).none { out[it] == 0 && dub(it.toLong()) != 0 && abs(out[it] - out[it - 1]) > 2_000 })
         val between = (48_000 * 3 + 13_000 until 48_000 * 3 + 18_000).count { out[it] == dub(it.toLong()) }
         assertTrue("the sound between two holes is heard: $between", between > 500)
-        val lost = 1536 * 190
-        assertEquals("up to the lost piece it fades, and it's back soon after", dub(lost + 6_000L), out[lost + 6_000])
-        assertTrue("the video's own there: ${out.subList(lost, lost + 1536).count { it == ownLevel }}", out.subList(lost, lost + 1536).all { it > 0 })
-        assertTrue(out.subList(48_000 * 5, 48_000 * 6 - 3_000).withIndex().all { (i, v) -> v == dub(48_000L * 5 + i) })
-        assertTrue(out.subList(48_000 * 7, 48_000 * 8 - 1_024).withIndex().all { (i, v) -> v == dub(48_000L * 7 + i) })
+        assertTrue(out.subList(48_000 * 5, 48_000 * 8 - 1_024).withIndex().all { (i, v) -> v == dub(48_000L * 5 + i) })
+    }
+
+    /** A connection that brings the sound of [file] up to [upTo], in frames, and then nothing */
+    private class Line(private val file: File, @Volatile var upTo: Long) : BorrowReader {
+        private var at = 0L
+        override val ended get() = file.ended
+        override fun seek(timeUs: Long) { file.seek(timeUs); at = timeUs * 48_000 / 1_000_000 }
+        override fun read(aheadMs: Long): List<BorrowSample> {
+            if (at >= upTo) { Thread.sleep(1); return emptyList() }
+            return file.read(aheadMs).also { at += 20 * 1536 }
+        }
+    }
+
+    /** How often the language changed: from the dub alone to the video's own alone or back, whatever is between them */
+    private fun changes(out: List<Int>, from: Int = 0): Int {
+        var last: Boolean? = null
+        var n = 0
+        for (i in from until out.size) {
+            val dubbed = if (out[i] == ownLevel) false else if (out[i] == dub(i.toLong())) true else continue
+            if (last != null && last != dubbed) n++
+            last = dubbed
+        }
+        return n
+    }
+
+    @Test fun `a line that stalls again and again changes the language once, not back and forth`() = with(Playing()) {
+        val line = Line(File(600), 48_000L * 4)
+        val track = track(line)
+        mixer.play(track)
+        until { mixer.heard }
+        val began = at.toInt()
+        // each time it has run out, a little over two seconds come
+        repeat(5) {
+            val from = at
+            until { track.follow(at * 1_000_000 / 48_000); !mixer.heard || at > from + 48_000 * 6 }
+            repeat(20) { piece(); Thread.sleep(2) }
+            line.upTo = at + 48_000L * 5 / 2
+            until0 { track.aheadUs(at * 1_000_000 / 48_000) > 2_100_000 }
+            repeat(20) { piece(); Thread.sleep(4) }
+        }
+        assertEquals("the video's own came in and stayed", 1, changes(speaker.left(), began))
+        assertFalse(mixer.heard)
+        // the line is back
+        line.upTo = Long.MAX_VALUE
+        until { track.follow(at * 1_000_000 / 48_000); mixer.heard }
+        until { track.follow(at * 1_000_000 / 48_000); at > 48_000L * 60 }
+        assertEquals("and the dub came back once", 2, changes(speaker.left(), began))
+    }
+
+    @Test fun `a stall that ends while there's still sound decoded isn't heard at all`() = with(Playing()) {
+        val line = Line(File(600), 48_000L * 6)
+        val track = track(line)
+        mixer.play(track)
+        until { mixer.heard }
+        val began = at.toInt()
+        // less than two seconds at a time, and always just in time
+        repeat(12) {
+            until { at > line.upTo - 48_000 }
+            line.upTo += 48_000
+            repeat(3) { piece(); Thread.sleep(4) }
+        }
+        assertEquals("the dub all along", 0, changes(speaker.left(), began))
+        assertTrue(mixer.heard)
+    }
+
+    @Test fun `a piece or two that got lost don't change the language`() = with(Playing()) {
+        val track = track(File(60, 1536L * 100 until 1536L * 100 + 1, 1536L * 130 until 1536L * 131 + 1, 1536L * 160 until 1536L * 160 + 1))
+        mixer.play(track)
+        until { mixer.heard }
+        val began = at.toInt()
+        while (at < 1536L * 200) { piece(); Thread.sleep(4) }
+        val out = speaker.left()
+        assertEquals(0, changes(out, began))
+        assertTrue("nothing of the video's own", (began until out.size).none { out[it] == ownLevel })
+        for (lost in listOf(1536 * 100, 1536 * 130, 1536 * 160)) {
+            assertEquals("silence meanwhile", 0, out[lost + 700])
+            assertEquals("and it's where it belongs right after", dub(lost + 1536L * 2 + 300), out[lost + 1536 * 2 + 300])
+        }
     }
 
     @Test fun `a slip that stays is found, times that are uneven aren't`() {

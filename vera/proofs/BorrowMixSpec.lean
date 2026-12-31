@@ -314,11 +314,25 @@ theorem never_taken_from_who_asked (freeLine : Bool) : goesOn freeLine true = tr
 
 /-! ## 8. A hole in the other copy
 
-  What's decoded is one stretch without a gap, `start` to `stop`; the mixer is at `need`. A hole shorter than a fade is silence: the
-  video's own couldn't come and go in it. In a longer one the video's own is heard, so what comes after it begins a new stretch,
-  and only once the mixer is through with the last. -/
+  What's decoded is one stretch without a gap, `start` to `stop`; the mixer is at `need`. A short hole is silence with soft edges, so
+  the language doesn't change for a piece or two that got lost: the video's own would be heard for longer than the hole. In a longer
+  one the video's own is heard, so what comes after it begins a new stretch, and only once the mixer is through with the last. -/
 
-def silent (fade hole : Nat) : Bool := decide (hole ≤ fade)
+/-- A tenth of a second (`BorrowMixRules.HOLE_MS`), in frames -/
+def holeFrames (rate : Nat) : Nat := rate / 10
+
+def silent (rate hole : Nat) : Bool := decide (hole ≤ holeFrames rate)
+
+/-- One lost piece never changes the language: 1024 frames of AAC, 1536 of AC-3, and as many as two in a row of either. -/
+theorem lost_pieces_are_silence (rate hole : Nat) (hr : 32000 ≤ rate) (h : hole ≤ 2 * 1536) : silent rate hole = true := by
+  unfold silent holeFrames; exact decide_eq_true (by omega)
+
+theorem silence_is_short (rate hole : Nat) (h : silent rate hole = true) : 10 * hole ≤ rate := by
+  unfold silent holeFrames at h; have := of_decide_eq_true h; omega
+
+/-- A long one is the video's own, never a long silence. -/
+theorem a_long_hole_is_the_videos_own (rate hole : Nat) (h : rate < 10 * hole) : silent rate hole = false := by
+  unfold silent holeFrames; exact decide_eq_false (by omega)
 
 def beginsAnew (stop need : Nat) : Bool := decide (stop ≤ need)
 
@@ -410,5 +424,81 @@ def heard (on : Bool) (wanted loud : Option Nat) : Bool := on && loud.isSome && 
 /-- Another language was picked and nothing of it came yet: it isn't the last one's sound that makes it heard. -/
 theorem not_by_the_last_one (on : Bool) (a b : Nat) (h : a ≠ b) : heard on (some b) (some a) = false := by
   simp [heard, h]
+
+/-! ## 11. When it runs out
+
+  The connection stalls, and what was decoded is used up: the video's own comes in. It mustn't come and go with every bit that
+  arrives, so the other copy is only heard again once enough of it is loaded. Until it has run out nothing waits: what arrives in time is
+  decoded at once and nobody notices the stall. Milliseconds. `falls`: how often that happened within the last minute. -/
+
+def backMs (falls : Nat) : Nat := if falls ≤ 1 then 8000 else 12000
+
+/-- `known`: it's no shortage. The copy has a hole there, or it's at its end. -/
+structure Piece where
+  there : Bool
+  known : Bool
+  ahead : Nat
+
+structure Hearing where
+  up : Bool := false       -- the other copy is heard
+  out : Bool := false      -- it ran out, and the video's own is heard until enough is loaded
+  falls : Nat := 0
+  deriving DecidableEq
+
+def hear (s : Hearing) (p : Piece) : Hearing :=
+  if s.up && !p.there && !p.known then { up := false, out := true, falls := s.falls + 1 }
+  else if s.out && !(p.there && decide (backMs s.falls ≤ p.ahead)) then { s with up := false }
+  else { s with up := p.there, out := false }
+
+theorem back_is_seconds (falls : Nat) : 8000 ≤ backMs falls := by unfold backMs; split <;> omega
+
+/-- The loader stops at 15 seconds at the earliest (`BorrowRules.FRONT_MS`), so there can be enough. Where a film with little loaded holds it
+    back sooner (a file read whole), the video's own goes on until the film has more, or `givenUp` ends it. -/
+theorem back_can_be_reached (falls : Nat) : backMs falls < 15000 := by unfold backMs; split <;> omega
+
+/-- It ran out: the video's own from this piece on. -/
+theorem runs_out (s : Hearing) (p : Piece) (hu : s.up = true) (ht : p.there = false) (hk : p.known = false) :
+    (hear s p).up = false ∧ (hear s p).out = true ∧ (hear s p).falls = s.falls + 1 := by
+  simp [hear, hu, ht, hk]
+
+/-- However it trickles in, the language doesn't change while there isn't enough: no going back and forth. -/
+theorem stays_while_little (l : List Piece) : ∀ s : Hearing, s.up = false → s.out = true → (∀ p ∈ l, p.ahead < backMs s.falls) →
+    l.foldl hear s = s := by
+  induction l with
+  | nil => intros; rfl
+  | cons p rest ih =>
+    intro s hu ho hl
+    have hp := hl p (by simp)
+    have h1 : hear s p = s := by
+      have : ¬ backMs s.falls ≤ p.ahead := by omega
+      cases s; simp_all [hear]
+    rw [List.foldl_cons, h1]
+    exact ih s hu ho (fun q hq => hl q (by simp [hq]))
+
+/-- With enough there it's back at the next piece: nobody is left in the wrong language. -/
+theorem comes_back (s : Hearing) (p : Piece) (hu : s.up = false) (ht : p.there = true) (ha : backMs s.falls ≤ p.ahead) :
+    (hear s p).up = true ∧ (hear s p).out = false := by
+  simp [hear, hu, ht, ha]
+
+/-- It never comes back with less than eight seconds, so even a line that brings nothing more gives eight seconds until the next time:
+    `passed` of them are played, and something is still there. -/
+theorem not_again_for_seconds (s : Hearing) (p : Piece) (passed : Nat) (ho : s.out = true) (hu : s.up = false)
+    (h : (hear s p).up = true) (hp : passed < 8000) : 0 < p.ahead - passed := by
+  have hb := back_is_seconds s.falls
+  by_cases ha : backMs s.falls ≤ p.ahead
+  · omega
+  · simp [hear, hu, ho, ha] at h
+
+/-- A hole in the copy or its end is no shortage: what follows is heard as soon as it's there. -/
+theorem a_hole_makes_nobody_wait (s : Hearing) (p q : Piece) (hs : s.out = false) (hk : p.known = true) (ht : p.there = false)
+    (hq : q.there = true) : (hear (hear s p) q).up = true := by
+  simp [hear, hs, hk, ht, hq]
+
+/-- What the decoder gets of a track that ran dry (`BorrowTrack.take`). While there's still sound decoded (`going`), whatever arrives;
+    to begin with two seconds have to be there. -/
+def gets (going enough some_ : Bool) : Bool := some_ && (going || enough)
+
+theorem a_stall_nobody_hears (enough : Bool) : gets true enough true = true := by simp [gets]
+theorem begins_with_enough : gets false false true = false := rfl
 
 end BorrowMix

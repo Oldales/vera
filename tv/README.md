@@ -144,11 +144,16 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    ahead, and gives it the rate and channels of the video's (`MixChange`). Just before the phone's sound output each piece of the
    video's own is faded over to the other one's in 20 ms, and as many samples come out as went in, so the player's clock and the picture
    don't notice. It's heard about half a second after the tap: what the phone had already queued plays first. Where the other copy has
-   nothing, the video's own fades back in until it does; only a hole shorter than the fade is silence. A piece that's missing in the file doesn't move
+   nothing, the video's own fades back in until it does; a hole of up to 100 ms is silence with soft edges, so a lost piece or two doesn't change the language. A piece that's missing in the file doesn't move
    what follows (`BorrowMixRules.torn`). After a jump the output waits for the other one, 1.2 seconds at most. The one
    that isn't heard any more goes on loading for a minute (10 seconds on mobile data), so going back and forth is as quick.
    Changing the track, as in step 5, is what's left for a TV, for Opus and Vorbis, for sound that goes to a receiver as Dolby or DTS, and
    while the video's own track isn't the one that's on. The thread stops before the player reads the track itself: two readers would each miss what the other took.
+   **When the connection stalls** (`BorrowMixRules.backMs`, `BorrowMixSpec.lean` section 11): what arrives while there's still sound decoded goes
+   straight to the decoder, so a short stall isn't heard. Once it ran out, the video's own comes in and stays until 8 seconds are loaded,
+   or 12 the second time within a minute, so the language doesn't go back and forth. After 3 seconds the viewer is told. The spare is
+   tried (`BorrowRules.triesSpare`) when it ran out twice within a minute, or when nothing came for 3 seconds with less than 6 left; if the
+   spare can't be had, the first one stays. Each time the video's own sound comes in is in the local log (`VeraBorrow`): `own`, `back`, and `ran-out` or `hole`.
    **Before it's asked for** (`BorrowMixRules.early`): the first of the viewer's languages that another copy has and the video doesn't is opened
    and loaded a little, once per video, after 15 seconds of playing with 30 seconds of video loaded. Only on a connection that doesn't count its data,
    only from the list of streams the page already has, and only copies marked as ready there: nothing is looked up and no download is started for it.
@@ -162,7 +167,8 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    ranked first when picking subtitles in that language (`LanguageMenuSpec.lean`) and falling back to the best non-borrowed track in
    the same language when leaving that dub. On TV with borrow possible, single-audio films also keep their own audio track in
    `VeraAudioTracks` (`BorrowRules.tvRequireMultipleAudio`) so returning from a borrowed dub never reloads the video.
-6. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so.
+6. After 10 seconds without sound, or when the link is refused, the video goes on with its own sound and says so. Mixed in on the phone and
+   without a spare it's 60 seconds: the video's own is heard meanwhile, and the other comes back by itself.
 7. The audio preference is kept for that series or film, per profile. The next episode without it can borrow it again.
    Play Next keeps a prepared copy when it already matches the borrowed sound heard at close, or looks for a matching
    copy then. The close only reports sound from the active, selected borrowed slot after playback advanced on it.

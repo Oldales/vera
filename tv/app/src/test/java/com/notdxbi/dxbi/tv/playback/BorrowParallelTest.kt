@@ -353,6 +353,67 @@ class BorrowParallelTest {
         assertFalse("a spare, but plenty loaded", BorrowRules.givenUp(0, 60_000, 20_000, spare = true))
         assertFalse("no spare: what's loaded plays, and the host may come back", BorrowRules.givenUp(9_999, 60_000, 0, spare = false))
         assertFalse("a moment without an answer", BorrowRules.givenUp(0, 5_999, 0, spare = true))
+        assertFalse("mixed in, the video's own is heard meanwhile", BorrowRules.givenUp(59_999, 0, 0, spare = false, mixed = true))
+        assertTrue(BorrowRules.givenUp(60_000, 0, 0, spare = false, mixed = true))
+        assertTrue("with a spare there's no reason to wait", BorrowRules.givenUp(10_000, 0, 0, spare = true, mixed = true))
+    }
+
+    @Test
+    fun theSpareIsTriedBeforeItsHeard() {
+        assertTrue("it ran out twice", BorrowRules.triesSpare(spare = true, mixed = true, falls = 2, thinMs = 0))
+        assertTrue("nothing comes", BorrowRules.triesSpare(spare = true, mixed = true, falls = 0, thinMs = 3_000))
+        assertFalse("once can happen", BorrowRules.triesSpare(spare = true, mixed = true, falls = 1, thinMs = 2_500))
+        assertFalse(BorrowRules.triesSpare(spare = false, mixed = true, falls = 9, thinMs = 9_000))
+        assertFalse("a TV goes on as before", BorrowRules.triesSpare(spare = true, mixed = false, falls = 9, thinMs = 9_000))
+    }
+
+    @Test
+    fun nothingCameForAWhile() {
+        val thin = BorrowThin()
+        fun look(aheadMs: Long, film: Long = 30_000) = thin.look(aheadMs, film, 500)
+        for (a in listOf(3_500L, 3_000, 2_500, 2_000)) look(a)
+        assertEquals("it only begins", 0, thin.ms)
+        look(20_000)
+        for (a in listOf(7_000L, 6_500, 6_000)) look(a)
+        assertEquals("there's plenty", 0, thin.ms)
+        for (a in listOf(5_500L, 5_000, 4_500)) look(a)
+        assertEquals(1_500, thin.ms)
+        look(4_600)
+        assertEquals("a bit came", 0, thin.ms)
+        for (a in listOf(4_100L, 3_600, 3_100, 2_600, 2_100, 1_600)) look(a)
+        assertEquals(3_000, thin.ms)
+        look(1_600)
+        assertEquals("paused", 0, thin.ms)
+        look(1_100)
+        look(600, film = 9_999)
+        assertEquals("the film needs the line itself", 0, thin.ms)
+        look(0)
+        assertEquals("that's a shortage, which has a clock of its own", 0, thin.ms)
+        thin.reset()
+        for (a in listOf(3_500L, 3_000, 2_500)) look(a)
+        assertEquals("after a jump it begins anew", 0, thin.ms)
+    }
+
+    @Test
+    fun aDecoderWithSoundLeftTakesWhateverThereIs() {
+        val some = List(26) { BorrowSample(it * 20_000L, byteArrayOf(1)) }
+        val track = BorrowTrack(object : BorrowReader {
+            var given = false
+            override val ended = false
+            override fun seek(timeUs: Long) {}
+            override fun read(aheadMs: Long): List<BorrowSample>? = if (given) null else some.also { given = true }
+        }, format(2), null, null) { throw it }
+        track.start()
+        track.go(0)
+        val until = System.nanoTime() + 5_000_000_000
+        while (track.aheadUs(0) < 500_000) { assertTrue(System.nanoTime() < until); Thread.sleep(2) }
+        assertEquals("half a second is too little to begin with", null, track.take(track.turn, Long.MIN_VALUE))
+        assertTrue(track.starving)
+        assertEquals(0L, track.take(track.turn, Long.MIN_VALUE, going = true)!!.timeUs)
+        assertEquals("not of another turn", null, track.take(track.turn + 1, Long.MIN_VALUE, going = true))
+        repeat(25) { assertTrue(track.take(track.turn, Long.MIN_VALUE, going = true) != null) }
+        assertEquals("nothing there", null, track.take(track.turn, Long.MIN_VALUE, going = true))
+        track.close()
     }
 
     @Test
@@ -637,6 +698,7 @@ class BorrowParallelTest {
         assertEquals("mp4", parsed.getString("winnerContainer"))
         assertEquals(4, parsed.getInt("copiesOffered"))
         assertEquals("429", parsed.getString("failoverReason"))
+        assertEquals(0, parsed.getInt("falls") + parsed.getInt("holes") + parsed.getInt("ownMs"))
 
         assertEquals("429", BorrowLog.reasonOf(429, null))
         assertEquals("503", BorrowLog.reasonOf(503, null))

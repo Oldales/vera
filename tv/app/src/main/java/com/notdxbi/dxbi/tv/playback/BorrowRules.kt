@@ -92,9 +92,21 @@ object BorrowRules {
     /** ... once less than this is loaded: what the spare may take to get ready */
     const val SPARE_AHEAD_MS = 20_000L
 
+    /** Mixed in, the video's own sound is heard meanwhile and nothing stands still: without a spare it may take this long to come back */
+    const val MIXED_STARVED_MS = 60_000L
+    /** It ran out this often within a minute: the spare is better */
+    const val FALLS_MOST = 2
+    /** Less than this ahead, and nothing came for [THIN_MS]: the spare is turned to while there's still sound to play */
+    const val LITTLE_MS = 6_000L
+    const val THIN_MS = 3_000L
+
     /** Whether the sound that plays is given up (`givenUp` in the spec) */
-    fun givenUp(silentMs: Long, unreachableMs: Long, aheadMs: Long, spare: Boolean): Boolean =
-        silentMs >= STARVED_MS || spare && unreachableMs >= UNREACHABLE_MS && aheadMs < SPARE_AHEAD_MS
+    fun givenUp(silentMs: Long, unreachableMs: Long, aheadMs: Long, spare: Boolean, mixed: Boolean = false): Boolean =
+        silentMs >= (if (mixed && !spare) MIXED_STARVED_MS else STARVED_MS) || spare && unreachableMs >= UNREACHABLE_MS && aheadMs < SPARE_AHEAD_MS
+
+    /** Whether the spare is tried although the one that plays may go on. When it can't be had, that one stays (`triesSpare`). */
+    fun triesSpare(spare: Boolean, mixed: Boolean, falls: Int, thinMs: Long): Boolean =
+        spare && mixed && (falls >= FALLS_MOST || thinMs >= THIN_MS)
 
     /** Copies whose lengths are this close lined up as they are, every one of 23; of the others half didn't */
     const val CLOSE_MS = 500L
@@ -446,6 +458,24 @@ object BorrowRules {
     fun has(own: List<BorrowSpoken>, want: BorrowLanguage, original: String): Boolean = own.any { t ->
         !t.commentary && VeraSubtitleStart.spoken(t.lang).ifEmpty { VeraSubtitleStart.spoken(original).ifEmpty { "eng" } } == VeraSubtitleStart.spoken(want.code) &&
             (region(t) == null || region(t) == want.region)
+    }
+}
+
+/** For how long nothing of a borrowed sound came in with little of it left (`thinNext` in the spec) */
+class BorrowThin {
+    private var before = 0L
+    /** There was enough once. At a start or after a jump there's always little at first. */
+    private var had = false
+    var ms = 0L
+        private set
+
+    fun reset() { before = 0; had = false; ms = 0 }
+
+    /** [filmBufMs]: a film with little loaded holds the sound back on purpose */
+    fun look(aheadMs: Long, filmBufMs: Long, tickMs: Long) {
+        if (aheadMs >= BorrowRules.LITTLE_MS) had = true
+        ms = if (had && aheadMs in 1 until minOf(before, BorrowRules.LITTLE_MS) && filmBufMs >= BorrowRules.FILM_LOW_MS) ms + tickMs else 0
+        before = aheadMs
     }
 }
 

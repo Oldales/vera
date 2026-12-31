@@ -63,7 +63,17 @@ class MixRing(val shape: MixShape, private val size: Int = shape.rate * SECONDS)
     @Synchronized
     fun restart(at: Long) { from = max(0, at); to = from }
 
-    /** What follows on; null: silence, for a hole too short to fade in and out of */
+    /** The last [frames] go down to silence: a hole follows */
+    @Synchronized
+    fun soften(frames: Int) {
+        val n = minOf(frames.toLong(), to - from).toInt()
+        for (f in 0 until n) {
+            val p = ((to - n + f) % size).toInt() * shape.channels
+            for (c in 0 until shape.channels) samples[p + c] = (samples[p + c] * (n - 1 - f) / n).toShort()
+        }
+    }
+
+    /** What follows on; null: silence, for a hole too short for the video's own ([BorrowMixRules.silent]) */
     @Synchronized
     fun add(more: ShortArray?, skip: Int, frames: Int) {
         var done = 0
@@ -308,7 +318,8 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                 if (!lack && !ring.empty && ring.to >= from + AHEAD_S * shape.rate) { drain(ring, shape); rest(); continue }
                 val s = synchronized(gate) {
                     if (closed) return
-                    track.take(turn, if (lack || ring.empty) (here - shape.rate / 10) * 1_000_000 / shape.rate else Long.MIN_VALUE)
+                    val anew = lack || ring.empty
+                    track.take(turn, if (anew) (here - shape.rate / 10) * 1_000_000 / shape.rate else Long.MIN_VALUE, going = !anew)
                 }
                 if (s != null) {
                     ended = false
@@ -401,27 +412,39 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
             if (frames == 0) return
             if (ring.empty) {
                 // (just after a jump a moment of silence isn't noticed, and the video's own for that long would be)
-                val soon = next > asked && next - asked <= BEGIN_S * shape.rate
+                val soon = next > asked && BorrowMixRules.silent(shape.rate, next - asked)
                 if (next > asked && !soon) hole = asked until next
                 ring.restart(if (soon) asked else next)
             }
             val gap = next - ring.to
-            if (gap > (if (ring.empty) BEGIN_S * shape.rate else shape.fade.toDouble())) {
+            if (gap > 0 && !BorrowMixRules.silent(shape.rate, gap)) {
                 // (the copy has nothing there: the video's own is heard until it does. First the mixer has to be through with what's here.)
                 hole = ring.to until next
                 while (!closed && track.turn == turn && this@BorrowDonor.shape == shape && here(shape) < ring.to) rest()
                 ring.restart(next)
-            } else if (gap > 0) ring.add(null, 0, gap.toInt())
+            } else if (gap > 0) {
+                val soft = shape.rate * BorrowMixRules.SOFT_MS / 1000
+                // (times that are rounded leave a few frames, which nobody hears)
+                if (gap > soft) {
+                    ring.soften(soft)
+                    rise(more, shape.channels, soft)
+                }
+                ring.add(null, 0, gap.toInt())
+            }
             val skip = (ring.to - next).coerceIn(0, frames.toLong()).toInt()
             ring.add(more, skip, frames - skip)
             next += frames
+        }
+
+        /** The first [frames] of [samples] come up from silence */
+        private fun rise(samples: ShortArray, channels: Int, frames: Int) {
+            val n = minOf(frames, samples.size / channels)
+            for (i in 0 until n * channels) samples[i] = (samples[i] * (i / channels) / n).toShort()
         }
     }
 
     private companion object {
         const val AHEAD_S = 2
-        /** Less than this missing where it begins to be read is silence */
-        const val BEGIN_S = 0.1
         const val REST_NS = 25_000_000L
     }
 }

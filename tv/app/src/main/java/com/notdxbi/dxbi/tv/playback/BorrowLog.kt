@@ -35,6 +35,10 @@ internal object BorrowLog {
         val failoverReason: String = "none",
         val outcome: String,
         val winnerSequential: Boolean = false,
+        /** Mixed in: how often it ran out within a minute, for how long the video's own was heard then, and holes in the copy so far */
+        val falls: Int = 0,
+        val ownMs: Long = 0,
+        val holes: Int = 0,
     ) {
         fun toJson(): String {
             fun num(v: Double): String = if (v.isFinite()) String.format(Locale.ROOT, "%.3f", v) else "0.000"
@@ -61,6 +65,9 @@ internal object BorrowLog {
                 append("\"openBytes\":").append(openBytes).append(',')
                 append("\"failoverReason\":\"").append(safeWord(failoverReason)).append("\",")
                 append("\"winnerSequential\":").append(winnerSequential).append(',')
+                append("\"falls\":").append(falls).append(',')
+                append("\"ownMs\":").append(ownMs).append(',')
+                append("\"holes\":").append(holes).append(',')
                 append("\"outcome\":\"").append(safeWord(outcome)).append('"')
                 append('}')
             }
