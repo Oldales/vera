@@ -87,8 +87,10 @@ class BorrowListen(private val videoMs: Long, private val pieceMs: Long, private
     }
 
     companion object {
-        /** Which copy *Play anyway* is for: one that was found to be something else isn't offered, whichever was first (`offers` in the proof) */
-        fun offers(fits: List<BorrowFit?>): Int? = fits.indexOfFirst { it !== BorrowFit.Another }.takeIf { it >= 0 }
+        /** Which copy *Play anyway* is for: one that was found to be something else isn't offered, whichever was first, and one that's cut only
+         *  when there's no other (`offers` in the proof) */
+        fun offers(fits: List<BorrowFit?>): Int? =
+            (fits.indexOfFirst { it !== BorrowFit.Another && it !== BorrowFit.Moves }.takeIf { it >= 0 } ?: fits.indexOf(BorrowFit.Moves)).takeIf { it >= 0 }
 
         /** How many places at the most, and on data that's counted */
         const val MOST_PLACES = 15

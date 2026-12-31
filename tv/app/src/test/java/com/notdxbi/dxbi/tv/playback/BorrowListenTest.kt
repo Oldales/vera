@@ -91,6 +91,8 @@ class BorrowListenTest {
     @Test fun whatWasFoundToBeSomethingElseIsntOffered() {
         assertEquals(0, BorrowListen.offers(listOf(BorrowFit.Unsure(0), BorrowFit.Unsure(5))))
         assertEquals("the first is another episode", 1, BorrowListen.offers(listOf(BorrowFit.Another, BorrowFit.Unsure(5))))
+        assertEquals("the first is cut", 2, BorrowListen.offers(listOf(BorrowFit.Moves, BorrowFit.Another, BorrowFit.Unsure(5))))
+        assertEquals("there's only a cut one", 1, BorrowListen.offers(listOf(BorrowFit.Another, BorrowFit.Moves)))
         assertNull(BorrowListen.offers(listOf(BorrowFit.Another, BorrowFit.Another)))
         assertNull(BorrowListen.offers(emptyList()))
     }

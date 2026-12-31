@@ -522,21 +522,37 @@ def landed (_ : Placed) (found : Int) : Placed := { found, viewer := 0 }
 
 theorem lands_in_place (p : Placed) (found t : Int) : (t + found) + later (landed p found) = t := in_place found t
 
-/-! *Play anyway* is for a copy that may still be the right one. What was found to be another episode meanwhile (`true`) isn't
-  offered any more, whichever was offered first. All of them have one time together, not one each. -/
+/-! *Play anyway* is for a copy that may still be the right one. What was found to be another episode meanwhile isn't offered any
+  more, whichever was offered first, and one that is known to be cut only when there's no other. All have one time together. -/
 
-def offers : List Bool → Option Nat
+inductive Kind | maybe | cut | another
+  deriving DecidableEq
+
+def firstOf (k : Kind) : List Kind → Option Nat
   | [] => none
-  | false :: _ => some 0
-  | true :: rest => (offers rest).map (· + 1)
+  | x :: rest => if x = k then some 0 else (firstOf k rest).map (· + 1)
 
-theorem never_another : ∀ (l : List Bool) (n : Nat), offers l = some n → l[n]? = some false
-  | [], n, h => by simp [offers] at h
-  | false :: _, n, h => by simp [offers] at h; simp [← h]
-  | true :: rest, n, h => by
-    simp only [offers, Option.map_eq_some_iff] at h
-    obtain ⟨m, hm, rfl⟩ := h
-    simpa using never_another rest m hm
+def offers (l : List Kind) : Option Nat := match firstOf .maybe l with
+  | some n => some n
+  | none => firstOf .cut l
+
+theorem firstOf_is (k : Kind) : ∀ (l : List Kind) (n : Nat), firstOf k l = some n → l[n]? = some k
+  | [], n, h => by simp [firstOf] at h
+  | x :: rest, n, h => by
+    unfold firstOf at h
+    split at h
+    · next hx => cases h; simp [hx]
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨m, hm, rfl⟩ := h
+      simpa using firstOf_is k rest m hm
+
+theorem never_another (l : List Kind) (n : Nat) (h : offers l = some n) : l[n]? = some .maybe ∨ l[n]? = some .cut := by
+  unfold offers at h
+  split at h
+  · next m hm => cases h; exact .inl (firstOf_is _ _ _ hm)
+  · exact .inr (firstOf_is _ _ _ h)
+
+theorem a_cut_one_waits (l : List Kind) (n : Nat) (h : firstOf .maybe l = some n) : offers l = some n := by simp [offers, h]
 
 /-- When the listening ends, for a copy begun with at `now`, with all of them begun at `began` -/
 def endsAt (began now most : Nat) : Nat := max now (began + most)

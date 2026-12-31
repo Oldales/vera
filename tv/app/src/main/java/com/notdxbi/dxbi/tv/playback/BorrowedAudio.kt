@@ -380,7 +380,15 @@ class BorrowedAudio(
         val which = track ?: return
         val exo = exo ?: return
         // (it was just lost, and the spare is on its way; or it's getting ready already)
-        if (failoverJob?.isActive == true || returning) return
+        if (failoverJob?.isActive == true || returning) {
+            // (they keep this one all the same: another isn't to come on over it)
+            if (syncing != null) {
+                offer = null
+                stopListening()
+                stateChanged()
+            }
+            return
+        }
         offer = null
         val plays = turns.sound == BorrowTurns.Sound.BORROWED
         stop()
@@ -427,12 +435,17 @@ class BorrowedAudio(
         }
     }
 
-    private fun stop() {
-        if ((asking?.isActive == true || listenJob?.isActive == true) && spareJob?.isActive != true) compare?.done()
+    private fun stopListening() {
+        if (listenJob?.isActive == true && spareJob?.isActive != true) compare?.done()
         listenJob?.cancel()
         listenJob = null
         syncing = null
         if (sync == BorrowSync.SYNCING) sync = BorrowSync.FAILED
+    }
+
+    private fun stop() {
+        if (asking?.isActive == true && spareJob?.isActive != true) compare?.done()
+        stopListening()
         asking?.cancel()
         asking = null
         // (the player never came to read it, so nobody else says it may rest)
@@ -663,16 +676,17 @@ class BorrowedAudio(
             // (near its end the video has little left to load)
             val low = filmBufMs < BorrowRules.FILM_LOW_MS && exo.isLoading
             if (busy || low || paceLeft(copy) < LOOK_NEEDS) delay(TICK_MS)
-            else if (!compare.listen(copy, exo.duration, PRIME_MS)) delay(SPARE_LATER_MS)
+            else if (!compare.listen(copy, exo.duration, PRIME_MS)) delay((till - now()).coerceIn(0, SPARE_LATER_MS))
         }
         return null
     }
 
-    /** Whether one that was cut, or runs at another speed, can be played where the viewer is */
-    private suspend fun placed(compare: BorrowCompare, copy: BorrowSpare): Boolean {
+    /** Whether one that was cut, or runs at another speed, can be played where the viewer is. That's found out by [till] or not at all. */
+    private suspend fun placed(compare: BorrowCompare, copy: BorrowSpare, till: Long): Boolean {
         val exo = exo ?: return false
         if (!looksOn(copy)) return false
-        exo.currentPosition.let { compare.pieces(copy, exo.duration, it, it + PIECES_AHEAD_MS, PRIME_MS) }
+        val left = minOf(PRIME_MS, till - now())
+        if (left > 0) exo.currentPosition.let { compare.pieces(copy, exo.duration, it, it + PIECES_AHEAD_MS, left) }
         return way(copy) != null
     }
 
@@ -691,7 +705,7 @@ class BorrowedAudio(
             val till = now() + LISTEN_MS
             for (copy in of.all.take(LISTEN_COPIES)) {
                 val fit = hearOut(compare, copy, till) { turns.turn == turn } ?: break
-                if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy)) { ready = copy; break }
+                if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy, till)) { ready = copy; break }
                 // (*Play anyway* can be tapped while the next one is listened to)
                 if (turns.turn == turn) unsure = offered(language, of.all)
             }
@@ -723,8 +737,9 @@ class BorrowedAudio(
         listenJob?.cancel()
         sync = BorrowSync.SYNCING
         listenJob = scope.launch {
-            val fit = hearOut(compare, copy, now() + LISTEN_MS) { track === which && !which.over }
-            val fits = fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy)
+            val till = now() + LISTEN_MS
+            val fit = hearOut(compare, copy, till) { track === which && !which.over }
+            val fits = fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy, till)
             if (track !== which) return@launch
             listenJob = null
             val map = if (fits && stillAllowed()) way(copy) else null
