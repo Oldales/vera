@@ -1751,6 +1751,46 @@ theorem deleted_line_stays_gone (tombs : List Est) (w : Option Nat) (ls : List L
     estCounts (tombsForLine l ++ tombs) w ls day ⟨true, l.title, some l.video⟩ = false :=
   estimated_tombstone_final _ w ls day _ (by simp [tombsForLine])
 
+/-- The import of a whole title next to imports of its episodes: two devices, or two launches, chose differently for one
+    series, and both have all of its time. -/
+def otherForm (tombs es : List Est) (e : Est) : Bool :=
+  e.imported && e.video.isNone && es.any fun x => x.imported && x.title == e.title && x.video.isSome && !tombs.contains x
+
+def importCounts (tombs : List Est) (wiped : Option Nat) (ls : List Line) (es : List Est) (day : Nat) (e : Est) : Bool :=
+  estCounts tombs wiped ls day e && !otherForm tombs es e
+
+/-- Whatever was imported where, a title's time counts in one form: its episodes', or else the whole title's. -/
+theorem one_form (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (day : Nat) (whole ep : Est)
+    (hw : whole.imported = true) (hn : whole.video = none) (hx : ep ∈ es) (hi : ep.imported = true)
+    (ht : ep.title = whole.title) (hv : ep.video.isSome = true) :
+    (importCounts tombs w ls es day whole && importCounts tombs w ls es day ep) = false := by
+  by_cases gone : tombs.contains ep = true
+  · have : estCounts tombs w ls day ep = false := by simp only [estCounts, gone]; rfl
+    simp [importCounts, this]
+  · have : otherForm tombs es whole = true := by
+      simp only [otherForm, hw, hn, Option.isNone_none, Bool.true_and]
+      refine List.any_eq_true.mpr ⟨ep, hx, ?_⟩
+      simp only [hi, ht, hv, Bool.true_and, beq_self_eq_true]
+      simpa using gone
+    simp [importCounts, this]
+
+/-- No episode of it was imported: the whole title counts as it did. -/
+theorem whole_alone_counts (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (day : Nat) (e : Est)
+    (h : ∀ x ∈ es, x.title = e.title → x.video = none) : importCounts tombs w ls es day e = estCounts tombs w ls day e := by
+  have : (es.any fun x => x.imported && x.title == e.title && x.video.isSome && !tombs.contains x) = false := by
+    rw [List.any_eq_false]
+    intro x hx
+    by_cases ht : x.title = e.title
+    · simp [h x hx ht]
+    · simp [ht]
+  have : otherForm tombs es e = false := by simp only [otherForm, this, Bool.and_false]
+  simp only [importCounts, this, Bool.not_false, Bool.and_true]
+
+/-- Deleting an episode's line takes the whole title's import along, so it can't come back for the episodes that are left. -/
+theorem deleted_line_takes_whole (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (day : Nat) (l : Line) :
+    importCounts (tombsForLine l ++ tombs) w ls es day ⟨true, l.title, none⟩ = false := by
+  simp [importCounts, estimated_tombstone_final (tombsForLine l ++ tombs) w ls day ⟨true, l.title, none⟩ (by simp [tombsForLine])]
+
 /-! An imported series has one total for all its episodes. It is shared among the watched ones in whole seconds (`shares` in
     `vera/stats/import.js`): each gets the quotient, and the first ones a second of what is left. -/
 
@@ -2060,6 +2100,22 @@ theorem known_line_is_deleted_there (cs : List Change) : ∀ (r : Copy), Sent r 
   induction cs with
   | nil => intro r h; exact h
   | cons c cs ih => intro r h; exact ih _ (change_keeps_sent r c h)
+
+/-- Several lines deleted in one go: each takes along what it covers, and an id can be covered by more than one. Its
+    tombstone stays here only when no server can have the row or any of those lines, so their order doesn't matter. -/
+theorem deletes_together (bys : List Copy) : ∀ (r : Copy), bys ≠ [] →
+    reachable (bys.foldl (fun r b => remove b r) r) = (bys.any reachable || reachable r) := by
+  induction bys with
+  | nil => intro r h; exact absurd rfl h
+  | cons b bs ih =>
+    intro r _
+    have one : reachable (remove b r) = (reachable b || reachable r) := by
+      by_cases hs : r.seq = true
+      · simp [remove, reachable, hs]
+      · simp only [remove, reachable, hs, Bool.false_or, Bool.true_and, Bool.not_and, Bool.not_not]
+    by_cases hb : bs = []
+    · subst hb; simpa using one
+    · rw [List.foldl_cons, ih _ hb, one, List.any_cons, Bool.or_left_comm, Bool.or_assoc]
 
 /-- An upload whose answer got lost isn't known here, and its delete can be `local`. The next pull brings that line, and
     from then on the delete is sent. -/
