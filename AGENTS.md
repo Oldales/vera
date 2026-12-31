@@ -173,7 +173,7 @@ Always check a phone change in the running app: some crashes only show up there.
 ## Proofs first (Lean 4)
 
 Ordering, eligibility, parity and state-machine rules are specified in `vera/proofs/*.lean` (`PickerSpec`,
-`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
+`AdultSafetySpec`, `SeriesMergeSpec`, `PartySpec`, `ProfileIsolationSpec`, `DeleteDataSpec`, `ViewerSafetySpec`, `SubtitleAutoSpec`, `SubtitleSignSpec`, `SubtitleReadSpec`, `SubtitleStageSpec`, `SubtitleKeptSpec`, `AudioKeptSpec`, `SubtitleSyncSpec`, `ReplaySubtitlesSpec`, `BorrowAudioSpec`, `SoundShapeSpec`, `BorrowSyncSpec`, `BorrowPiecesSpec`, `SeekPreviewSpec`, `BorrowSubtitleSpec`, `SeekSpec`, `ChaptersSpec`,
 `RecommendationSpec`, `MoreLikeCacheSpec`, `CalmFadeSpec`, `TvHomeFocusSpec`, `CatalogScoringSpec`, `UpdateSheetSpec`, `UpdateInstallSpec`,
 `WhatsNewSpec`, `ReleaseNotesSpec`, `RefreshReminderSpec`, `SetupWizardSpec`, `LanguageMenuSpec`, `SlowStartSpec`, `PreparedSwitchSpec`, `TvNavSpec`, `TvHomeSpec`, `TvSearchSpec`, `TvSettingsSpec`, `TvFrameRateSpec`, `CastRelaySpec`, `PageHistorySpec`, `NextEpisodePreloadSpec`, `EngineLockSpec`, `EngineHttpSpec`, `SyncPaceSpec`, `SyncQuotaSpec`, `CatalogStaticSpec`, `SyncPruneSpec`, `SyncStoreSpec`, `DiaryStoreSpec`, `ProblemLogSpec`, `StreamRetrySpec`, …). Change the proof before the code, and keep each file clean:
 `lean vera/proofs/<File>.lean` with zero `sorry`s, errors or warnings.
@@ -395,7 +395,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   again: `onReset` may not forget the sound, `onFlush` starts at nothing. The number on the screen says nothing about what is heard: record the
   sound inside Android (scrcpy's `--audio-source=output`), as the emulator's own recorder is often silent. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
   **Whether it fits** (phone, `BorrowSyncSpec.lean` section 5, table in [tv/README.md](tv/README.md)): with a `BorrowProof` nothing is heard that `BorrowCompare` didn't pass or the
-  viewer didn't ask for (*Play anyway*). `BorrowTrack.fitUs` is what was found and `move` the viewer's part: keep them apart. An exception, a timeout or silence is `Unsure`, never `Another`.
+  viewer didn't ask for (*Play anyway*). `BorrowTrack.map` is what was found and `move` the viewer's part: keep them apart. An exception, a timeout or silence is `Unsure`, never `Another`.
+  **In pieces** (`BorrowPiecesSpec.lean`): `BorrowMap` says which place of the copy belongs to which place of the video. The track keeps the file's times and everything in
+  `MixRing` has the video's. A map that isn't `simple` can only be mixed, and what isn't `known` in it plays the video's own sound: never fill it with a guess.
   Begin loading a copy only once a place agreed (`likely`): all copies can be on one host, and `BorrowPace` runs out. `BorrowFitRules`' numbers are from 25 files: don't tune them on one.
   `sameLength` stays 500 ms for subtitles, seek previews and TV; only `lengthFits` lets more in.
   The TV has none of these: its `soundShift` is null, and only `PhonePlayer` hands `BorrowedAudio` a `BorrowCheck` and a `BorrowProof`.

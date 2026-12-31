@@ -15,6 +15,7 @@ import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,13 +71,17 @@ class BorrowCompareTest {
     private val file = BorrowFile.open(Bytes(bytes))
     private val kept = HashMap<String, String>()
     private val films = CopyOnWriteArrayList<BorrowEnd>()
+    private var asks: (BorrowEnd) -> BorrowAsk = { throw IllegalStateException("nobody asked") }
+    /** Where it was found */
+    private var places = emptyMap<Long, Long>()
     /** What its first place says */
     private var first: Long? = null
 
     private fun compare(film: String = "film", check: (BorrowEnd, () -> Boolean) -> BorrowFit) = BorrowCompare(
         object : BorrowProof {
             override fun hears(format: Format) = true
-            override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, found: (Long) -> Unit): BorrowFit { films += film; first?.let(found); return check(copy, stop) }
+            override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, found: (Long) -> Unit): BorrowFit { films += film; first?.let(found); hits += places; return check(copy, stop) }
+            override fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk = asks(copy)
         },
         at(film), BorrowLimits(), "eng",
         link = { copy, size -> BorrowLink(OkHttpClient.Builder(), copy.url, "test", VeraMediaGuard(JSONObject()), {}, { BorrowPace { 0 } }, size) },
@@ -141,6 +146,63 @@ class BorrowCompareTest {
         while (stopped.size < 2 && System.nanoTime() < end) delay(10)
         assertEquals(2, stopped.size)
         assertTrue(kept.isEmpty())
+    }
+
+    /** From 40 % of the video on the copy has it a second later */
+    private class Cuts(val copy: BorrowEnd, video: Long) : BorrowAsk {
+        private val at = video * 4 / 10
+        override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look {
+            copy.bytes.read(0, 16)
+            return BorrowFitRules.Look((if (placeMs < at) 0L else 1_000L).takeIf { placeMs + longMs < at || placeMs >= at })
+        }
+        override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long) = at..at
+    }
+
+    @Test fun oneThatWasCutIsLookedAtFurtherAndThatIsKept() = runBlocking<Unit> {
+        val video = 1_800_000L
+        val c = compare { _, _ -> BorrowFit.Moves }
+        places = mapOf(180_000L to 0L)
+        val a = spare("a")
+        assertSame(BorrowFit.Moves, c.fit(a, video, 10_000))
+        assertTrue("it isn't an answer yet", kept.isEmpty())
+        var fails = true
+        asks = { copy -> if (fails) throw IOException("cut off") else Cuts(copy, video) }
+        assertFalse(c.pieces(a, video, 0, 60_000, 10_000))
+        assertTrue("a connection that broke is no answer", kept.isEmpty() && a.pieces != null)
+        fails = false
+        assertTrue(c.pieces(a, video, 0, 60_000, 10_000))
+        assertTrue(kept.values.single().startsWith("cut:"))
+        // another time it's known at once, and what's left to find out is found out
+        val b = spare("b")
+        val before = asked.size
+        assertSame(BorrowFit.Moves, c.fit(b, video, 10_000))
+        assertEquals(before, asked.size)
+        assertTrue(b.pieces!!.begun)
+        while (c.more(b, video, 0, video, 10_000)) Unit
+        assertTrue(b.pieces!!.map.known(0) && b.pieces!!.map.known((video - 1) * 1000))
+        assertEquals(-1_000_000L, b.pieces!!.map.laterAt(1_500_000_000))
+    }
+
+    @Test fun oneThatWasFoundInOnePlaceOnlyIsLookedAtFurtherToo() = runBlocking<Unit> {
+        val video = 1_800_000L
+        val c = compare { _, _ -> BorrowFit.Unsure(1_000) }
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        assertFalse("nowhere: there's nothing to go on from", c.pieces(a, video, 0, 60_000, 10_000))
+        places = mapOf(900_000L to 1_000L)
+        c.fit(a, video, 10_000)
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(null)
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        assertFalse(c.pieces(a, video, 0, 60_000, 10_000))
+        assertEquals("it still can't be told, and the viewer is asked", BorrowFit.Unsure(1_000), a.fit)
+        assertTrue(kept.isEmpty())
+        c.fit(a, video, 10_000)
+        asks = { copy -> Cuts(copy, video) }
+        assertTrue(c.pieces(a, video, 0, 60_000, 10_000))
+        assertSame(BorrowFit.Moves, a.fit)
+        assertTrue(kept.values.single().startsWith("cut:"))
     }
 
     @Test fun theViewersYesIsKept() {

@@ -438,13 +438,30 @@ class BorrowOffsetTest {
         wait("the first of it") { track.aheadUs(20_000_000) > 1_000_000 }
         track.fit(-10_000_000)
         track.prime(20_000_000)
-        wait("from its place on") { track.askedUs == 30_000_000L && track.aheadUs(20_000_000) > 3_600_000_000 }
+        wait("from its place on") { track.askedUs == 20_000_000L && track.aheadUs(20_000_000) > 3_600_000_000 }
         val first = read(track.Stream())!!
         assertTrue("$first", first in 19_900_000..20_000_000)
         assertEquals(0L, track.moved(0))
         assertEquals("the check for the log looks at the video's times", 21_000_000L, track.window(21_000_000, 23_000_000)!!.samples.first().timeUs)
         track.move(500_000)
         assertEquals("without the viewer's own", 21_000_000L, track.window(21_000_000, 23_000_000)!!.samples.first().timeUs)
+    }
+
+    /** The copy has four seconds more from 25 s of the video on */
+    @Test fun aCopyInPiecesIsReadFromWhereItGoesOn() {
+        val track = track(Minute()).apply { start() }
+        track.fit(BorrowMap.of(listOf(BorrowMap.Piece(-BorrowMap.FAR, 25_000_000, 0), BorrowMap.Piece(25_000_000, BorrowMap.FAR, -4_000_000))))
+        track.go(20_000_000)
+        assertEquals(0L, track.laterUs)
+        track.follow(26_000_000)
+        assertEquals("over the cut", -4_000_000L, track.laterUs)
+        track.prime(30_000_000)
+        wait("from its place on") { track.askedUs == 30_000_000L && track.aheadUs(30_000_000) > 1_000_000 }
+        assertTrue(track.take(track.turn, Long.MIN_VALUE)!!.timeUs in 33_800_000..34_000_000)
+        assertNull("not over a cut", track.window(24_000_000, 26_000_000))
+        track.move(1_000_000)
+        assertEquals(-3_000_000L, track.laterUs)
+        assertEquals(1_000_000L, track.viewerUs)
     }
 
     @Test fun brokenNotesAreNothing() {

@@ -57,8 +57,10 @@ internal class BorrowSpare(
     /** True when the spare must be read sequentially (single-piece host). */
     val sequentialOnly: Boolean = false,
 ) {
-    /** It was compared with the video, and has to be heard this much later than its file says */
-    var laterUs = 0L
+    /** What comparing it with the video came to ([BorrowCompare]) */
+    var fit: BorrowFit? = null
+    /** What's known of where it fits, and can be found out further ([BorrowCompare.more]) */
+    var pieces: BorrowPieces? = null
 }
 
 internal class BorrowOpenOutcome(

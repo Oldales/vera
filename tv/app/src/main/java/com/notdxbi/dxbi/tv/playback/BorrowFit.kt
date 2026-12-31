@@ -32,8 +32,10 @@ class BorrowEnd(val file: BorrowFile, val track: Int, val bytes: BorrowBytes, va
 interface BorrowProof {
     /** Whether this can hear such a track */
     fun hears(format: androidx.media3.common.Format): Boolean
-    /** [both]: the two tracks are in one language. [found]: the first place agreed, with how far off it is. Throws what reading throws. */
-    fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, found: (Long) -> Unit): BorrowFit
+    /** [both]: the two tracks are in one language. [hits]: the places where something was found. [found]: the first one, with how far off it is. Throws what reading throws. */
+    fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, found: (Long) -> Unit): BorrowFit
+    /** The same a place at a time, for [BorrowPieces] */
+    fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk
 }
 
 /**
@@ -45,6 +47,8 @@ object BorrowFitRules {
     /** A cheap look at each place, and one that finds a copy that's shifted */
     const val NARROW_MS = 2_000L
     const val WIDE_MS = 30_000L
+    /** Less than this either way isn't worth a look */
+    const val LEAST_MS = 500L
     /** Places closer together than this have the same shift */
     const val SAME_MS = 100L
     /** A place with nothing to go by is tried once more this much further on */
@@ -52,7 +56,7 @@ object BorrowFitRules {
     /** How much is compared at a place. In one language less is enough. */
     const val BOTH_MS = 5_000L
     const val DUB_MS = 15_000L
-    private val PLACES = doubleArrayOf(.10, .50, .85)
+    val PLACES = doubleArrayOf(.10, .50, .85)
 
     /** What a piece may take of the line, picture and all, in one request. On data that's counted, and before the line was measured, less. */
     const val GO_MS = 4_000L
@@ -75,8 +79,8 @@ object BorrowFitRules {
     /** What a look came to: [offMs] where it stood out, null where it didn't. [heard]: there was sound to compare. */
     class Look(val offMs: Long?, val heard: Boolean = true)
 
-    /** [look]: at a place of the video, this far either way, around this shift */
-    fun check(videoMs: Long, copyMs: Long, both: Boolean, look: (placeMs: Long, reachMs: Long, aroundMs: Long) -> Look): BorrowFit {
+    /** [look]: at a place of the video, this far either way, around this shift. [hits]: where something was found, for [BorrowPieces]. */
+    fun check(videoMs: Long, copyMs: Long, both: Boolean, hits: MutableMap<Long, Long> = HashMap(), look: (placeMs: Long, reachMs: Long, aroundMs: Long) -> Look): BorrowFit {
         val same = BorrowRules.sameLength(videoMs, copyMs)
         // (the video's own length when they're alike, so that the next copy is compared with what was read already)
         val places = PLACES.map { ((if (same) videoMs else minOf(videoMs, copyMs)) * it).toLong() }
@@ -84,7 +88,7 @@ object BorrowFitRules {
         var wide = 0
         fun at(place: Long, reach: Long, around: Long): Long? {
             if (reach == WIDE_MS) wide++
-            return look(place, reach, around).also { if (!it.heard) deaf = true }.offMs
+            return look(place, reach, around).also { if (!it.heard) deaf = true }.offMs?.also { hits[place] = it }
         }
 
         /** Narrow looks around [around] at the places not [found] yet */
@@ -148,23 +152,37 @@ object BorrowFitRules {
         return if (copy.getOrNull(dub)?.plays == true) Pair(own, dub, false) else null
     }
 
-    /** Kept for these two files, so that they're compared once. What couldn't be told is tried again another time. */
-    fun save(fit: BorrowFit, anyway: Boolean = false): String? = when (fit) {
-        is BorrowFit.Fits -> "fits:${fit.offMs}"
-        BorrowFit.Moves -> "moves"
+    /**
+     * Kept for these two files, so that they're compared once. What couldn't be told is tried again another time. [pieces]: what's
+     * known of where it fits. Without it a copy that [BorrowFit.Moves] was looked at in vain.
+     */
+    fun save(fit: BorrowFit, pieces: BorrowPieces?, anyway: Boolean = false): String? = when (fit) {
+        is BorrowFit.Fits -> if (pieces == null) "fits:${fit.offMs}" else "fits:${fit.offMs}:${pieces.save()}"
+        BorrowFit.Moves -> if (pieces == null) "cut" else "cut:${pieces.save()}"
         BorrowFit.Another -> "another"
-        is BorrowFit.Unsure -> if (anyway) "fits:${fit.guessMs ?: 0}" else null
+        is BorrowFit.Unsure -> if (anyway) "anyway:${fit.guessMs ?: 0}" else null
     }
 
-    fun saved(of: String?): BorrowFit? = when {
-        of == "moves" -> BorrowFit.Moves
-        of == "another" -> BorrowFit.Another
-        of?.startsWith("fits:") == true -> of.substring(5).toLongOrNull()?.takeIf { abs(it) <= WIDE_MS + NARROW_MS }?.let { BorrowFit.Fits(it) }
-        else -> null
+    class Saved(val fit: BorrowFit, val pieces: BorrowPieces?)
+
+    fun saved(of: String?, videoMs: Long): Saved? {
+        val word = of?.substringBefore(':') ?: return null
+        val rest = of.substringAfter(':', "")
+        fun pieces(from: String) = if (from.isEmpty()) null else BorrowPieces.restore(videoMs, from)
+        return when (word) {
+            "another" -> Saved(BorrowFit.Another, null)
+            "fits", "anyway" -> {
+                val off = rest.substringBefore(':').toLongOrNull()?.takeIf { abs(it) <= WIDE_MS + NARROW_MS } ?: return null
+                val more = if (word == "fits") pieces(rest.substringAfter(':', "")) ?: BorrowPieces(videoMs, DUB_MS, PLACES.associate { (videoMs * it).toLong() to off }, fits = true) else null
+                Saved(BorrowFit.Fits(off), more)
+            }
+            "cut" -> if (rest.isEmpty()) Saved(BorrowFit.Moves, null) else pieces(rest)?.let { Saved(BorrowFit.Moves, it) }
+            else -> null
+        }
     }
 
     /** For the local log */
-    fun word(fit: BorrowFit?): String = when (fit) {
+    fun word(fit: BorrowFit?, map: BorrowMap = BorrowMap.NONE): String = if (map.num != map.den) "speed" else if (!map.simple) "pieces" else when (fit) {
         null -> "none"
         is BorrowFit.Fits -> "fits"
         BorrowFit.Moves -> "moves"

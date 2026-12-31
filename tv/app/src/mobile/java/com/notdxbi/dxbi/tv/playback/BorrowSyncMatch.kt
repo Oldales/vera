@@ -49,6 +49,43 @@ object BorrowSyncMatch {
         return Look(Hit((from + peak.at - centre) * 1000.0 / PER_S, peak.clear, peak.best), null)
     }
 
+    /**
+     * [video] goes with [left] at its beginning and with [right] at its end: the copy, from where it would be with the one shift and with
+     * the other, [SIDE_MS] longer on both sides. [gapMs]: how much of the video the copy lacks in between. Where the first ends, in
+     * milliseconds: one place, or from the first to the last that's nearly as good. null: that's anywhere. Quiet is like quiet
+     * anywhere, so only what's more alike here than a bit to the side counts.
+     */
+    fun cut(video: FloatArray, left: FloatArray, right: FloatArray, gapMs: Long): LongRange? {
+        val win = even(onsets(video))
+        val gap = (gapMs * PER_S / 1000).toInt()
+        val side = SIDE_MS * PER_S / 1000
+        if (win.frames <= gap) return null
+        fun like(copy: FloatArray): DoubleArray? {
+            val all = onsets(copy)
+            if (all.frames < win.frames + 2 * side) return null
+            fun at(off: Int): DoubleArray {
+                val part = even(Bands(win.frames, all.values.copyOfRange((side + off) * BANDS, (side + off + win.frames) * BANDS)))
+                return DoubleArray(win.frames) { f -> (0 until BANDS).sumOf { b -> win.values[f * BANDS + b].toDouble() * part.values[f * BANDS + b] } / BANDS }
+            }
+            val here = at(0)
+            for (off in SIDES) { val there = at(off * PER_S / 1000); for (f in here.indices) here[f] -= there[f] / SIDES.size }
+            return here
+        }
+        val a = like(left) ?: return null
+        val b = like(right) ?: return null
+        val score = DoubleArray(win.frames - gap + 1)
+        var sum = (gap until win.frames).sumOf { b[it] }
+        for (c in score.indices) {
+            score[c] = sum
+            if (c < score.size - 1) sum += a[c] - b[c + gap]
+        }
+        val best = score.indices.maxBy { score[it] }
+        val good = score.indices.filter { score[it] >= score[best] - CUT_CLEAR }
+        fun ms(frames: Int) = frames * 1000L / PER_S
+        val wide = ms(good.last() - good.first())
+        return if (wide > CUT_WIDE_MS) null else if (wide <= CUT_SURE_MS) ms(best)..ms(best) else ms(good.first())..ms(good.last())
+    }
+
     /** Neither silence nor a hum */
     internal fun speaks(sound: FloatArray): Boolean {
         if (sound.size < RATE) return false
@@ -254,4 +291,9 @@ object BorrowSyncMatch {
     private const val CLEAR_TOGETHER = 9.5
     private const val ALIKE = 0.08
     private const val OVER_SECOND = 1.28
+    const val SIDE_MS = 1300
+    private val SIDES = intArrayOf(-1300, -700, -350, 350, 700, 1300)
+    private const val CUT_CLEAR = 3.0
+    private const val CUT_WIDE_MS = 8_000L
+    private const val CUT_SURE_MS = 1_000L
 }

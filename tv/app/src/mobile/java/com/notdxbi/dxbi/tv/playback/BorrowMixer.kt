@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 
 /** Where a voice's sound comes from: [BorrowDonor], or a test's */
 interface MixSource {
-    /** How much later than its file says the viewer wants it, in microseconds */
+    /** How much later the viewer wants it than it was found to fit, in microseconds */
     val laterUs: Long
     val ring: MixRing?
     /** Nothing more comes */
@@ -269,7 +269,7 @@ class BorrowMixer(
     override var onBroken: (BorrowTrack) -> Unit = {}
 
     private class Donor(val of: BorrowDonor) : MixSource {
-        override val laterUs: Long get() = of.track.laterUs
+        override val laterUs: Long get() = of.track.viewerUs
         override val ring: MixRing? get() = of.ring
         override val ended: Boolean get() = of.ended || of.over
         override fun lacks(from: Long, to: Long) = of.lacks(from, to)

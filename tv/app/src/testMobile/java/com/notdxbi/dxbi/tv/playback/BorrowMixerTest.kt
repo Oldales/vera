@@ -97,6 +97,16 @@ class BorrowMixerTest {
         }
     }
 
+    @Test fun `another speed comes out in the same place too`() {
+        for ((from, num) in listOf(48_000 to 1001, 48_000 to 999, 44_100 to 1001, 44_100 to 999)) {
+            fun wave(at: Double) = 10_000 * sin(2 * PI * 1_000 * at)
+            val input = ShortArray(from * 3) { wave(it.toDouble() / from).toInt().toShort() }
+            val out = changed(MixChange(from, 1, MixShape(48_000, 1), num, 1000), input, 1, listOf(1024))
+            assertEquals("$from, $num", 3.0 * 1000 / num, out.size / 48_000.0, 0.002)
+            for (i in 480 until out.size) assertEquals("$from, $num, frame $i", wave(i / 48_000.0 * num / 1000), out[i].toDouble(), 60.0)
+        }
+    }
+
     @Test fun `what is above the new rate's reach is taken out, not folded back`() {
         val input = ShortArray(48_000) { (20_000 * sin(2 * PI * 30_000 * it / 96_000)).toInt().toShort() }
         val out = MixChange(96_000, 1, MixShape(48_000, 1)).put(input)
@@ -485,9 +495,9 @@ class BorrowMixerTest {
     private val open = ArrayList<() -> Unit>()
     @After fun close() = open.forEach { it() }
 
-    private inner class Playing(val speaker: Speaker = Speaker(), private val fails: Boolean = false) {
+    private inner class Playing(val speaker: Speaker = Speaker(), private val fails: Boolean = false, private val level: (Long) -> Int = ::dub) {
         var decoder: Plain? = null
-        val mixer = BorrowMixer({ Plain(fails, ::dub).also { decoder = it } }, { it() }).also { m -> open += { m.close() } }
+        val mixer = BorrowMixer({ Plain(fails, level).also { decoder = it } }, { it() }).also { m -> open += { m.close() } }
         val sink = mixer.sink(speaker.sink)
         var at = 0L
         init {
@@ -698,6 +708,116 @@ class BorrowMixerTest {
         for (lost in listOf(1536 * 100, 1536 * 130, 1536 * 160)) {
             assertEquals("silence meanwhile", 0, out[lost + 700])
             assertEquals("and it's where it belongs right after", dub(lost + 1536L * 2 + 300), out[lost + 1536 * 2 + 300])
+        }
+    }
+
+    // ---- A copy in pieces
+
+    private fun piece(from: Long?, to: Long?, laterMs: Long) = BorrowMap.Piece(from?.times(1000) ?: -BorrowMap.FAR, to?.times(1000) ?: BorrowMap.FAR, laterMs * 1000)
+
+    /** Every frame from [from] on is the copy's from where [map] says, but for a moment at each of [cuts] (ms) */
+    private fun follows(out: List<Int>, from: Int, map: BorrowMap, vararg cuts: Long) {
+        for (i in from until out.size) {
+            // (the video's own comes in a piece and a fade before it has to)
+            if (cuts.any { abs(i - it * 48) < 2_100 }) continue
+            val us = i * 1_000_000L / 48_000
+            val want = if (map.known(us)) dub(i - map.laterAt(us) * 48 / 1000) else ownLevel
+            assertEquals("frame $i, ${i / 48} ms", want, out[i])
+        }
+    }
+
+    @Test fun `what the copy has more of is left out, and nothing is heard of that`() = with(Playing()) {
+        for (more in listOf(2_500L, 90_000L)) {
+            val map = BorrowMap.of(listOf(piece(null, 3_000, 0), piece(3_000, null, -more)))
+            val track = track(File(200)).also { it.fit(map); it.prime(0) }
+            sink.flush(); speaker.last = null; speaker.heard.clear(); at = 0
+            mixer.play(track)
+            until { mixer.heard }
+            val began = at.toInt()
+            while (at < 48_000L * 6) { piece(); Thread.sleep(4) }
+            val out = speaker.left()
+            follows(out, began, map, 3_000)
+            assertTrue("the video's own isn't", (began until out.size).none { out[it] == ownLevel })
+            assertEquals(0, mixer.falls + mixer.holes)
+            mixer.rest(track)
+        }
+    }
+
+    @Test fun `what the copy lacks is the video's own, and that's no shortage`() = with(Playing()) {
+        val map = BorrowMap.of(listOf(piece(null, 3_000, 0), piece(5_000, null, 2_000)))
+        val track = track(File(60)).also { it.fit(map); it.prime(0) }
+        mixer.play(track)
+        until { mixer.heard }
+        val began = at.toInt()
+        while (at < 48_000L * 8) { piece(); Thread.sleep(4) }
+        follows(speaker.left(), began, map, 3_000, 5_000)
+        assertEquals(1, mixer.holes)
+        assertEquals(0, mixer.falls)
+        assertTrue(mixer.heard)
+    }
+
+    @Test fun `what's found out while it plays is heard from there on, and never before`() = with(Playing()) {
+        val little = BorrowMap.of(listOf(piece(null, 4_000, 0), piece(30_000, null, -1_000)))
+        val more = BorrowMap.of(listOf(piece(null, 6_000, 0), piece(6_000, null, -1_000)))
+        val track = track(File(120)).also { it.fit(little); it.prime(0) }
+        mixer.play(track)
+        until { mixer.heard }
+        val began = at.toInt()
+        // in time: nobody hears that it was unknown
+        until { track.follow(at * 1_000_000 / 48_000); at > 48_000L * 3 / 2 }
+        track.fit(more)
+        until { track.follow(at * 1_000_000 / 48_000); at > 48_000L * 8 }
+        follows(speaker.left(), began, more, 6_000)
+        // where nothing is known the video's own is heard, until it is
+        track.fit(BorrowMap.of(listOf(piece(null, 6_000, 0), piece(6_000, 10_000, -1_000), piece(90_000, null, -1_000))))
+        until { track.follow(at * 1_000_000 / 48_000); at > 48_000L * 13 }
+        assertFalse(mixer.heard)
+        assertEquals(ownLevel, speaker.left().last())
+        track.fit(more)
+        until { mixer.heard }
+        repeat(20) { piece(); Thread.sleep(3) }
+        assertEquals(dub(at - 1 + 48_000), speaker.left().last())
+        assertEquals(0, mixer.falls)
+    }
+
+    @Test fun `one that turns out to be off is put right`() = with(Playing()) {
+        val track = track(File(60))
+        mixer.play(track)
+        until { mixer.heard }
+        until { track.follow(at * 1_000_000 / 48_000); at > 48_000L * 2 }
+        track.fit(700_000)
+        until { track.follow(at * 1_000_000 / 48_000); at > 48_000L * 5 }
+        assertEquals(dub(at - 1 - 33_600), speaker.left().last())
+        assertTrue(mixer.heard)
+    }
+
+    @Test fun `after a jump to where nothing is known the video's own is heard at once`() = with(Playing()) {
+        val map = BorrowMap.of(listOf(piece(null, 20_000, 0), piece(50_000, null, -1_000)))
+        val track = track(File(120)).also { it.fit(map); it.prime(0) }
+        mixer.play(track)
+        until { mixer.heard }
+        jump(track, 48_000L * 30)
+        val took = piece()
+        assertTrue("$took ms", took < BorrowMixRules.WAIT_MS / 2)
+        assertEquals(ownLevel, speaker.left().last())
+        jump(track, 48_000L * 49)
+        while (at < 48_000L * 52) { piece(); Thread.sleep(3) }
+        speaker.left().forEachIndexed { i, v -> val f = 48_000 * 49 + i; if (abs(f - 48_000 * 50) > 1_300) assertEquals("$f", if (f < 48_000 * 50) ownLevel else dub(f + 48_000L), v) }
+        jump(track, 48_000L * 10)
+        repeat(20) { piece(); Thread.sleep(3) }
+        assertEquals(dub(at - 1), speaker.left().last())
+    }
+
+    private fun wave(frame: Double) = 8_000 * sin(2 * PI * frame / 480)
+
+    @Test fun `a copy that runs slower is heard in time all along`() = with(Playing(level = { wave(it.toDouble()).toInt() })) {
+        val track = track(File(600)).also { it.fit(BorrowMap.of(listOf(piece(null, null, 0)), 1001, 1000)); it.prime(0) }
+        mixer.play(track)
+        until { mixer.heard }
+        for (to in listOf(48_000L * 2, 48_000L * 400)) {
+            jump(track, to)
+            repeat(150) { piece(); Thread.sleep(3) }
+            speaker.left().forEachIndexed { i, v -> if (i > 1_300) assertEquals("$to + $i", wave((to + i) * 1.001), v.toDouble(), 110.0) }
         }
     }
 

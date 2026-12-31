@@ -108,11 +108,13 @@ class BorrowFitTest {
     // ---- What is kept
 
     @Test fun whatWasFoundIsKeptAndWhatWasntIsAskedAgain() {
-        for (fit in listOf(BorrowFit.Fits(0), BorrowFit.Fits(-12_340), BorrowFit.Moves, BorrowFit.Another)) assertEquals(fit, BorrowFitRules.saved(BorrowFitRules.save(fit)))
-        assertNull(BorrowFitRules.save(BorrowFit.Unsure(200)))
-        assertEquals("they said to play it", BorrowFit.Fits(200), BorrowFitRules.saved(BorrowFitRules.save(BorrowFit.Unsure(200), anyway = true)))
-        assertEquals(BorrowFit.Fits(0), BorrowFitRules.saved(BorrowFitRules.save(BorrowFit.Unsure(null), anyway = true)))
-        for (bad in listOf(null, "", "fits", "fits:", "fits:x", "fits:99999999", "unsure")) assertNull(BorrowFitRules.saved(bad))
+        fun again(fit: BorrowFit, anyway: Boolean = false) = BorrowFitRules.saved(BorrowFitRules.save(fit, null, anyway), hour)
+        for (fit in listOf(BorrowFit.Fits(0), BorrowFit.Fits(-12_340), BorrowFit.Moves, BorrowFit.Another)) assertEquals(fit, again(fit)!!.fit)
+        assertNull(BorrowFitRules.save(BorrowFit.Unsure(200), null))
+        assertEquals("they said to play it", BorrowFit.Fits(200), again(BorrowFit.Unsure(200), anyway = true)!!.fit)
+        assertEquals(BorrowFit.Fits(0), again(BorrowFit.Unsure(null), anyway = true)!!.fit)
+        assertNull("nothing agreed, so there's nothing to go on from", again(BorrowFit.Unsure(200), anyway = true)!!.pieces)
+        for (bad in listOf(null, "", "fits", "fits:", "fits:x", "fits:99999999", "unsure", "moves", "cut:x", "cut:15000;2;00;1=1;")) assertNull(bad, BorrowFitRules.saved(bad, hour))
         assertEquals("a copy that has it later is heard earlier", -12_340_000L, BorrowFit.Fits(12_340).laterUs)
     }
 
@@ -190,7 +192,7 @@ class BorrowFitTest {
     /** What a first place that agreed said */
     private val found = ArrayList<Long>()
     private fun fit(film: Sound, copy: Sound, both: Boolean = true, left: Long = Long.MAX_VALUE, stop: () -> Boolean = { false }) =
-        prover.check(BorrowEnd(film, 0, Budget(left)), BorrowEnd(copy, 0, Budget(left)), both, stop, { found += it })
+        prover.check(BorrowEnd(film, 0, Budget(left)), BorrowEnd(copy, 0, Budget(left)), both, stop, HashMap(), { found += it })
 
     private val shared by lazy { knocks(1, 420) }
     /** The same, [by] seconds later: with something else in front (or without its beginning), and what doesn't matter over it */
@@ -212,6 +214,23 @@ class BorrowFitTest {
         assertSame("four seconds are missing", BorrowFit.Moves, fit(film, Sound(shared.copyOfRange(0, half) + shared.copyOfRange(half + 4 * rate, shared.size), listOf("en"))))
     }
 
+    /** Two cuts in seven minutes: the sound itself says where they are */
+    @Test fun itFindsTheCutsInTheSoundItself() {
+        val a = 170 * rate
+        val b = 280 * rate
+        // the copy lacks four seconds from [a] on, and has three of its own at [b]
+        val copy = shared.copyOfRange(0, a) + shared.copyOfRange(a + 4 * rate, b) + knocks(9, 3) + shared.copyOfRange(b, shared.size)
+        val film = BorrowEnd(Sound(shared, listOf("en")), 0, Budget(Long.MAX_VALUE))
+        val ask = prover.ask(film, BorrowEnd(Sound(copy, listOf("en")), 0, Budget(Long.MAX_VALUE)), { false })
+        val pieces = BorrowPieces(420_000, 5_000)
+        assertTrue(pieces.start(ask))
+        while (pieces.step(ask, 0, 420_000)) Unit
+        val map = pieces.map
+        fun off(s: Double) = if (map.known((s * 1e6).toLong())) (map.toFile((s * 1e6).toLong()) / 1e6 - s) else null
+        for ((at, want) in listOf(1.0 to 0.0, 100.0 to 0.0, 169.0 to 0.0, 175.5 to -4.0, 230.0 to -4.0, 279.0 to -4.0, 281.0 to -1.0, 415.0 to -1.0)) assertEquals("at $at", want, off(at) ?: 99.0, 0.03)
+        assertEquals("what it lacks", null, off(172.0))
+    }
+
     @Test fun silenceSaysNothing() {
         val film = Sound(shared, listOf("en"))
         assertEquals(BorrowFit.Unsure(null), fit(film, Sound(FloatArray(shared.size), listOf("en"))))
@@ -224,7 +243,7 @@ class BorrowFitTest {
     @Test fun theVideosSoundIsReadOnceForAllCopies() {
         val film = Sound(shared, listOf("en"))
         val heard = HashMap<Pair<Long, Long>, FloatArray?>()
-        fun with(copy: Sound) = prover.check(BorrowEnd(film, 0, Budget(Long.MAX_VALUE), heard = heard), BorrowEnd(copy, 0, Budget(Long.MAX_VALUE)), true, { false }) {}
+        fun with(copy: Sound) = prover.check(BorrowEnd(film, 0, Budget(Long.MAX_VALUE), heard = heard), BorrowEnd(copy, 0, Budget(Long.MAX_VALUE)), true, { false }, HashMap()) {}
         with(Sound(later(0.0), listOf("en")))
         val once = film.reads
         with(Sound(later(0.4), listOf("en")))
@@ -252,7 +271,7 @@ class BorrowFitTest {
         assertFalse("data that's counted", BorrowFitRules.inOneGo(false, 1_000_000_000, 5 * mb))
 
         val film = Sound(shared, listOf("en"))
-        fun ask(copy: Sound, sequential: Boolean, may: Boolean) = prover.check(BorrowEnd(film, 0, Budget(Long.MAX_VALUE)), BorrowEnd(copy, 0, Budget(Long.MAX_VALUE), sequential, inOneGo = { may }), true, { false }) {}
+        fun ask(copy: Sound, sequential: Boolean, may: Boolean) = prover.check(BorrowEnd(film, 0, Budget(Long.MAX_VALUE)), BorrowEnd(copy, 0, Budget(Long.MAX_VALUE), sequential, inOneGo = { may }), true, { false }, HashMap()) {}
         val copy = Sound(shared, listOf("en"), whole = true)
         ask(copy, sequential = false, may = true)
         assertTrue(copy.inOrder > 0 && copy.reads == copy.inOrder)

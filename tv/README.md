@@ -118,7 +118,7 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    takes over, once, after a fresh 18+ and viewer check, while what was loaded plays on. Lost is
    also a host that hasn't answered for 6 s with less than 20 s of sound left, or, without a spare, 10 s of silence. All names of one service share one
    allowance (`BorrowPace`). Times and numbers go to logcat as `VeraBorrow`, on the device only.
-   **On the phone it's compared with the video before it's heard**: see *Whether it fits* below. Then more than one index is kept, for the next to try.
+   **On the phone it's compared with the video before it's heard**: see *Whether it fits* and *In pieces* below. Then more than one index is kept, for the next to try.
 3. `BorrowTrack` measures what's loaded from the current picture and tracks how much video is buffered, even before the
    player starts using the new sound. MP4 indexes each sound sample, starting with an 8-second initial lot and returning audio
    before fetching its matching subtitle track. For MKV, when the film has at least 12.5 seconds buffered and half the measured line
@@ -181,7 +181,7 @@ are the same episode and cut. So a few seconds of both are read at 10, 50 and 85
 | What it finds | What happens |
 |---|---|
 | all three places within 100 ms of each other | it plays, moved by that much, with the viewer's own − and + on top |
-| places that disagree: something is cut, or it runs at another speed | not played; the next copy is tried |
+| places that disagree: something is cut, or it runs at another speed | the next copy is tried; when none fits as it is, this one is looked at further and plays *in pieces* (below) |
 | nothing alike, with a language both files have and sound everywhere | another episode: not played, and not offered as a stream to switch to |
 | anything else, also when reading failed | the next copy is tried, then the viewer is asked: *Play anyway* |
 
@@ -193,6 +193,21 @@ are the same episode and cut. So a few seconds of both are read at 10, 50 and 85
 - The copy's sound begins to load when the first place agrees, not before: that takes dozens of requests, and one spent on a copy that's then left was missing for the next.
 - A spare is compared later, once what plays has 15 s loaded and both hosts have requests left. One that wasn't compared never takes over.
 - An answer is kept per profile and video, for the two files' sizes, the track and the video's length. *Can't tell* isn't, unless the viewer said yes.
+
+**In pieces, or at another speed** (phone; `BorrowPieces`, `BorrowMap`, `BorrowPiecesSpec.lean`). Of 17 real copies of eight episodes six had no one shift: two ran a
+thousandth slower (24 pictures a second against 23.976: 2.5 s over an episode), and four lacked three breaks of 2.1 to 2.5 s each.
+
+- **What's known are places with their shift.** Between two of them that agree it's the same shift, and at least every 5 minutes one is looked at. Between two that don't, it looks
+  halfway again and again until they're 8 s apart (60 s when nothing in between can be told), and then the sound itself says where the one shift ends and the next begins.
+- **What isn't known isn't guessed.** Where the cut can't be found, or could be in several places more than a second apart, the video's own sound is heard for that stretch, and so it is
+  where the copy lacks something. A shift nobody found before counts once a second place close by has it too.
+- **Another speed** is only tried at a thousandth either way, and needs four places on one line. `MixChange` plays it that much faster or slower, which nobody hears. A PAL copy (4%) is refused: there was none to test with.
+- **It begins as soon as it's known around the viewer** and 10 s on. The rest is looked at while it plays, up to 10 minutes ahead (`BorrowedAudio.keep`): one look when the film has 10 s loaded, the
+  sound 15 s, and both hosts have requests left. Copies that fit with one shift are looked at the same way, as a cut can lie outside the three places, and two can cancel each other out.
+- **`BorrowTrack` keeps the file's own times**, and `BorrowDonor` puts each bit where the video has it. What the video hasn't got is passed over, with 5 ms of fade where two pieces meet. The copy's subtitles move along within half a second.
+- Only where the sound is mixed (step 4) and the connection doesn't count its data. Otherwise such a copy is refused as before. A TV has none of this.
+- Numbers, from the same Kotlin on the real episodes' sound: with a language both files have, all six are right to 0.1 s all along, 12 looks in all for another speed and 38 to 40 for three cuts. With the dub alone
+  six of eight; two were refused, and one of the 12 cuts found is 7 s early. A Python copy of it was right in 119 of 121 made-up cuts with a shared language and 47 of 50 without, and never took another episode for the right one.
 
 The numbers come from 25 files, two episodes each of four shows (Andor, Arcane, Severance, The Bear), with made-up shifts up to 15 s:
 

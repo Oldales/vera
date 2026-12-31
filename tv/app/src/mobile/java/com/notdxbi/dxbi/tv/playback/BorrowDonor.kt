@@ -7,6 +7,7 @@ import java.io.IOException
 import java.util.concurrent.locks.LockSupport
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -16,12 +17,13 @@ import kotlin.math.sin
 /** How the video's own sound comes to the mixer, so how the other copy's has to be too */
 data class MixShape(val rate: Int, val channels: Int) {
     fun frames(us: Long): Long = (us * rate / 1e6).roundToLong()
+    fun us(frames: Long): Long = frames * 1_000_000 / rate
     val fade: Int get() = rate * BorrowMixRules.FADE_MS / 1000
 }
 
 /**
- * The last few seconds of a copy's decoded sound, by where they are in its file, in frames. One thread writes, the player's sound
- * thread reads. Before a file's beginning there's silence.
+ * The last few seconds of a copy's decoded sound, by where in the video they belong ([BorrowMap]), in frames. One thread writes, the
+ * player's sound thread reads. Before the video's beginning there's silence: that's only heard where the viewer moved it.
  */
 class MixRing(val shape: MixShape, private val size: Int = shape.rate * SECONDS) {
     private val samples = ShortArray(size * shape.channels)
@@ -93,23 +95,28 @@ class MixRing(val shape: MixShape, private val size: Int = shape.rate * SECONDS)
 
 /**
  * Sound of one kind as another: other channels, then another rate. What adds up to too much is rounded off softly. The frames that
- * come out are where those that went in were: frame n of them is at n / [out]'s rate after the first.
+ * come out are where those that went in were: frame n of them is at n / [out]'s rate after the first. [num] of its time goes into
+ * [den]: a copy that runs a thousandth slower is played a thousandth faster.
  */
-class MixChange(private val rate: Int, private val channels: Int, private val out: MixShape) {
+class MixChange(private val rate: Int, private val channels: Int, private val out: MixShape, num: Int = 1, den: Int = 1) {
     private val gains = matrix(channels, out.channels)
     private val same = channels == out.channels
     private val up: Int
     private val down: Int
     init {
-        var a = rate
-        var b = out.rate
-        while (b != 0) { val c = a % b; a = b; b = c }
-        up = out.rate / a
-        down = rate / a
+        val from = rate.toLong() * num
+        val to = out.rate.toLong() * den
+        var a = from
+        var b = to
+        while (b != 0L) { val c = a % b; a = b; b = c }
+        up = (to / a).toInt()
+        down = (from / a).toInt()
     }
     /** Frames on each side of a new one that make it */
-    private val half = if (up == down) 0 else HALF * max(1, (down + up - 1) / up)
-    private val filter = if (half == 0) FloatArray(0) else table(up, down, half)
+    private val half = if (up == down) 0 else HALF * max(1, ceil(down.toDouble() / up - LITTLE).toInt())
+    /** Places between two frames that [filter] knows. With more than that the nearest is as good. */
+    private val rows = minOf(up, ROWS)
+    private val filter = if (half == 0) FloatArray(0) else table(rows, minOf(1.0, up.toDouble() / down), half)
     /** The end of what went in, before it a side of silence */
     private var kept = FloatArray(half * out.channels)
     /** Which frame that went in is the first of [kept] */
@@ -137,7 +144,8 @@ class MixChange(private val rate: Int, private val channels: Int, private val ou
         for (k in 0 until count) {
             val at = (this.made + k) * down
             val whole = Math.floorDiv(at, up.toLong())
-            val row = Math.floorMod(at, up.toLong()).toInt() * half * 2
+            val part = Math.floorMod(at, up.toLong())
+            val row = (if (rows == up) part else (part * rows + up / 2) / up).toInt() * half * 2
             val first = ((whole - half + 1 - keptAt) * n).toInt()
             for (o in 0 until n) {
                 var v = 0f
@@ -157,6 +165,9 @@ class MixChange(private val rate: Int, private val channels: Int, private val ou
 
     companion object {
         private const val HALF = 16
+        private const val ROWS = 2048
+        /** This much faster needs no wider filter */
+        private const val LITTLE = 0.01
         private const val KNEE = 26_000f
         private const val LOUDEST = 32_767f
         private const val SIDE = 0.707f
@@ -169,11 +180,11 @@ class MixChange(private val rate: Int, private val channels: Int, private val ou
             return (if (v < 0) -soft else soft).roundToInt().toShort()
         }
 
-        /** For each of [up] places between two frames, what the frames around it count for */
-        private fun table(up: Int, down: Int, half: Int): FloatArray {
-            val cut = 0.47 * minOf(1.0, up.toDouble() / down)
-            val made = FloatArray(up * half * 2)
-            for (p in 0 until up) {
+        /** For each of [up] places between two frames, and the next frame itself, what the frames around it count for */
+        private fun table(up: Int, reach: Double, half: Int): FloatArray {
+            val cut = 0.47 * reach
+            val made = FloatArray((up + 1) * half * 2)
+            for (p in 0..up) {
                 var sum = 0.0
                 for (t in 0 until half * 2) {
                     val x = t - half + 1 - p.toDouble() / up
@@ -226,8 +237,10 @@ class MixChange(private val rate: Int, private val channels: Int, private val ou
 interface MixDecoder : CastDecoder { fun release() }
 
 /**
- * Decodes a [BorrowTrack] beside the player, a little ahead of where the video is, on a thread of its own ([MixRing]). Times are
- * those of the copy's file, in frames of [shape]. [broken]: its decoder can't go on (called once, on its thread).
+ * Decodes a [BorrowTrack] beside the player, a little ahead of where the video is, on a thread of its own ([MixRing]). Times are the
+ * video's, without what the viewer moved it by, in frames of [shape]: what the file has is put where the video has it
+ * ([BorrowTrack.map]), piece by piece and at the video's speed. What isn't in any piece is left out, and where the video goes on
+ * without one is a [hole]. [broken]: its decoder can't go on (called once, on its thread).
  */
 @OptIn(UnstableApi::class)
 class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, private val broken: () -> Unit) {
@@ -252,7 +265,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
 
     val over: Boolean get() = closed
 
-    /** The last hole that was found since it began to read here, in frames of the file */
+    /** The last hole that was found since it began to read here, in frames */
     @Volatile private var hole = LongRange.EMPTY
 
     fun lacks(from: Long, to: Long): Boolean = hole.let { !it.isEmpty() && it.first < to && from <= it.last }
@@ -286,10 +299,17 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
         /** Where the track began to be read, and whether the mixer has come near there since: after a jump it still says the old place */
         private var asked = 0L
         private var met = false
+        private var map = BorrowMap.NONE
+        /** The one that [change] is for */
+        private var piece: BorrowMap.Piece? = null
+        /** What comes next follows on another piece */
+        private var splice = false
+        /** Where in the file the next piece begins, when that isn't yet */
+        private var skipUs = Long.MIN_VALUE
         private var change: MixChange? = null
         private var rate = 0
         private var channels = 0
-        /** Since [firstUs], [taken] frames went in; the next one that comes out goes to [next] */
+        /** Since [firstUs] of the file, [taken] frames went in; the next one that comes out goes to [next] */
         private var firstUs = 0L
         private var taken = 0L
         private var next = 0L
@@ -312,6 +332,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                 }
                 val now = track.turn
                 if (now != turn) begin(now, ring, shape)
+                else if (track.map !== map) { learn(track.map, ring, shape); continue }
                 val here = here(shape)
                 val lack = met && here > ring.to
                 val from = if (ring.holds(here)) here else ring.from
@@ -319,7 +340,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                 val s = synchronized(gate) {
                     if (closed) return
                     val anew = lack || ring.empty
-                    track.take(turn, if (anew) (here - shape.rate / 10) * 1_000_000 / shape.rate else Long.MIN_VALUE, going = !anew)
+                    track.take(turn, if (anew) map.toFile(shape.us(here - shape.rate / 10)) else skipUs, going = !anew)
                 }
                 if (s != null) {
                     ended = false
@@ -351,12 +372,34 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
             met = false
             ended = false
             decoder.reset()
-            change = null
+            map = track.map
+            rate = 0
+            piece = null
+            splice = false
+            skipUs = Long.MIN_VALUE
             slipped = 0
             held.clear()
-            hole = LongRange.EMPTY
             // (what's there goes on; the same sound read once more is passed over)
             if (!ring.holds(asked)) ring.restart(0)
+            // (it's known at once that nothing comes there)
+            val at = shape.us(asked)
+            hole = if (map.known(at)) LongRange.EMPTY else map.piece(map.toFile(at))?.let { asked until shape.frames(it.fromUs) } ?: LongRange.EMPTY
+        }
+
+        /** More is known of how the file goes with the video. Where that says the same for what's here, it isn't noticed. */
+        private fun learn(new: BorrowMap, ring: MixRing, shape: MixShape) {
+            val old = map
+            fun same(from: Long, to: Long) = new.same(old, shape.us(from), shape.us(to))
+            val stays = ring.empty || same(ring.from, ring.to)
+            if (!stays) ring.restart(0)
+            else if (hole.isEmpty() || same(hole.first, hole.last + 1)) {
+                map = new
+                piece = piece?.let { was ->
+                    new.piece(firstUs + taken * 1_000_000 / rate)?.takeIf { it.laterUs == was.laterUs && new.num == old.num && new.den == old.den }
+                }
+                return
+            }
+            synchronized(gate) { if (!closed) track.again() }
         }
 
         private fun drain(ring: MixRing, shape: MixShape) {
@@ -365,9 +408,9 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
 
         private fun add(pcm: CastPcm, ring: MixRing, shape: MixShape) {
             if (pcm.channels < 1 || pcm.rate < 1 || pcm.samples.isEmpty()) return
-            if (change == null || rate != pcm.rate || channels != pcm.channels) {
+            if (rate == 0 || rate != pcm.rate || channels != pcm.channels) {
                 release(ring, shape)
-                start(pcm, shape)
+                start(pcm)
                 return put(pcm, ring, shape)
             }
             // (files round their times, so it goes by counting: `place`, `torn` and `placed` in the proof)
@@ -378,7 +421,7 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                 val all = held + pcm
                 held.clear()
                 slipped = 0
-                start(all.first(), shape)
+                start(all.first())
                 put(all.first(), ring, shape)
                 for (i in 1 until all.size) add(all[i], ring, shape)
             } else if (slipped > 0) held += pcm
@@ -396,18 +439,51 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
         }
 
         /** From [pcm] on it's counted anew */
-        private fun start(pcm: CastPcm, shape: MixShape) {
+        private fun start(pcm: CastPcm) {
             rate = pcm.rate
             channels = pcm.channels
-            change = MixChange(rate, channels, shape)
             firstUs = pcm.timeUs
             taken = 0
-            next = shape.frames(pcm.timeUs)
+            piece = null
         }
 
+        /** Each part of it to where the video has it */
         private fun put(pcm: CastPcm, ring: MixRing, shape: MixShape) {
-            val more = change!!.put(pcm.samples)
-            taken += pcm.samples.size / pcm.channels
+            val frames = pcm.samples.size / channels
+            var at = 0
+            while (at < frames) {
+                val us = firstUs + (taken + at) * 1_000_000 / rate
+                val here = map.piece(us)
+                val next = if (here == null) map.next(us) else null
+                val end = if (here != null) map.fileTo(here) else next?.let(map::fileFrom) ?: Long.MAX_VALUE
+                // (as many as begin before that)
+                val till = if (end - us > (frames - at + 1L) * 1_000_000 / rate) frames
+                    else (Math.floorDiv((end - firstUs) * rate + 999_999, 1_000_000L) - taken).coerceIn(at + 1L, frames.toLong()).toInt()
+                if (here == null) {
+                    if (piece != null) splice = true
+                    piece = null
+                    skipUs = if (next == null) Long.MIN_VALUE else end
+                    if (next != null) {
+                        val from = if (ring.empty) asked else ring.to
+                        val to = shape.frames(next.fromUs)
+                        if (!BorrowMixRules.silent(shape.rate, to - from)) hole = from until to
+                    }
+                } else {
+                    if (here !== piece) {
+                        if (piece != null) splice = true
+                        piece = here
+                        skipUs = Long.MIN_VALUE
+                        change = MixChange(rate, channels, shape, map.num, map.den)
+                        this.next = shape.frames(map.toVideo(here, us))
+                    }
+                    lay(change!!.put(if (at == 0 && till == frames) pcm.samples else pcm.samples.copyOfRange(at * channels, till * channels)), ring, shape)
+                }
+                at = till
+            }
+            taken += frames
+        }
+
+        private fun lay(more: ShortArray, ring: MixRing, shape: MixShape) {
             val frames = more.size / shape.channels
             if (frames == 0) return
             if (ring.empty) {
@@ -417,20 +493,21 @@ class BorrowDonor(val track: BorrowTrack, private val make: () -> MixDecoder, pr
                 ring.restart(if (soon) asked else next)
             }
             val gap = next - ring.to
+            val soft = shape.rate * BorrowMixRules.SOFT_MS / 1000
             if (gap > 0 && !BorrowMixRules.silent(shape.rate, gap)) {
                 // (the copy has nothing there: the video's own is heard until it does. First the mixer has to be through with what's here.)
                 hole = ring.to until next
                 while (!closed && track.turn == turn && this@BorrowDonor.shape == shape && here(shape) < ring.to) rest()
                 ring.restart(next)
-            } else if (gap > 0) {
-                val soft = shape.rate * BorrowMixRules.SOFT_MS / 1000
-                // (times that are rounded leave a few frames, which nobody hears)
-                if (gap > soft) {
+            } else {
+                // (times that are rounded leave a few frames, which nobody hears. Another place in the copy would click.)
+                if (gap > soft || splice && gap > -soft) {
                     ring.soften(soft)
                     rise(more, shape.channels, soft)
                 }
-                ring.add(null, 0, gap.toInt())
+                if (gap > 0) ring.add(null, 0, gap.toInt())
             }
+            splice = false
             val skip = (ring.to - next).coerceIn(0, frames.toLong()).toInt()
             ring.add(more, skip, frames - skip)
             next += frames
