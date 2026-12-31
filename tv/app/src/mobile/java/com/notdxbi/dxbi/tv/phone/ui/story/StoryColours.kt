@@ -12,40 +12,45 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
-// The colours of a slide about one title, or one person, come from the artwork. A slide keeps how light and how strong each of
-// its own colours is (in OKLCH, where that is what the eye sees) and takes only the hue, so what can be read on it stays so.
+// The colours of a slide about one title, or one person, come from the artwork. The ground is a calm one, so the artwork stays the
+// strongest thing on the slide; the headline's colour is the picture's other colour. Lightness and strength (in OKLCH, where that is
+// what the eye sees) are always the same, so what can be read in one hue can be read in all.
 
-/** The two strongest hues of a picture, in degrees. A picture of one colour has it twice */
-internal data class StoryHues(val main: Float, val second: Float) {
-    fun turned() = StoryHues(second, main)
+/** The two hues of a picture, in degrees: one for the ground and one for the headline. A picture of one colour has it twice */
+internal data class StoryHues(val ground: Float, val accent: Float) {
+    fun turned() = StoryHues(accent, ground)
 }
 
 /** What a slide takes from the artwork, and whether its ground is a light one */
-internal data class StoryLook(val hues: StoryHues, val light: Boolean)
-
-/** The colours of a slide in that look: what was light on a dark ground gets dark on a light one, and the other way around */
-internal fun StoryInk.hued(hues: StoryHues, light: Boolean): StoryInk {
-    val own = Oklch.of(ground)
-    val same = light == own.l > LIGHT
-    val under = when {
-        !same -> if (light) Oklch(.85f, .16f, hues.main) else Oklch(.36f, .13f, hues.main)
-        light -> own.copy(l = min(own.l, .87f), c = max(own.c, .11f), h = hues.main)
-        else -> own.copy(h = hues.main)
-    }.color()
-    fun over(color: Int, hue: Float, least: Double): Int {
-        val was = Oklch.of(color)
-        var now = if (same) was.copy(h = hue) else was.copy(l = if (light) .47f else .85f, h = hue)
+internal data class StoryLook(val hues: StoryHues, val light: Boolean) {
+    val ink: StoryInk by lazy {
+        val ground = when {
+            light -> Oklch(.915f, if (brown(hues.ground)) .038f else .03f, hues.ground)
+            brown(hues.ground) -> Oklch(.26f, .03f, hues.ground)
+            else -> Oklch(.3f, .05f, hues.ground)
+        }.color()
         // (the same lightness isn't quite the same contrast in every hue)
-        while (storyContrast(now.color(), under) < least && now.l in .06f..<.98f) now = now.copy(l = now.l + if (light) -.02f else .02f)
-        return now.color()
+        var accent = if (light) Oklch(.48f, .125f, whenDark(hues.accent)) else Oklch(.83f, .105f, whenLight(hues.accent))
+        while (storyContrast(accent.color(), ground) < 4.0 && accent.l in .1f..<.98f) accent = accent.copy(l = accent.l + if (light) -.02f else .02f)
+        val key = accent.color()
+        StoryInk(ground, if (light) Oklch(.21f, .03f, hues.ground).color() else CREAM, key, key)
     }
-    // (a yellow dark enough for a light ground is brown)
-    val accent = if (light && hues.second in YELLOW_FROM..YELLOW_TO) hues.main else hues.second
-    return StoryInk(under, if (light) over(DARK, hues.main, 9.0) else if (same) text else CREAM, over(key, accent, 3.4), over(gold, accent, 1.8))
 }
 
-/** [color] in the hue of the artwork, as light and as strong as it was */
-internal fun Int.hued(hue: Float?): Int = if (hue == null) this else Oklch.of(this).copy(h = hue).color()
+/** A dark yellow is brown and a dark lime is olive: next to artwork they look like mud, so they go to rust and to green */
+private fun whenDark(hue: Float) = when (hue) {
+    in 45f..<105f -> 45f
+    in 105f..<145f -> 150f
+    else -> hue
+}
+
+/** A light orange is salmon: gold is what it looks like in a film */
+private fun whenLight(hue: Float) = if (hue in 30f..75f) 75f else hue
+
+private fun brown(hue: Float) = hue in 15f..140f
+
+/** [color] in the hue of the artwork: as light as it was, and calm */
+internal fun Int.hued(hue: Float?): Int = if (hue == null) this else Oklch.of(this).let { it.copy(c = min(it.c, .06f), h = hue) }.color()
 
 /**
  * The slides that take theirs from the artwork, with the titles it can come from. The others are about the whole year and keep
@@ -63,30 +68,36 @@ internal fun storyArtwork(slide: StorySlide): List<StatsTitle> = when (slide) {
 }
 
 /**
- * The look of each slide: of its titles the first whose colour isn't the one beside it, else that artwork's other colour. When
- * there is no other, the ground is dark beside a light one and light beside a dark one, so two slides in a row never look the
- * same. A yellow is always light: a dark one is only mud. One without a colour (black and white, or it didn't load) isn't here.
+ * The look of each slide: of its titles' colours the ones that differ most from the slides beside it. Light and dark take turns, a
+ * dark ground is brown only when there's nothing else, and the title a slide is about most goes first. A slide whose artwork has no
+ * colour (black and white, or it didn't load) isn't here.
  */
 internal fun storyLooks(slides: List<StorySlide>, of: (StatsTitle) -> StoryHues?): Map<StorySlide, StoryLook> {
     val all = LinkedHashMap<StorySlide, StoryLook>()
-    var before: Ground? = null
+    val before = ArrayList<Ground>()
     slides.forEachIndexed { i, slide ->
         val found = storyArtwork(slide).mapNotNull(of)
-        val after = slides.getOrNull(i + 1)?.takeIf { storyArtwork(it).isEmpty() }?.let(::ownGround)
-        val beside = listOfNotNull(before, after)
-        fun fits(hues: StoryHues) = beside.none { apart(hues.main, it.hue) < NEAR }
-        val hues = found.firstOrNull(::fits) ?: found.map { it.turned() }.firstOrNull(::fits) ?: found.firstOrNull()
-        before = if (hues == null) ownGround(slide) else {
-            val same = beside.firstOrNull { apart(hues.main, it.hue) < NEAR }
-            val light = hues.main in YELLOW_FROM..YELLOW_TO || (if (same != null) !same.light else ownGround(slide).light)
-            all[slide] = StoryLook(hues, light)
-            Ground(hues.main, light)
+        val after = slides.getOrNull(i + 1)?.takeIf { storyArtwork(it).isEmpty() && it !is StorySlide.End }?.let(::ownGround)
+        fun fits(look: StoryLook): Float {
+            val here = Ground(look.hues.ground, look.light)
+            return here.from(before.lastOrNull()) + here.from(after) + before.getOrNull(i - 2).let { if (it == null) 0f else apart(here.hue, it.hue) * .5f } -
+                (if (!look.light && brown(here.hue)) 1.1f else 0f) - found.indexOfFirst { it == look.hues || it.turned() == look.hues } * .03f
         }
+        // (a change of mind goes from dark to light by itself)
+        val lights = if (slide is StorySlide.Changed) listOf(true) else listOf(ownGround(slide).light, !ownGround(slide).light)
+        val look = found.flatMap { listOf(it, it.turned()) }.flatMap { hues -> lights.map { StoryLook(hues, it) } }.maxByOrNull(::fits)
+        if (look != null) all[slide] = look
+        before += if (look == null) ownGround(slide) else Ground(look.hues.ground, look.light)
     }
     return all
 }
 
-private class Ground(val hue: Float, val light: Boolean)
+private class Ground(val hue: Float, val light: Boolean) {
+    fun from(o: Ground?) = if (o == null) 0f else apart(hue, o.hue) + if (light != o.light) 1.2f else 0f
+}
+
+/** How different two grounds' hues are: 0 to 1 */
+private fun apart(a: Float, b: Float) = min(between(a, b), 60f) / 60f
 
 /** Without artwork, as the slides have it themselves (for ChangedArt: what it turns into) */
 private fun ownGround(slide: StorySlide) = when (slide) {
@@ -105,37 +116,53 @@ private fun ownGround(slide: StorySlide) = when (slide) {
     is StorySlide.End -> Ground(286f, false)
 }
 
-/** The strongest hues of a picture's [dots] (ARGB). null: it has no colour to speak of */
+/**
+ * The two hues of a picture's [dots] (ARGB): its strongest colour, and the one there is most of beside that. The cooler of the two is
+ * for the ground, as in most posters. null: it has no colour to speak of
+ */
 internal fun pictureHues(dots: IntArray): StoryHues? {
-    val weight = FloatArray(BINS)
-    val x = FloatArray(BINS)
-    val y = FloatArray(BINS)
-    var strong = 0
+    val strong = Hues()
+    val most = Hues()
     val every = max(1, dots.size / 6_000)
     var seen = 0
     for (i in dots.indices step every) {
         if (dots[i] ushr 24 < 128) continue
         seen++
         val dot = Oklch.of(dots[i])
-        if (dot.c < .045f || dot.l !in .16f..<.97f) continue
-        strong++
-        // (skin is in most posters: a colour counts for how strong it is, more than for how much there is of it)
-        val w = dot.c * dot.c * dot.c
-        val bin = (dot.h / 360f * BINS).toInt().coerceIn(0, BINS - 1)
+        if (dot.c < .02f || dot.l !in .12f..<.97f) continue
+        most.add(dot.h, dot.c)
+        // (skin is in most posters: here a colour counts for how strong it is, more than for how much there is of it)
+        if (dot.c >= .045f && dot.l > .16f) strong.add(dot.h, dot.c * dot.c * dot.c)
+    }
+    if (seen == 0 || strong.count < seen * .03f) return null
+    val one = strong.top { true } ?: return null
+    val other = most.top { between(it, one) >= 45f }?.takeIf { most.around(it) >= most.all * .1f } ?: one
+    return if (between(other, WARM) > between(one, WARM)) StoryHues(other, one) else StoryHues(one, other)
+}
+
+/** How much there is of each hue, in steps of 15 degrees */
+private class Hues {
+    private val weight = FloatArray(BINS)
+    private val x = FloatArray(BINS)
+    private val y = FloatArray(BINS)
+    var count = 0
+        private set
+    val all get() = weight.sum()
+
+    fun add(hue: Float, w: Float) {
+        val bin = bin(hue)
+        count++
         weight[bin] += w
-        x[bin] += w * cos(dot.h.rad)
-        y[bin] += w * sin(dot.h.rad)
+        x[bin] += w * cos(hue.rad)
+        y[bin] += w * sin(hue.rad)
     }
-    if (seen == 0 || strong < seen * .03f) return null
-    fun around(bin: Int) = weight[(bin + BINS - 1) % BINS] * .5f + weight[bin] + weight[(bin + 1) % BINS] * .5f
-    fun hue(bin: Int): Float {
-        val near = listOf((bin + BINS - 1) % BINS, bin, (bin + 1) % BINS)
-        return atan2(near.sumOf { y[it].toDouble() }, near.sumOf { x[it].toDouble() }).toFloat().deg
-    }
-    val first = weight.indices.maxBy(::around)
-    val main = hue(first)
-    val other = weight.indices.filter { weight[it] > 0f && apart(hue(it), main) >= NEAR * 1.5f }.maxByOrNull(::around)
-    return StoryHues(main, if (other != null && around(other) > around(first) * .08f) hue(other) else main)
+
+    private fun bin(hue: Float) = (hue / 360f * BINS).toInt().coerceIn(0, BINS - 1)
+    private fun near(bin: Int) = listOf((bin + BINS - 1) % BINS, bin, (bin + 1) % BINS)
+    private fun around(bin: Int) = near(bin).let { (a, b, c) -> weight[a] * .5f + weight[b] + weight[c] * .5f }
+    private fun hue(bin: Int) = near(bin).let { all -> atan2(all.sumOf { y[it].toDouble() }, all.sumOf { x[it].toDouble() }).toFloat().deg }
+    fun around(hue: Float) = around(bin(hue))
+    fun top(fits: (Float) -> Boolean): Float? = weight.indices.filter { weight[it] > 0f && fits(hue(it)) }.maxByOrNull(::around)?.let(::hue)
 }
 
 /** Björn Ottosson's Oklab, as lightness, strength and hue */
@@ -185,12 +212,8 @@ internal data class Oklch(val l: Float, val c: Float, val h: Float) {
 private val Float.rad get() = this * PI_F / 180f
 private val Float.deg get() = (this * 180f / PI_F).let { if (it < 0f) it + 360f else it }
 /** Between two hues, the short way around */
-private fun apart(a: Float, b: Float) = (abs(a - b) % 360f).let { min(it, 360f - it) }
+private fun between(a: Float, b: Float) = (abs(a - b) % 360f).let { min(it, 360f - it) }
 
 private const val BINS = 24
-/** Closer than this two hues are the same colour */
-private const val NEAR = 28f
-/** A ground lighter than this has dark words */
-private const val LIGHT = .65f
-private const val YELLOW_FROM = 68f
-private const val YELLOW_TO = 122f
+/** The middle of the warm hues */
+private const val WARM = 55f

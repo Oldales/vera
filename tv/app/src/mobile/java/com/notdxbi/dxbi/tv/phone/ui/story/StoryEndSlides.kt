@@ -21,10 +21,10 @@ import kotlin.math.sin
 
 // The other seven: the genres, the oldest film, a changed mind, the show that was left, the actor, the director, and the end.
 
-private const val NAVY = 0xFF0B1B33.toInt()
+private const val NAVY = 0xFF0F1B2E.toInt()
 
 /** The genres race through the year, a title's picture for every hour of it; then the first opens up and its titles come by */
-internal class GenresArt(parts: StoryParts, slide: StorySlide.Genres) : StoryArt(parts, slide, StoryInk(0xFFA9D6FF.toInt(), NAVY, RED, RED)) {
+internal class GenresArt(parts: StoryParts, slide: StorySlide.Genres) : StoryArt(parts, slide, StoryInk(0xFFBFD9F1.toInt(), NAVY, RED, RED)) {
     /** [seen]: of the year's time gone by, how much was this title, in [STEPS] steps */
     private class Seen(val pic: StoryPic?, val seen: FloatArray, val blocks: Int)
     private class Lane(val name: String, val titles: List<Seen>, val all: FloatArray, val hours: Float) {
@@ -202,7 +202,7 @@ internal class GenresArt(parts: StoryParts, slide: StorySlide.Genres) : StoryArt
     ) { if (it < opens + 400f) -.7f to -1f + race(it) * .5f else if (it < opens + 4600f) -.5f to -1f else null }
 
     private companion object {
-        const val RED = 0xFFB8230A.toInt()
+        const val RED = 0xFFAA3A29.toInt()
         const val STEPS = 300
         const val MOST = 24
         const val TOP = 262f
@@ -211,7 +211,7 @@ internal class GenresArt(parts: StoryParts, slide: StorySlide.Genres) : StoryArt
 }
 
 /** Back in time: the figures count down through a film of each year, and the last one fills up to its poster */
-internal class OldestArt(parts: StoryParts, slide: StorySlide.Oldest) : StoryArt(parts, slide, StoryInk(0xFF1B4DFF.toInt(), CREAM, GOLD, GOLD)) {
+internal class OldestArt(parts: StoryParts, slide: StorySlide.Oldest) : StoryArt(parts, slide, StoryInk(0xFF3B63C5.toInt(), CREAM, GOLD, GOLD)) {
     private val years: List<Int>
     private val frames: List<Frame?>
     private val figures: List<List<Brick>>
@@ -287,7 +287,7 @@ internal class OldestArt(parts: StoryParts, slide: StorySlide.Oldest) : StoryArt
     ) { if (it < full + 900f) -.75f to .9f else null }
 
     private companion object {
-        const val GOLD = 0xFFFFD84A.toInt()
+        const val GOLD = 0xFFF8D973.toInt()
         const val TOP = 290f
         const val HIGH = STORY_IN * 1.5f
         const val COUNTS = 850f
@@ -297,14 +297,14 @@ internal class OldestArt(parts: StoryParts, slide: StorySlide.Oldest) : StoryArt
 
 /** A change of mind: the title's own poster, and a thumb of blocks that turns over and brings its colours back, or takes them */
 internal class ChangedArt(parts: StoryParts, slide: StorySlide.Changed) :
-    StoryArt(parts, slide, StoryInk(0xFF17324F.toInt(), CREAM, 0xFFFFB52E.toInt(), 0xFFE9543A.toInt()), dark = true) {
+    StoryArt(parts, slide, StoryInk(0xFF233243.toInt(), CREAM, 0xFFE9BD7C.toInt(), 0xFFD9644F.toInt()), dark = true) {
     private val up = slide.liked
     private val turns = 1750f
     private val floods = turns + 330f
     private val small = parts.pics.poster(slide.title)
     private val large = parts.pics.large(slide.title)
     private val round = Path()
-    override val turned = inks(StoryInk(0xFFFFB52E.toInt(), DARK, 0xFFA3260A.toInt(), 0xFFE9543A.toInt()))
+    override val turned = inks(StoryInk(0xFFE9BD7C.toInt(), DARK, 0xFF973824.toInt(), 0xFFD9644F.toInt()))
     override val turnsAt = floods
     override val turnsX = X
     override val turnsY = Y
@@ -369,7 +369,7 @@ internal class ChangedArt(parts: StoryParts, slide: StorySlide.Changed) :
         val save = pen.c.save()
         pen.c.translate(STORY_SIDE + WIDE / 2 + 12f, 292f + WIDE * .75f + 10f + (1f - q) * 620f)
         pen.c.rotate((-.07f + (1f - q) * .3f + sin(shake * PI_F * 3) * .02f * (1f - shake)) * 180f / PI_F)
-        pen.rect(-WIDE / 2, -WIDE * .75f, WIDE, WIDE * 1.5f, 12f, grounds(0xFF0D2338.toInt()))
+        pen.rect(-WIDE / 2, -WIDE * .75f, WIDE, WIDE * 1.5f, 12f, grounds(0xFF122334.toInt()))
         for (pic in listOf(small.takeIf { pen.shown(large) < 1f }, large)) pen.picture(pic, -WIDE / 2, -WIDE * .75f, WIDE, WIDE * 1.5f, 12f, gray = gray)
         pen.c.restoreToCount(save)
     }
@@ -389,7 +389,7 @@ internal class ChangedArt(parts: StoryParts, slide: StorySlide.Changed) :
 }
 
 /** The show that was left: it plays until the last episode seen, then it's on pause, and Lumi waits */
-internal class LeftArt(parts: StoryParts, slide: StorySlide.Left) : StoryArt(parts, slide, StoryInk(0xFFC9E265.toInt(), 0xFF17200A.toInt(), RED, 0xFFE8892B.toInt())) {
+internal class LeftArt(parts: StoryParts, slide: StorySlide.Left) : StoryArt(parts, slide, StoryInk(0xFFCDDD98.toInt(), 0xFF181F0E.toInt(), RED, 0xFFDC904F.toInt())) {
     private val watched = slide.watched
     private val aired = slide.aired
     private val steps = min(aired, 40)
@@ -450,7 +450,7 @@ internal class LeftArt(parts: StoryParts, slide: StorySlide.Left) : StoryArt(par
         val save = pen.c.save()
         val h = HIGH * open
         pen.c.clipRect(left, TOP + (HIGH - h) / 2, left + wide, TOP + (HIGH + h) / 2)
-        pen.rect(left, TOP, wide, HIGH, 0f, grounds(0xFF28301A.toInt()))
+        pen.rect(left, TOP, wide, HIGH, 0f, grounds(0xFF292F1E.toInt()))
         pen.picture(pic, left, TOP, wide, HIGH, fx = min(t, stops) / stops * .62f + .25f)
         pen.rect(left, TOP, wide, HIGH, 0f, grounds(0xFF0C1008.toInt()), part(t, stops, 260f) * .42f)
         pen.c.restoreToCount(save)
@@ -471,7 +471,7 @@ internal class LeftArt(parts: StoryParts, slide: StorySlide.Left) : StoryArt(par
     override fun last(o: LumiNow, t: Float) = zzz(o, t, stops + 4700f, ink.text)
 
     private companion object {
-        const val RED = 0xFFB3123F.toInt()
+        const val RED = 0xFFA53246.toInt()
         const val TOP = 276f
         const val HIGH = 366f
         const val LINE = TOP + HIGH + 14f
@@ -479,7 +479,7 @@ internal class LeftArt(parts: StoryParts, slide: StorySlide.Left) : StoryArt(par
 }
 
 /** The actor seen the most: the portrait comes together out of the blocks, and their titles are dealt from behind it */
-internal class ActorArt(parts: StoryParts, slide: StorySlide.Actor) : StoryArt(parts, slide, StoryInk(0xFF08605E.toInt(), CREAM, YELLOW, YELLOW)) {
+internal class ActorArt(parts: StoryParts, slide: StorySlide.Actor) : StoryArt(parts, slide, StoryInk(0xFF355B5A.toInt(), CREAM, YELLOW, YELLOW)) {
     // (without a photo their first title is in its place)
     private val photo = parts.photos[slide.name]?.let(parts.pics::photo)
     private val titles = if (photo != null || slide.titles.size == 1) slide.titles else slide.titles.drop(1)
@@ -542,7 +542,7 @@ internal class ActorArt(parts: StoryParts, slide: StorySlide.Actor) : StoryArt(p
         pen.c.translate(206f + sin(an) * r, 760f - cos(an) * r)
         pen.c.rotate(an * 180f / PI_F)
         pen.c.scale(z, z)
-        pen.rect(-wide / 2, -h / 2, wide, h, 9f, grounds(0xFF0B7A77.toInt()))
+        pen.rect(-wide / 2, -h / 2, wide, h, 9f, grounds(0xFF317774.toInt()))
         pen.picture(cards[i], -wide / 2, -h / 2, wide, h, 9f)
         pen.edge(-wide / 2, -h / 2, wide, h, 9f, 1f)
         pen.c.restoreToCount(save)
@@ -567,7 +567,7 @@ internal class ActorArt(parts: StoryParts, slide: StorySlide.Actor) : StoryArt(p
 }
 
 /** Who made them: one face, and their films going round it */
-internal class DirectorArt(parts: StoryParts, slide: StorySlide.Director) : StoryArt(parts, slide, StoryInk(0xFF4A1D8C.toInt(), 0xFFF7EEFF.toInt(), PINK, PINK)) {
+internal class DirectorArt(parts: StoryParts, slide: StorySlide.Director) : StoryArt(parts, slide, StoryInk(0xFF44326E.toInt(), 0xFFF7EEFF.toInt(), PINK, PINK)) {
     private val name = slide.name
     private val photo = parts.photos[name]?.let(parts.pics::photo)
     private val count = slide.titles.size
@@ -624,7 +624,7 @@ internal class DirectorArt(parts: StoryParts, slide: StorySlide.Director) : Stor
         val p = back(part(t, 240f, 700f))
         if (p <= 0f) return
         val r = R * p
-        pen.circle(X, Y, r, if (photo == null) ink.key else grounds(0xFF38146D.toInt()))
+        pen.circle(X, Y, r, if (photo == null) ink.key else grounds(0xFF361E61.toInt()))
         if (photo == null) pen.label(StatsWords.initials(name), X, Y + 19f * p, 54f * p, ink.ground, title = true)
         else pen.picture(photo, X - r, Y - r, r * 2, r * 2, r, fx = .5f, fy = .12f)
     }
@@ -643,7 +643,7 @@ internal class DirectorArt(parts: StoryParts, slide: StorySlide.Director) : Stor
     }
 
     private companion object {
-        const val PINK = 0xFFFFB3E6.toInt()
+        const val PINK = 0xFFF6B9E1.toInt()
         const val X = 206f
         const val Y = 566f
         const val R = 76f
@@ -712,7 +712,7 @@ internal class EndArt(parts: StoryParts, slide: StorySlide.End) : StoryArt(parts
 
     private companion object {
         const val BLACK = 0xFF0C0C0E.toInt()
-        const val GOLD = 0xFFFFCB52.toInt()
+        const val GOLD = 0xFFF6CD74.toInt()
         const val WIDE = 104f
         const val HIGH = 156f
         const val GAP = 8f

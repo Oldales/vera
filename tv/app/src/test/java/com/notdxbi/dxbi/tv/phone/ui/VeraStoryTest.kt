@@ -114,7 +114,7 @@ class VeraStoryTest {
     }
 
     @Test
-    fun `every block has a play and every play a block, or a place in one`() {
+    fun `every block has a play and every play has a block or a place in one`() {
         for (plays in listOf(1, 12, 79, 80, 81, 130, 160, 161, 437, 3000)) {
             val all = year(plays)
             val blocks = StoryBlocks(all)

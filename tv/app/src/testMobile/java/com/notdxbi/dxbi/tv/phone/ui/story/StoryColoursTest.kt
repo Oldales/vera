@@ -10,24 +10,14 @@ import kotlin.math.abs
 import kotlin.math.min
 
 class StoryColoursTest {
-    private val grounds = listOf(
-        StoryInk(0xFFF3E7D3.toInt(), 0xFF1A1510.toInt(), 0xFFB8370F.toInt(), 0xFFE2571E.toInt()),
-        StoryInk(0xFFFF8FB8.toInt(), 0xFF2A0716.toInt(), 0xFFC4003F.toInt(), 0xFFC4003F.toInt()),
-        StoryInk(0xFF1B4DFF.toInt(), 0xFFFFF4E2.toInt(), 0xFFFFD84A.toInt(), 0xFFFFD84A.toInt()),
-        StoryInk(0xFF17324F.toInt(), 0xFFFFF4E2.toInt(), 0xFFFFB52E.toInt(), 0xFFE9543A.toInt()),
-        StoryInk(0xFFFFB52E.toInt(), 0xFF1D1505.toInt(), 0xFFA3260A.toInt(), 0xFFE9543A.toInt()),
-        StoryInk(0xFFC9E265.toInt(), 0xFF17200A.toInt(), 0xFFB3123F.toInt(), 0xFFE8892B.toInt()),
-        StoryInk(0xFF08605E.toInt(), 0xFFFFF4E2.toInt(), 0xFFFFC530.toInt(), 0xFFFFC530.toInt()),
-        StoryInk(0xFF4A1D8C.toInt(), 0xFFF7EEFF.toInt(), 0xFFFFB3E6.toInt(), 0xFFFFB3E6.toInt()),
-    )
-
     @Test
-    fun `whatever the artwork's colours are, every slide can be read`() {
-        for (own in grounds) for (main in 0 until 360 step 10) for (second in 0 until 360 step 30) for (light in listOf(true, false)) {
-            val ink = own.hued(StoryHues(main.toFloat(), second.toFloat()), light)
-            val where = "${Integer.toHexString(own.ground)} in $main and $second, light $light"
-            assertTrue("$where: the words", storyContrast(ink.text, ink.ground) >= 4.5)
-            assertTrue("$where: the headline's colour", storyContrast(ink.key, ink.ground) >= 3.0)
+    fun `whatever the artwork's colours are, every slide can be read and none is loud`() {
+        for (ground in 0 until 360 step 5) for (accent in 0 until 360 step 15) for (light in listOf(true, false)) {
+            val ink = StoryLook(StoryHues(ground.toFloat(), accent.toFloat()), light).ink
+            val where = "$ground and $accent, light $light"
+            assertTrue("$where: the words", storyContrast(ink.text, ink.ground) >= 9)
+            assertTrue("$where: the headline's colour", storyContrast(ink.key, ink.ground) >= 4)
+            assertTrue("$where: the ground is calm", Oklch.of(ink.ground).c < .055f)
         }
     }
 
@@ -40,36 +30,42 @@ class StoryColoursTest {
     }
 
     @Test
-    fun `a picture's hues are its strongest colours, not the ones there is most of`() {
+    fun `a picture gives its strongest colour and the one there is most of beside it`() {
         val skin = 0xFFC9A28C.toInt()
-        val blue = 0xFF1B4DFF.toInt()
+        val teal = 0xFF123A44.toInt()
         val red = 0xFFD42D10.toInt()
-        val hues = pictureHues(IntArray(1000) { if (it % 10 < 7) skin else if (it % 10 < 9) blue else red })!!
-        assertTrue("$hues", far(hues.main, Oklch.of(blue).h) < 12 && far(hues.second, Oklch.of(red).h) < 12)
+        val hues = pictureHues(IntArray(1000) { if (it % 10 < 2) skin else if (it % 10 < 9) teal else red })!!
+        assertTrue("the cool one is the ground: $hues", far(hues.ground, Oklch.of(teal).h) < 12 && far(hues.accent, Oklch.of(red).h) < 20)
         assertNull("black and white", pictureHues(IntArray(1000) { val v = it % 256; 0xFF000000.toInt() or (v shl 16) or (v shl 8) or v }))
         assertNull("nothing there", pictureHues(IntArray(0)))
         assertNull("all clear", pictureHues(IntArray(100)))
-        pictureHues(IntArray(500) { blue })!!.let { assertEquals("one colour is both", it.main, it.second, 0f) }
+        pictureHues(IntArray(500) { red })!!.let { assertEquals("one colour is both", it.ground, it.accent, 0f) }
     }
 
     private val a = StatsTitle("a", "series", "A")
     private val b = StatsTitle("b", "movie", "B")
+    private val c = StatsTitle("c", "movie", "C")
+
+    private fun looks(slides: List<StorySlide>, vararg of: Pair<StatsTitle, StoryHues>) = storyLooks(slides) { of.toMap()[it] }
 
     @Test
-    fun `two slides in a row never look the same`() {
-        fun looks(slides: List<StorySlide>, vararg of: Pair<StatsTitle, StoryHues>) = storyLooks(slides) { of.toMap()[it] }
+    fun `light and dark take turns`() {
+        val slides = listOf(StorySlide.Top(a, 5, 100), StorySlide.Oldest(b, 1990), StorySlide.Changed(c, true), StorySlide.Actor("A", 2, 10, listOf(a, b)))
+        for (x in 0 until 360 step 30) for (y in 0 until 360 step 30) {
+            val all = looks(slides, a to StoryHues(x.toFloat(), y.toFloat()), b to StoryHues(220f, 60f), c to StoryHues(y.toFloat(), y.toFloat()))
+            assertEquals("$x and $y", listOf(true, false, true, false), slides.map { all[it]!!.light })
+        }
+    }
+
+    @Test
+    fun `slides beside each other differ, and a dark one isn't brown`() {
         val top = StorySlide.Top(a, 5, 100)
         val oldest = StorySlide.Oldest(b, 1990)
-        val changed = StorySlide.Changed(b, true)
-        val both = looks(listOf(top, oldest), a to StoryHues(20f, 200f), b to StoryHues(25f, 140f))
-        assertEquals("the artwork's other colour", StoryHues(140f, 25f), both[oldest]!!.hues)
-        val one = looks(listOf(oldest, changed), b to StoryHues(20f, 20f))
-        assertTrue("only one colour: light beside dark", !one[oldest]!!.light && one[changed]!!.light)
-        val blue = looks(listOf(top, StorySlide.Genres(emptyList())), a to StoryHues(240f, 240f))
-        assertTrue("the light blue genres come next", !blue[top]!!.light)
-        assertTrue("a yellow is never dark", looks(listOf(oldest), b to StoryHues(95f, 95f))[oldest]!!.light)
+        val two = looks(listOf(top, oldest), a to StoryHues(220f, 60f), b to StoryHues(200f, 40f))
+        assertEquals("the cool one, though the one before could be it too", 200f, two[oldest]!!.hues.ground)
+        assertEquals("a light slide before the light blue genres takes the warm one", 60f, looks(listOf(oldest, top, StorySlide.Genres(emptyList())), a to StoryHues(240f, 60f), b to StoryHues(200f, 200f))[top]!!.hues.ground)
         val people = StorySlide.Director("D", 3, listOf(a, b))
-        assertEquals("another of their films", 200f, looks(listOf(oldest, people), a to StoryHues(200f, 90f), b to StoryHues(20f, 20f))[people]!!.hues.main)
+        assertEquals("another of their films", 300f, looks(listOf(oldest, people), a to StoryHues(300f, 300f), b to StoryHues(200f, 200f))[people]!!.hues.ground)
         assertTrue("no artwork: the slide's own", looks(listOf(top, oldest)).isEmpty())
     }
 

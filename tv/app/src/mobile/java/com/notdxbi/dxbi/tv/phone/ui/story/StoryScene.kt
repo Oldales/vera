@@ -63,7 +63,7 @@ internal class StoryInk(val ground: Int, val text: Int, val key: Int, val gold: 
  */
 internal abstract class StoryArt(val parts: StoryParts, val slide: StorySlide, own: StoryInk, dark: Boolean = false) {
     private val look = parts.looks[slide]
-    val ink: StoryInk = if (look == null) own else own.hued(look.hues, look.light && !dark)
+    val ink: StoryInk = if (look == null) own else if (dark) look.copy(light = false).ink else look.ink
     protected val pen get() = parts.pen
     protected val n get() = parts.n
     abstract val set: List<Block>
@@ -93,11 +93,10 @@ internal abstract class StoryArt(val parts: StoryParts, val slide: StorySlide, o
     /** Round corners around all blocks: left, top, right, bottom, radius */
     open fun clip(t: Float): FloatArray? = null
 
-    /** A colour that belongs to the ground, and one that belongs to the key */
-    protected fun grounds(color: Int) = color.hued(look?.hues?.main)
-    protected fun keys(color: Int) = color.hued(look?.hues?.second)
+    /** A colour that belongs to the ground */
+    protected fun grounds(color: Int) = color.hued(look?.hues?.ground)
     /** (a second ground is always a light one) */
-    protected fun inks(own: StoryInk) = if (look == null) own else own.hued(look.hues, light = true)
+    protected fun inks(own: StoryInk) = look?.ink ?: own
 
     protected fun words(size: Float = 48f, logo: StoryPic? = null, logoSize: LogoSize? = null, top: Float = 80f, countAt: Float = 0f, countMs: Float = 1f) =
         StoryText(parts.say(slide), pen, size, top, parts.grow, ink.text, ink.ground, logo, logoSize, countAt, countMs)

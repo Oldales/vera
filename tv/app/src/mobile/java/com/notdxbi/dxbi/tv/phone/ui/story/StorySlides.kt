@@ -21,7 +21,7 @@ import kotlin.math.sin
 // approved mockup's (round 6). What follows from the year's own numbers is worked out here, so any year fits.
 
 internal const val CREAM = 0xFFFFF4E2.toInt()
-internal const val YELLOW = 0xFFFFC530.toInt()
+internal const val YELLOW = 0xFFF2CD80.toInt()
 internal const val DARK = 0xFF1D1505.toInt()
 
 internal fun storyArt(parts: StoryParts, slide: StorySlide): StoryArt = slide.let {
@@ -47,7 +47,7 @@ private fun StoryParts.frame(title: StatsTitle?, w: Float, h: Float): Frame =
     if (title != null && w > 100f && w / h > 1.05f) Frame(pics.wide(title), w, h, .5f, .35f) else Frame(pics.poster(title), w, h, .5f, .22f)
 
 /** The year in figures. Lumi lands on them, and from there every block turns over to what it was */
-private class YearArt(parts: StoryParts, slide: StorySlide) : StoryArt(parts, slide, StoryInk(0xFFD42D10.toInt(), CREAM, 0xFFFFCB52.toInt(), 0xFFFFCB52.toInt())) {
+private class YearArt(parts: StoryParts, slide: StorySlide) : StoryArt(parts, slide, StoryInk(0xFFBC4833.toInt(), CREAM, 0xFFF6CD74.toInt(), 0xFFF6CD74.toInt())) {
     private val land = 1330f
     private val lumiX = 350f
     override val text = words()
@@ -70,7 +70,7 @@ private class YearArt(parts: StoryParts, slide: StorySlide) : StoryArt(parts, sl
         set = List(n) { i ->
             val (frame, x0, y0) = frames.getValue(i)
             at[i]!!.run {
-                box(x + 1f, y + 1f, w - 2f, h - 2f, if (parts.film(i)) 0xFFFFCB52.toInt() else if (hash(i + 5) < .22f) 0xFFFFDDBB.toInt() else CREAM)
+                box(x + 1f, y + 1f, w - 2f, h - 2f, if (parts.film(i)) 0xFFF6CD74.toInt() else if (hash(i + 5) < .22f) 0xFFFADEC3.toInt() else CREAM)
                     .cut(frame, x - x0, y - y0, w, h)
             }
         }
@@ -91,7 +91,7 @@ private class YearArt(parts: StoryParts, slide: StorySlide) : StoryArt(parts, sl
 }
 
 /** All of it back to back: a strip is a day of January, and the days after it */
-private class HoursArt(parts: StoryParts, slide: StorySlide.Hours) : StoryArt(parts, slide, StoryInk(YELLOW, DARK, 0xFFC22A0C.toInt(), 0xFFD93414.toInt())) {
+private class HoursArt(parts: StoryParts, slide: StorySlide.Hours) : StoryArt(parts, slide, StoryInk(YELLOW, DARK, 0xFFB3412C.toInt(), 0xFFC94C34.toInt())) {
     private val starts = 850f
     private val lasts = 2800f
     private val from = FloatArray(n)
@@ -136,7 +136,7 @@ private class HoursArt(parts: StoryParts, slide: StorySlide.Hours) : StoryArt(pa
             val x0 = max(from[i], r * 24f)
             val x1 = min(from[i] + long[i], r * 24f + 24f)
             val left = STORY_SIDE + wide(x0 - r * 24f)
-            return box(left + min(.8f, wide(x1 - x0) * .2f), rowY(r), max(1f, wide(x1 - x0) - 1.6f), high, 0xFFE3A814.toInt(), 2.5f)
+            return box(left + min(.8f, wide(x1 - x0) * .2f), rowY(r), max(1f, wide(x1 - x0) - 1.6f), high, 0xFFD2AD67.toInt(), 2.5f)
                 .cut(parts.frame(parts.titles[i], max(wide(z - a), 6f), high), wide(x0 - a), 0f, wide(x1 - x0), high)
         }
         set = List(n) { i ->
@@ -201,7 +201,7 @@ private class HoursArt(parts: StoryParts, slide: StorySlide.Hours) : StoryArt(pa
 private fun weekday(ms: Long): Int = (java.util.Calendar.getInstance().apply { timeInMillis = ms }.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
 
 /** The week: films drop onto their day, then the towers open into their posters */
-private class WeekArt(parts: StoryParts, slide: StorySlide.Week) : StoryArt(parts, slide, StoryInk(0xFF0A4A37.toInt(), CREAM, YELLOW, 0xFFFF9A52.toInt())) {
+private class WeekArt(parts: StoryParts, slide: StorySlide.Week) : StoryArt(parts, slide, StoryInk(0xFF1C4839.toInt(), CREAM, YELLOW, 0xFFF2A16B.toInt())) {
     private class Place(val x: Float, val y: Float, val towerX: Float, val towerY: Float, val turn: Int, val drop: Int)
 
     private val best = slide.weekday
@@ -288,12 +288,12 @@ private class WeekArt(parts: StoryParts, slide: StorySlide.Week) : StoryArt(part
 
     private companion object {
         const val FOOT = 806f
-        const val GREEN = 0xFF5FB893.toInt()
+        const val GREEN = 0xFF71B496.toInt()
     }
 }
 
 /** The day as a clock: a mark goes round, and everything that was started shoots out where it passes */
-private class ClockArt(parts: StoryParts, slide: StorySlide.Clock) : StoryArt(parts, slide, StoryInk(0xFF10142E.toInt(), CREAM, ORANGE, 0xFFFFC46B.toInt())) {
+private class ClockArt(parts: StoryParts, slide: StorySlide.Clock) : StoryArt(parts, slide, StoryInk(0xFF11152A.toInt(), CREAM, ORANGE, 0xFFF6C783.toInt())) {
     private val best = slide.hour
     private val starts = 520f
     private val lasts = 1700f
@@ -345,11 +345,11 @@ private class ClockArt(parts: StoryParts, slide: StorySlide.Clock) : StoryArt(pa
         b.w = mix(3f, b.w, unit(q))
         b.h = mix(min(3f, b.h), b.h, unit(q))
         b.a = unit(q * 3f)
-        if (slot[i] / 2 != best) b.color = mixColor(b.color, 0xFF4A5496.toInt(), part(t, starts + lasts + 500f, 600f))
+        if (slot[i] / 2 != best) b.color = mixColor(b.color, 0xFF4D568B.toInt(), part(t, starts + lasts + 500f, 600f))
     }
 
     override fun over(t: Float, a: Float) {
-        pen.circle(X, Y, R1, 0xFF1B2148.toInt(), a)
+        pen.circle(X, Y, R1, 0xFF1D2241.toInt(), a)
         val now = shows.indexOfLast { it.second <= t }
         for (k in max(0, now - 1)..now) shows[k].let { (pic, from) -> pen.picture(pic, X - R1, Y - R1, R1 * 2, R1 * 2, R1, .5f, .3f, a * part(t, from, 240f)) }
         for (i in 0 until 24) if (i % 6 != 0) tick(i / 12f * PI_F, 116f, 121f, 2f, CREAM, a * .4f)
@@ -379,12 +379,12 @@ private class ClockArt(parts: StoryParts, slide: StorySlide.Clock) : StoryArt(pa
         const val Y = 652f
         const val R1 = 104f
         const val R0 = 132f
-        const val ORANGE = 0xFFFFA53D.toInt()
+        const val ORANGE = 0xFFF3AB60.toInt()
     }
 }
 
 /** Number one: every episode shows its own picture, then they turn over together into the poster */
-private class TopArt(parts: StoryParts, slide: StorySlide.Top) : StoryArt(parts, slide, StoryInk(0xFFF3E7D3.toInt(), 0xFF1A1510.toInt(), 0xFFB8370F.toInt(), 0xFFE2571E.toInt())) {
+private class TopArt(parts: StoryParts, slide: StorySlide.Top) : StoryArt(parts, slide, StoryInk(0xFFF3E7D3.toInt(), 0xFF1A1510.toInt(), 0xFFAB472C.toInt(), 0xFFD3663F.toInt())) {
     private class Tile(val x: Float, val y: Float, val first: Block, val place: Int)
 
     private val turns = 2500f
@@ -461,7 +461,7 @@ private class TopArt(parts: StoryParts, slide: StorySlide.Top) : StoryArt(parts,
 }
 
 /** The binge: episodes slide in under Lumi, who has to jump each time */
-private class BingeArt(parts: StoryParts, slide: StorySlide.Binge) : StoryArt(parts, slide, StoryInk(0xFFFF8FB8.toInt(), 0xFF2A0716.toInt(), RED, RED)) {
+private class BingeArt(parts: StoryParts, slide: StorySlide.Binge) : StoryArt(parts, slide, StoryInk(0xFFE5A1B8.toInt(), 0xFF270B16.toInt(), RED, RED)) {
     // (the first one, and the last eight of a long night)
     private val episodes = if (slide.episodes.size <= MOST) slide.episodes else slide.episodes.take(1) + slide.episodes.takeLast(MOST - 1)
     private val count = episodes.size
@@ -469,7 +469,7 @@ private class BingeArt(parts: StoryParts, slide: StorySlide.Binge) : StoryArt(pa
     private val slab = IntArray(n) { -1 }
     private val wide = parts.stage.right - parts.stage.left
     private val ends = comes(count - 1) + 460f
-    private val tones = intArrayOf(grounds(0xFF2A0716.toInt()), keys(RED), grounds(0xFF7A0A32.toInt()))
+    private val tones = intArrayOf(grounds(0xFF270B16.toInt()), grounds(0xFF9C2A40.toInt()), grounds(0xFF701F35.toInt()))
     override val set: List<Block>
     override val text = words()
     override val settled = ends + 1500f
@@ -529,6 +529,6 @@ private class BingeArt(parts: StoryParts, slide: StorySlide.Binge) : StoryArt(pa
     private companion object {
         const val MOST = 9
         const val PICTURE = 232f
-        const val RED = 0xFFC4003F.toInt()
+        const val RED = 0xFFB53248.toInt()
     }
 }

@@ -100,7 +100,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /** The first slide's ground, also the card's on Your stats */
-internal val StoryRed = Color(0xFFD42D10)
+internal val StoryRed = Color(0xFFBC4833)
 
 /** Of the screen's width, from the left: a tap there goes back */
 private const val BACK_PART = .29f
