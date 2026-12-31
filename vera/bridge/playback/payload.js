@@ -180,6 +180,8 @@ export function createPayloadHelper({
       (!metaPath || !metaPath.id || !meta.id || meta.id === metaPath.id) ? meta : null;
     const veraAdult = titleMeta && typeof api.streams.adultStored === "function" ? api.streams.adultStored(stream, titleMeta, videoId) : "legacy";
     // (Vera: what the phone's player can offer on a slow connection; the loading screen's switch starts with more loaded)
+    // (the cast screen's Quality rows: a video can go to a TV at any time, so the phone always gets both)
+    const veraTvQualities = isPhone && !torrent ? api.streams.tvChoices?.(videoId, hash) || [] : [];
     const veraLighter = isPhone && !torrent ? api.streams.lighter?.(videoId, hash) || [] : [];
     const playback = {
       playbackId: Date.now().toString(36) + ":" + Math.random().toString(36).slice(2),
@@ -213,6 +215,7 @@ export function createPayloadHelper({
       veraTitle: (metaPath && metaPath.id) || "",
       metaType: skipType || "",
       qualities: api.streams.choices(videoId, hash),
+      ...(veraTvQualities.length ? { veraTvQualities } : {}),
       ...(veraLighter.length ? { veraLighter } : {}),
       ...(switched?.slowStart ? { veraSlowStart: true } : {}),
       ...(switched?.sourceTries > 0 ? { veraSourceTries: switched.sourceTries } : {}),

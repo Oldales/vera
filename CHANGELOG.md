@@ -14,6 +14,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   on, tap at the left to go back, and hold a slide to share it or save it as a picture. With *Remove animations* on, each slide
   shows its last moment. It needs at least 10 things watched that year (`vera/stats/story.js`, `mobile/.../phone/ui/story/`,
   `VeraStory.kt`, `StorySpec.lean`).
+- **Casting picks for the TV, not for your phone (Android phone and tablet):** with a TV connected, Vera chose by what the phone's own
+  chip plays. A newer phone could send AV1, which most cast devices can't show, and its stand-in could be AV1 as well; a phone
+  without 4K HEVC kept 4K from a TV that has it. Now a list for a TV goes by Google's own list for cast devices: H.264 and HEVC
+  first; AV1, Dolby Vision, VC-1 and MPEG-2 only when nothing else is there, or when they're all there is of a quality you tap. The
+  cast screen's Quality rows, the stand-in and the next episode go by it too. A video that played or failed on the TV
+  no longer counts for what the phone itself plays (`castShows` in `vera/picker/core.js`, `cast_pick_is_shown` in `PickerSpec.lean`).
 - **First-time setup guide (iPhone and iPad):** ported the Android guided setup natively to SwiftUI (`UI/Setup/`):
   checking playable stream addons (with *Use a Share setup code* and *Browse addons*), editing or adding profiles with
   optional Kids age limits and parental PINs, optional free TMDB, TVDB and MDBList API keys (stored via Keychain), and

@@ -174,6 +174,59 @@ describe("another film never takes the right one's place because of its sound", 
   }));
 });
 
+describe("the TV's picture, not this phone's (PickerSpec.lean's castShows, decodesOn)", () => {
+  const phone = (veraDecoders) => createStreamPicker({
+    settings: { veraMaxRate: "0", veraHdrScreen: "auto" },
+    win: { matchMedia: () => ({ matches: true }), __dxbiTv: { deviceInfo: () => ({ phone: true, ...(veraDecoders ? { veraDecoders } : {}) }) } },
+  });
+  const NEW = { dv: true, dv5: true, dv7: true, dv8: true, hevc4k10: true, av1: true, vc1: true, mpeg2: true };
+  const OLD = { dv: false, dv5: false, dv7: false, dv8: false, hevc4k10: false, av1: false, vc1: false, mpeg2: false };
+  const AV14K = stream("Film.2160p.WEB-DL.AV1.AAC.mkv", { codec: "AV1", rate: 12 });
+  const AV14K2 = stream("Film.2160p.WEB-DL.AV1.Opus.mkv", { codec: "AV1", rate: 14 });
+  const HEVC4K = stream("Film.2160p.WEB-DL.HEVC.AAC.mkv", { codec: "HEVC", rate: 12 });
+  const AVC = stream("Film.1080p.WEB-DL.H.264.AAC.mkv");
+  const AV1HD = stream("Film.1080p.WEB-DL.AV1.AAC.mkv", { codec: "AV1", rate: 12 });
+  const VC1 = stream("Film.1080p.BluRay.VC-1.AAC.mkv", { codec: "VC-1" });
+  const MPEG2 = stream("Film.1080p.BluRay.MPEG-2.AAC.mkv", { codec: "MPEG-2" });
+  const choose = (p, items, casting) => p.selectPlaybackStreams({ items, videoId: "tt1", isMovie: true, options: {}, casting });
+
+  test("the proofs it rests on", () => {
+    const lean = readFileSync(join(repoRoot, "vera/proofs/PickerSpec.lean"), "utf8");
+    for (const name of ["cast_ignores_this_phone", "not_casting_is_this_device", "cast_shows_iff", "cast_pick_is_shown"]) assert.match(lean, new RegExp(`theorem ${name}\\b`));
+  });
+  test("a new phone's AV1 isn't the TV's: neither the pick nor its stand-in", () => {
+    const p = phone(NEW);
+    assert.equal(choose(p, [AV14K2, AV14K, HEVC4K, AVC], true).item, HEVC4K);
+    assert.equal(choose(p, [AV14K2, AV14K, HEVC4K, AVC], true).spares[0], AVC);
+    assert.equal(choose(p, [AV1HD, AVC], true).item, AVC);
+    assert.equal(choose(p, [AV14K], true).item, AV14K, "nothing else listed: still something to play");
+  });
+  test("an old phone's missing 4K decoder doesn't keep 4K from the TV", () => {
+    const p = phone(OLD);
+    assert.equal(choose(p, [HEVC4K, AVC], true).item, HEVC4K);
+    assert.equal(choose(p, [HEVC4K, AVC], false).item, AVC, "on the phone itself, as ever");
+  });
+  test("every phone gets the same pick for the same TV", () => {
+    const all = [AV14K, AV1HD, VC1, MPEG2, HEVC4K, AVC, DDP4K, QUIET];
+    const notThere = [AV14K, AV1HD, VC1, MPEG2];
+    for (let mask = 1; mask < 1 << all.length; mask++) {
+      const items = all.filter((_, i) => mask & (1 << i));
+      const [first, ...rest] = [NEW, OLD, null].map((d) => choose(phone(d), items, true));
+      for (const s of rest) {
+        assert.equal(s.item, first.item);
+        assert.deepEqual(s.spares, first.spares);
+      }
+      if (items.some((x) => !notThere.includes(x))) assert.ok(!notThere.includes(first.item), String(mask));
+    }
+  });
+  test("what failed on this phone counts here, not on the TV", () => {
+    const { veraPick } = phone(NEW);
+    veraPick.failsHere = () => true;
+    assert.equal(veraPick.decodes(HEVC4K.d), false);
+    assert.equal(veraPick.withCasting(true, () => veraPick.decodes(HEVC4K.d)), true);
+  });
+});
+
 test("the phone says whether a TV is connected with each list it asks for, and the cast says its sound", () => {
   const read = (p) => readFileSync(join(repoRoot, p), "utf8");
   const bridge = read("vera/phone/streams-bridge.js");

@@ -97,6 +97,8 @@
       veraTv2Back: () => (typeof VERA_TV2 !== "undefined" && VERA_TV2 && typeof VERA_TV2.handleBack === "function" ? VERA_TV2.handleBack() : false),
       veraTv2HasModal: () => (typeof VERA_TV2 !== "undefined" && VERA_TV2 && typeof VERA_TV2.hasModal === "function" ? VERA_TV2.hasModal() : false),
     } : {}),
+    // Vera: the same rows for a TV: by what it shows, not this phone, and only links it can open
+    veraTvStreamChoices: (videoId, playing) => veraPick.withCasting(true, () => window.__dxbi.veraStreamChoices(videoId, playing)),
     veraQuickPlayNext: async (videoId, expectedHash, { current: stillWanted, replaceWith, target } = {}) => {
       const castOnly = target === "Cast";
       const castOk = (x) => (typeof isCastableStream === "function" ? isCastableStream(x) : false);
@@ -105,7 +107,18 @@
       if ((isTvOnly || replaceWith) && (!videoId || quickPlay.veraSparesVideoId !== videoId)) return "";
       if (isTvOnly && expectedHash && location.hash !== expectedHash) return "";
       if (castOnly && quickPlay.spares.length) {
-        quickPlay.spares = quickPlay.spares.filter(castOk);
+        // (kept by this phone's rules when the video began here: chosen again when a TV shows none of them)
+        const shown = (x) => castOk(x) && veraPick.withCasting(true, () => veraPick.playable(x.d));
+        const kept = quickPlay.spares.filter(castOk);
+        const ps = phoneStreams;
+        const at = (link) => String(link || "").replace(/^#/, "").split("?")[0];
+        const here = !kept.some(shown) && ps && videoId && ps.state?.selected?.streamPath?.id === videoId ? ps.items : [];
+        const failed = here.find((x) => at(x.st.deepLinks.player) === at(expectedHash));
+        const options = failed && { ...(ps.veraCastOptions || ps.options), torrents: false };
+        const others = failed ? here.filter((x) => shown(x) && !(failed.d.res > 0 && x.d.res > failed.d.res) && !veraLast.isFailedRoute?.(videoId, x.st.deepLinks.player)
+          && veraItemAdultVerdict(x, veraReadyMeta(ps.state), { videoId }) === "allow") : [];
+        const again = others.length ? veraPick.withCasting(true, () => veraPick.spares(others, failed, options)).slice(0, 1) : [];
+        quickPlay.spares = again.length ? again : kept;
       }
       if (typeof veraLink !== "undefined" && quickPlay.spares.length) {
         // (those spares only: another Play meanwhile replaces them, and then this one is over)
@@ -149,13 +162,15 @@
       const torrents = !!ps.options.torrents;
       // (P0-A #12: only streams the viewer may play now; the 18+ switch may have changed since the list was made)
       const veraMeta = veraReadyMeta(ps.state);
-      const usable = ps.items.filter((x) => (!x.torrent || torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow");
-      const now = usable.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
+      const all = ps.items.filter((x) => (!x.torrent || torrents) && veraItemAdultVerdict(x, veraMeta, { videoId }) === "allow");
+      const now = all.find((x) => key(hash(x.st.deepLinks.player)) === key(playing));
+      const usable = veraPick.casting ? all.filter((x) => x === now || isCastableStream(x)) : all; // (veraTvStreamChoices)
       // one row per quality: the stream playing for its own, else the one Play would pick at it
       const tiers = [...new Set(usable.map((x) => x.d.res))].filter((r) => r > 0).sort((a, b) => b - a);
       return tiers.map((r) => {
         const pick = now && now.d.res === r ? now : (veraPick.choose(usable.filter((x) => x.d.res === r), null, { torrents, desiredLangs: ps.options.desiredLangs }) || {}).item;
-        if (!pick || (pick !== now && !veraPick.playable(pick.d))) return null;
+        // (a TV keeps its only copy: it may play)
+        if (!pick || (pick !== now && !veraPick.casting && !veraPick.playable(pick.d))) return null;
         return {
           link: hash(pick.st.deepLinks.player),
           label: quickPlay.label(pick.d),

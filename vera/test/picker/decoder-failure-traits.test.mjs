@@ -137,7 +137,7 @@ test("the phone: the player says it failed, the page notes it, the hand-over goe
   assert.match(t, /veraRelease: \[stream\.name, stream\.description \|\| stream\.title, pending\.resume && stream\.behaviorHints\?\.filename\]\.filter\(Boolean\)/);
   // (REV 144: only a decoder's or the audio output's failure counts against a kind: isDecoderFailure)
   // (the label the traits are read from is describeStream's, without a resumed stream's file name: veraTraitLabel)
-  assert.match(t, /const veraLabel = closing\.veraTraitLabel \|\| closing\.veraRelease;\n\s+if \(isDecoderFailure\(veraFailed, error, veraResumed\)\) api\.streams\.playNote\(veraLabel, true\);\n\s+else if \(!error && \(closing\.veraPlayedMs \|\| 0\) >= 120000\) api\.streams\.playNote\(veraLabel, false\);/);
+  assert.match(t, /const veraLabel = closing\.veraTraitLabel \|\| closing\.veraRelease;\n\s+if \(!onTv && isDecoderFailure\(veraFailed, error, veraResumed\)\) api\.streams\.playNote\(veraLabel, true\);\n\s+else if \(!error && \(closing\.veraPlayedMs \|\| 0\) - \(closing\.veraTvMs \|\| 0\) >= 120000\) api\.streams\.playNote\(veraLabel, false\);/);
   assert.match(t, /veraTraitLabel: \[stream\.name, stream\.description \|\| stream\.title\]\.filter\(Boolean\)\.join\("\\n"\),/);
   assert.match(t, /function isDecoderFailure\(code, err, resumed\) \{\n\s+const kind = String\(code \|\| ""\)\.toUpperCase\(\);\n\s+if \(kind\) return \/\^ERROR_CODE_\(\?:DECOD\|AUDIO_TRACK\)\/\.test\(kind\);/);
   assert.match(t, /closeHandoff\(c\.timeMs[^\n]+c\.playbackId, c\.veraFailed, c\.veraRendered, c\.veraLogCode, c\.nextToken \|\| 0, c\.veraTarget, veraOfferOf\(c\), c\.veraNativePlayedMs\)/);

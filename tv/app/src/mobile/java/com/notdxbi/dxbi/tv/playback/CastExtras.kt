@@ -66,8 +66,11 @@ data class CastExtras(
         fun of(stream: JSONObject) = CastExtras(
             segments = segmentsOf(stream.optJSONArray("skips")),
             next = nextOf(stream.optJSONObject("next")),
-            streams = VeraQualities.parse(stream).filter { it.castable || it.current },
+            streams = VeraQualities.parse(tvRows(stream)).filter { it.castable || it.current },
         )
+
+        /** "veraTvQualities": the Quality rows by what a TV shows. The phone's own, "qualities", when the page sent none */
+        private fun tvRows(stream: JSONObject) = stream.optJSONArray("veraTvQualities")?.let { JSONObject().put("qualities", it) } ?: stream
 
         private fun segmentsOf(list: JSONArray?): List<Segment> =
             list?.let { a -> (0 until a.length()).mapNotNull(a::optJSONObject) }.orEmpty()
