@@ -154,7 +154,25 @@ describe("a run that doesn't get to the end", () => {
     const dev = await device({ library: ids.map((id) => item(id, 100)) }).start();
     dev.online = false;
     for (let i = 0; i < 4; i++) assert.deepEqual(await dev.imports.importTitles(), { added: 0, done: false });
-    assert.deepEqual([dev.lookups.length, await dev.lines(), await dev.store.meta("import:main")], [20, [], null]);
+    assert.deepEqual([dev.lookups.length, await dev.lines(), await dev.store.meta("import:main")], [4, [], null]);
+    // Also when it goes offline halfway
+    const later = await device({ library: ids.slice(0, 4).map((id) => item(id, 100)), metas: { [ids[0]]: film(ids[0]), [ids[1]]: film(ids[1]) } }).start();
+    later.metas[ids[2]] = () => { later.online = false; return null; };
+    assert.deepEqual(await later.imports.importTitles(), { added: 2, done: false });
+    assert.deepEqual(await later.store.meta("import:main"), { [ids[0]]: "done", [ids[1]]: "done" });
+  });
+
+  test("a series that broke off halfway is finished as it was begun", async () => {
+    const meta = show(SHOW, 4), dev = await device({ library: [series(SHOW, 160, seen(meta, 4))], metas: { [SHOW]: meta } }).start();
+    const { patchSession } = dev.store;
+    let times = 0;
+    dev.store.patchSession = async (...about) => (++times === 3 ? "refused" : patchSession(...about));
+    assert.deepEqual(await dev.imports.importTitles(), { added: 0, done: false });
+    dev.store.patchSession = patchSession;
+    dev.metas[SHOW] = null;
+    dev.library[0].state.watched = "";
+    assert.deepEqual(await dev.imports.importTitles(), { added: 1, done: true });
+    assert.deepEqual([only(await dev.lines(), "rawId", "seconds"), dev.lookups.length], [[1, 2, 3, 4].map((n) => [C.rawImport(SHOW, 1, n), 2400]), 1]);
   });
 
   test("another viewer, an account switch or Watch stats off in the middle: nothing more is written, and no marker", async () => {
@@ -164,6 +182,13 @@ describe("a run that doesn't get to the end", () => {
       await dev.start();
       assert.equal((await dev.imports.importTitles()).done, false);
       assert.deepEqual([await dev.lines(), dev.markers.size], [[], 0]);
+      // While the last line is written, or while it is looked up whether all was deleted
+      for (const [method, answer] of [["patchSession", "saved"], ["cutOf", T]]) {
+        const late = await device({ library: [item(FILM, 100)], metas: { [FILM]: film() } }).start();
+        late.store[method] = async () => { stop(late); return answer; };
+        assert.equal((await late.imports.importTitles()).done, false);
+        assert.deepEqual([await late.store.meta("import:main"), late.markers.size], [null, 0], method);
+      }
     }
   });
 
@@ -212,6 +237,28 @@ describe("what was deleted stays so", () => {
     await busy.start();
     await busy.imports.importTitles();
     assert.deepEqual([await removing, await busy.lines(), busy.marked()], [true, [], true]);
+  });
+
+  test("a Remove on another device ends the run here", async () => {
+    const ids = ["tt99999960", "tt99999961", "tt99999962"];
+    const dev = device({ library: ids.map((id) => item(id, 100)), metas: Object.fromEntries(ids.map((id) => [id, film(id)])) });
+    dev.metas[ids[1]] = async () => {
+      dev.markers.set("main import", T);
+      await dev.store.remove("main", (await dev.lines()).map((row) => row.rawId));
+      return film(ids[1]);
+    };
+    await dev.start();
+    assert.deepEqual([(await dev.imports.importTitles()).added, await dev.lines()], [1, []]);
+  });
+
+  test("a Remove that couldn't be saved is done later, and nothing is imported before it", async () => {
+    const dev = await device({ library: [item(FILM, 100), item("tt99999902", 100)], metas: { [FILM]: film() } }).start();
+    await dev.imports.importTitles();
+    dev.noMark = true;
+    assert.deepEqual([await dev.imports.remove("main"), await dev.imports.importTitles(), (await dev.lines()).length], [false, { added: 0, done: false }, 1]);
+    dev.noMark = false;
+    dev.metas.tt99999902 = film("tt99999902");
+    assert.deepEqual([await dev.imports.importTitles(), await dev.lines(), dev.marked()], [{ added: 0, done: true }, [], true]);
   });
 });
 
