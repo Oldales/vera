@@ -10,7 +10,7 @@ class VeraStatsHeldTest {
     private val hide = StatsEdit.Hide(StatsTitle("tt1", "movie", "A"))
 
     @Test
-    fun `gone from the page at once, sent when its message goes`() {
+    fun `gone from the page at once sent when its message goes`() {
         val (held, now) = StatsHeld().add(delete("a", "b"))
         assertEquals(setOf("a", "b"), held.lines)
         assertTrue(now.isEmpty())
@@ -22,7 +22,7 @@ class VeraStatsHeldTest {
     }
 
     @Test
-    fun `Undo brings it back, and it's never sent`() {
+    fun `Undo brings it back and it's never sent`() {
         val held = StatsHeld().add(delete("a")).held
         val back = held.undo(held.all.last().n)
         assertTrue(back.all.isEmpty() && back.push().send.isEmpty())
@@ -44,7 +44,7 @@ class VeraStatsHeldTest {
     }
 
     @Test
-    fun `refused comes back, saved stays gone until newer rows are there`() {
+    fun `refused comes back saved stays gone until newer rows are there`() {
         val held = StatsHeld().add(delete("a")).held.push().held
         assertTrue(held.answered(1, ok = false).all.isEmpty())
         val early = held.saved()

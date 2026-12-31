@@ -48,6 +48,9 @@ internal object StatsWords {
     /** A time where the minutes don't matter: "113h", but "1h 27m" and "44 min" */
     fun rounded(seconds: Long): String = if (seconds < 5400) time(seconds) else "${(seconds + 1800) / 3600}h"
 
+    /** "about 2h 11m" when it's a guess */
+    fun time(seconds: Long, estimated: Boolean): String = about(estimated) + time(seconds)
+
     private fun about(estimated: Boolean) = if (estimated) "about " else ""
 
     /** "18 October 2025" */
@@ -130,10 +133,10 @@ internal object StatsWords {
             title.title.film && title.count > 2 -> "Watched ${title.count} times"
             else -> statsTypeName(title.title.type)
         }
-        return what + DOT + about(title.estimated) + time(title.seconds)
+        return what + DOT + time(title.seconds, title.estimated)
     }
 
-    fun person(person: StatsPerson): String = statsPlural(person.titles.size, "title") + DOT + about(person.estimated) + time(person.seconds)
+    fun person(person: StatsPerson): String = statsPlural(person.titles.size, "title") + DOT + time(person.seconds, person.estimated)
 
     /** For a person without a photo: "TC" */
     fun initials(name: String): String =

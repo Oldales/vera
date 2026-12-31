@@ -96,6 +96,7 @@ import com.notdxbi.dxbi.tv.phone.ui.cast.castBarRoom
 import com.notdxbi.dxbi.tv.phone.ui.cast.rememberCastBarShown
 import com.notdxbi.dxbi.tv.phone.ui.Logo
 import com.notdxbi.dxbi.tv.phone.ui.ProfileScreen
+import com.notdxbi.dxbi.tv.phone.ui.stats.statsScreens
 import com.notdxbi.dxbi.tv.phone.ui.SearchScreen
 import com.notdxbi.dxbi.tv.phone.ui.SignInScreen
 import dev.chrisbanes.haze.HazeState
@@ -206,8 +207,11 @@ fun PhoneApp(engine: Engine) {
             val notices = remember { androidx.compose.material3.SnackbarHostState() }
             LaunchedEffect(Unit) {
                 com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice.flow.collectLatest { n ->
-                    val r = notices.showSnackbar(n.text, actionLabel = n.action, duration = androidx.compose.material3.SnackbarDuration.Short)
-                    if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) n.onAction?.invoke()
+                    // (what can't be taken back any more once it's gone stays longer)
+                    val time = if (n.onGone != null) androidx.compose.material3.SnackbarDuration.Long else androidx.compose.material3.SnackbarDuration.Short
+                    n.run({ notices.showSnackbar(n.text, actionLabel = n.action, duration = time) == androidx.compose.material3.SnackbarResult.ActionPerformed }) {
+                        notices.currentSnackbarData?.dismiss()
+                    }
                 }
             }
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraSnackbarHost(
@@ -765,7 +769,7 @@ private fun ScreensNav(
                         onLibraryCategories = { nav.push("libraryCategories") },
                     )
                 }
-                composable("stats") { com.notdxbi.dxbi.tv.phone.ui.StatsScreen(stremio, onBack = { nav.popBackStack() }, onOpen = { nav.openTitle(it, motion) }) }
+                statsScreens(stremio, nav) { nav.openTitle(it, motion) }
                 // Vera: the December story. Nothing leads here yet
                 composable("story") { com.notdxbi.dxbi.tv.phone.ui.story.StoryRoute(stremio, onBack = { nav.popBackStack() }) }
             }

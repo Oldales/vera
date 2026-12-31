@@ -101,7 +101,7 @@ class VeraStatsLinesTest {
     }
 
     @Test
-    fun `what goes takes its time along, and a row keeps the rest`() {
+    fun `what goes takes its time along and a row keeps the rest`() {
         val horses = row("Slow Horses", "2026-12-19")
         val one = statsHistoryDays(history, setOf(horses.lines[0].id), emptySet()).first { it.day == "2026-12-19" }
         assertEquals("S4 E5–E6 · 1h 27m", StatsWords.row(one.rows[0]))
@@ -135,7 +135,7 @@ class VeraStatsLinesTest {
     }
 
     @Test
-    fun `days, clocks and times`() {
+    fun `days clocks and times`() {
         assertEquals(0, StatsDate(1970, 1, 1).number)
         assertEquals(20808, StatsDate(2026, 12, 21).number)
         assertEquals(1, StatsDate(2026, 12, 21).weekday)
@@ -179,7 +179,7 @@ class VeraStatsLinesTest {
     }
 
     @Test
-    fun `a title's picture comes from its id, or from the answer`() {
+    fun `a title's picture comes from its id or from the answer`() {
         assertEquals("https://images.metahub.space/poster/medium/tt1/img", StatsTitle("tt1", "movie", "A").card().poster)
         assertEquals("https://p/x.jpg", StatsTitle("kitsu:1", "series", "B", "https://p/x.jpg").card().poster)
         assertNull(StatsTitle("kitsu:1", "series", "B").card().poster)

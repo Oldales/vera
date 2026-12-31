@@ -94,7 +94,9 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraRadius
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSheetHandle
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSwitch
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
+import com.notdxbi.dxbi.tv.phone.ui.StatsWords
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraPress
+import kotlinx.coroutines.ensureActive
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 // ---------------------------------------------------------------------------------------------------
@@ -102,7 +104,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean? = null, closing: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     // (busy: a swipe, a tap beside it and Back leave it where it is. null: a sheet that never is)
     val busyNow by rememberUpdatedState(busy == true)
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busyNow || it != SheetValue.Hidden })
@@ -118,6 +120,17 @@ internal fun SettingSheet(onDismiss: () -> Unit, busy: Boolean? = null, content:
     ) {
         // (its button can still be tapped while the sheet goes away: then it comes back, or nobody sees how that went)
         LaunchedEffect(busy) { if (busy == true) sheet.show() }
+        // (one of its choices was taken: it slides away first, then [onDismiss])
+        LaunchedEffect(closing) {
+            if (!closing) return@LaunchedEffect
+            try {
+                sheet.hide()
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // (a finger on it stopped the slide: it goes all the same, unless the sheet itself is gone)
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            }
+            onDismiss()
+        }
         if (busy != null) BackHandler { if (!busy) scope.launch { sheet.hide() }.invokeOnCompletion { if (!sheet.isVisible) onDismiss() } }
         Column(Modifier.fillMaxWidth().imePadding().padding(bottom = VeraSpace.md), content = content)
     }
@@ -586,13 +599,13 @@ internal fun deleteHistoryError(answer: String?): String = when {
 
 /** Delete all history: this profile's stats, on every device. It stays open until it's done. */
 @Composable
-internal fun DeleteHistorySheet(error: String, busy: Boolean, onDismiss: () -> Unit, onDelete: () -> Unit) {
+internal fun DeleteHistorySheet(error: String, busy: Boolean, onDismiss: () -> Unit, what: String = StatsWords.deleteEverything(null), onDelete: () -> Unit) {
     SettingSheet(onDismiss, busy) {
         // (large text: the buttons stay in reach)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = VeraSpace.sm)) {
             Text("Delete all history?", color = Dx.Text, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
             for (words in listOf(
-                "Everything Vera has counted for this profile is deleted on all your devices: what you watched and for how long, and the likes and dislikes kept with it.",
+                what,
                 "Your Stremio library and Continue Watching stay as they are. This can't be undone.",
             )) Text(words, color = Dx.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 10.dp))
             if (error.isNotEmpty()) Text(error, color = VeraTokens.DestructiveSoft, style = LineStyle, modifier = Modifier.padding(top = 10.dp))

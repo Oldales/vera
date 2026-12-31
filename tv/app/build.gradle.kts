@@ -361,6 +361,8 @@ androidComponents {
                     repoDir.file("dxbi.plugin.js"),
                     repoDir.file("vera/module-script.mjs"),
                     repoDir.file("vera/test/mood-app.mjs"),
+                    repoDir.file("tools/android-lab-stats.mjs"),
+                    repoDir.file("vera/test/fixtures/stats-answers.json"),
                     repoDir.file("vera/core/adult-safety.js"),
                     repoDir.dir("vera/bridge"),
                     repoDir.dir("vera/ai"),

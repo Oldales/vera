@@ -15,6 +15,8 @@ class LabStart : ContentProvider() {
         context!!.getSharedPreferences("plugin-settings", 0).edit().putString("dxbi", """{"tmdbKey":"made-up","billboardInterval":"3600"}""").apply()
         VeraLaunchIntro.skip()
         VeraLab.page = LabPage { Lab.data(assets) }::ask
+        // (its days are fixed: the same picture every day)
+        VeraLab.now = { Lab.data(assets).stats?.optLong("now")?.takeIf { it > 0 } ?: System.currentTimeMillis() }
         VeraLab.web = LabWeb({ name -> assets.open(name).use { it.readBytes() } }) { Lab.data(assets) }
         return true
     }
