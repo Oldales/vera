@@ -37,6 +37,22 @@ class VeraSettingsCatalogTest {
     }
 
     @Test
+    fun deleteAllHistoryIsUnderWatchStats() {
+        val page = keysOf("Privacy & sync")
+        assertEquals("go.deleteHistory", page[page.indexOf("watchStats") + 1])
+        assertTrue(SHORT.containsKey("go.deleteHistory"))
+    }
+
+    @Test
+    fun deleteAllHistorySaysWhenItDidNotWork() {
+        assertEquals("", deleteHistoryError("""{"ok":true}"""))
+        val refused = deleteHistoryError("""{"ok":false,"reason":"storage"}""")
+        assertTrue(refused.isNotEmpty())
+        assertEquals("an answer nobody knows is no yes", refused, deleteHistoryError("?"))
+        assertTrue(deleteHistoryError(null).isNotEmpty() && deleteHistoryError(null) != refused)
+    }
+
+    @Test
     fun aKeysRowSaysWhetherItIsThereAndNeverShowsIt() {
         for (key in SECRET) {
             val use = KEY_USES.getValue(key)

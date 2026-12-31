@@ -13,6 +13,13 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   doesn't count data. Not for torrents and streams in parts (HLS, DASH). Android's own listener runs in both apps now
   (`SyncDirector.kt` and the files next to it moved to `main`, `front/Sync.kt`, `SubtitleAutoSync.swift`, `SoundEars.swift`,
   `SoundBytes.swift`, `SubtitleSyncSpec.lean`).
+- **Vera remembers what you watched, for the new stats page (all apps):** with *Watch stats* on, each time you play something for five
+  minutes or more is kept as a line of its own: the title and episode, when, how long it really played and whether you finished
+  it, with your like or dislike. It syncs with your other devices, waits on the device while there's no internet, and counts a video
+  that stopped and went on as one. 18+ titles and streams, and ones Vera isn't sure of, never leave the device. *Your stats* looks
+  the same for now; the page that shows all this comes later. On Android, *Settings → Privacy & sync → Delete all history* clears it
+  for the current profile on every device, and the stats with it. [PRIVACY.md](PRIVACY.md) says what is stored
+  (`vera/stats/`, `vera/bridge/playback/diary.js`, `WatchDiarySpec.lean`).
 - **Night mode, a full Dialogue boost and Remove black bars (iPhone and iPad):** the player's Audio menu has *Night mode*, and
   *Dialogue boost* now evens out loud and quiet speech too: both use the Windows app's own filters. *Remove black bars* in
   Picture enlarges a film whose bars are part of the video until the picture reaches the screen's edges, up to twice the size. When

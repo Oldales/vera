@@ -79,9 +79,11 @@ export const HOST_METHODS = Object.freeze({
  * Fields of a close (takePendingClose) that only some hosts send: the page must work without them.
  * veraHeard: the language of the sound that played at the end when it came from another copy, by the name streams go by
  * ("French", "Portuguese (Brazil)"). Left out when it was the video's own, or isn't known.
+ * veraNativePlayedMs: how long the player itself played, for a page that slept or restarted meanwhile.
  */
 export const CLOSE_OPTIONAL_FIELDS = Object.freeze({
   veraHeard: Object.freeze({ android: true, ios: false }),
+  veraNativePlayedMs: Object.freeze({ android: true, ios: true }),
 });
 
 /**

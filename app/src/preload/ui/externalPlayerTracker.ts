@@ -27,6 +27,10 @@ interface Session extends Found {
     played: number;
     watched: boolean;
     ticks: number;
+    // for the watch diary: how long it played (ms, by the clock), and the place that moved last
+    clock: number;
+    place: number;
+    movedAt: number;
 }
 
 let session: Session | null = null;
@@ -43,8 +47,14 @@ const MINE = `const viewerNow = () => { const dx = window.__dxbi; return (dx && 
         return !ext.gone;
     };
     const mine = (ext) => !!ext && theirs(ext) && ext.active;
+    const diary = (ext, what, about) => {
+        const dx = window.__dxbi;
+        if (ext && ext.play && dx && dx[what]) dx[what](Object.assign({ playbackId: ext.play }, about));
+    };
     const drop = (ext) => {
         if (ext && ext.off) ext.off();
+        diary(ext, "diaryClose", { retry: true });
+        if (ext) ext.play = "";
         if (window.__dxbiExternal === ext) delete window.__dxbiExternal;
     };`;
 
@@ -119,7 +129,7 @@ const FIND_STREAM = (encodedUrl: string, opened: number) => `(async () => {
 
     return {
         // the episode itself, to mark it watched when it's finished (a film has none: the title is marked)
-        keep: { selected: selected, videoId: videoId, metaId: meta.id, video: video || null },
+        keep: { selected: selected, videoId: videoId, metaId: meta.id, video: video || null, meta: meta },
         tell: {
             videoId: videoId,
             name: meta.name || "",
@@ -145,6 +155,8 @@ const LOAD_PLAYER = (opened: number) => `(async () => {
     if (!theirs(ext)) { drop(ext); return false; }
     core.dispatch({ action: "Load", args: { model: "Player", args: ext.selected } }, "player");
     ext.active = true;
+    ext.play = "outside:" + ext.opened + ":" + Date.now().toString(36);
+    diary(ext, "diaryStart", { viewer: ext.viewer.id, selected: ext.selected, meta: ext.meta });
     return true;
 })()`;
 
@@ -155,6 +167,13 @@ const REPORT = (action: string, timeMs: number, durationMs: number) => `(() => {
     if (!mine(ext)) return ext && ext.gone ? false : null;
     core.dispatch({ action: "Player", args: { action: "${action}", args: { time: ${timeMs}, duration: ${durationMs}, device: "dxbi" } } }, "player");
     return true;
+})()`;
+
+// The watch diary, which counts what was played and not where the video is
+const PLAYED = (timeMs: number, durationMs: number, playedMs: number) => `(() => {
+    ${MINE}
+    const ext = window.__dxbiExternal;
+    if (mine(ext)) diary(ext, "diaryProgress", { timeMs: ${timeMs}, durationMs: ${durationMs}, playedMs: ${playedMs} });
 })()`;
 
 const PAUSED = (paused: boolean) => `(() => {
@@ -181,10 +200,14 @@ const finished = (st: ExternalPlayerStatus | null) => !!st && st.duration > 0 &&
 // Unloading saves the library item and syncs it to the Stremio account. Finished (closed past the
 // end credits): marked watched too, as right-click → Mark as watched does
 // (a film the 70% rule already marked isn't marked again: that would count it watched twice)
-const UNLOAD = (finished: boolean, countedWatched: boolean) => `(() => {
+const UNLOAD = (finished: boolean, countedWatched: boolean, playedMs: number) => `(() => {
     ${MINE}
     const ext = window.__dxbiExternal;
     const ours = mine(ext);
+    if (ours) {
+        diary(ext, "diaryClose", { playedMs: ${playedMs}, finished: ${finished}, retry: ${!finished} });
+        ext.play = "";
+    }
     drop(ext);
     if (!ours) return false;
     if (${finished} && ext.video) core.dispatch({ action: "Player", args: { action: "MarkVideoAsWatched", args: [ext.video, true] } }, "player");
@@ -201,6 +224,17 @@ const DROP = (opened: number) => `(() => {
 })()`;
 
 const ms = (seconds: number) => Math.max(0, Math.round(seconds * 1000));
+
+// Time by the clock while the place moves: not while it's paused or loading, and not what a sleeping PC missed.
+// The place stands still while it loads, so no more counts than the place moved on, at half the speed or faster
+const ASLEEP_MS = 15000, SLOWEST = 0.5;
+const countClock = (s: Session, status: ExternalPlayerStatus, prev: ExternalPlayerStatus | null, now: number) => {
+    if (prev && prev.state === status.state && status.position === s.place) return;
+    const passed = now - s.movedAt;
+    if (prev?.state === 'playing' && passed > 0 && passed < ASLEEP_MS) s.clock += Math.min(passed, ms(Math.abs(status.position - s.place) / SLOWEST));
+    s.place = status.position;
+    s.movedAt = now;
+};
 
 export const externalPlayerTracker = {
     // Before launching: what to open the player with (resume point, window title), if the stream is found
@@ -222,7 +256,7 @@ export const externalPlayerTracker = {
 
     // The player opened: keep its progress
     async start(found: Found): Promise<void> {
-        session = { ...found, last: null, played: 0, watched: false, ticks: 0 };
+        session = { ...found, last: null, played: 0, watched: false, ticks: 0, clock: 0, place: 0, movedAt: 0 };
         const mine = session;
         externalPlayerProgress.show(found);
         const loaded = await Helpers._eval(LOAD_PLAYER(found.opened)).catch(() => false);
@@ -242,6 +276,7 @@ export const externalPlayerTracker = {
         if (!s) return;
         const now = Date.now();
         const prev = s.last;
+        countClock(s, status, prev, now);
         s.last = { ...status, at: now };
         s.ticks++;
         const time = ms(status.position), duration = ms(status.duration);
@@ -266,6 +301,7 @@ export const externalPlayerTracker = {
         if (!s.watched && status.duration > 0 && s.played > status.duration * WATCHED_AT) s.watched = true;
 
         if (s.ticks % 5 === 1) {
+            Helpers._eval(PLAYED(time, duration, s.clock));
             Helpers._eval(STILL_OURS).then((ours) => {
                 // Stremio's player took over (another stream started)
                 if (ours === false) externalPlayerTracker.letGo(s);
@@ -310,10 +346,11 @@ export const externalPlayerTracker = {
         session = null;
         if (s?.last) {
             Helpers._eval(REPORT('TimeChanged', ms(s.last.position), ms(s.last.duration)));
+            Helpers._eval(PLAYED(ms(s.last.position), ms(s.last.duration), s.clock));
             Helpers._eval(PAUSED(true));
         }
         const done = finished(s?.last ?? null);
-        Helpers._eval(UNLOAD(done, !!s?.watched)).then((saved) => {
+        Helpers._eval(UNLOAD(done, !!s?.watched, s?.clock ?? 0)).then((saved) => {
             if (!saved || !s) return;
             logger.info(`Saved progress for ${s.name} at ${Math.round(s.last?.position ?? 0)}s${done ? ' (finished: marked watched)' : ''}`);
             if (announce && s.last) externalPlayerProgress.saved(s, s.last.position, s.watched || done);

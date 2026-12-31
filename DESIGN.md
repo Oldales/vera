@@ -207,6 +207,7 @@ External marketing, splash, and the brand mark stay locked to **Cinema Amber (`#
 | `--vera-ok` | `#34D374` | `rgba(52, 211, 116, 0.14)` | Synced, cached stream, download complete |
 | `--vera-warn` | `#E5A93C` | `rgba(229, 169, 60, 0.14)` | Transient fallback, unverified route, caution |
 | `--vera-danger` | `#F05252` | `rgba(240, 82, 82, 0.14)` | Destructive action, permanent route failure, error |
+| `VeraTokens.DestructiveFill` (Android) | `#C93A3A` | | The filled button that deletes for good (*Delete all history*), with white words |
 | `--vera-imdb` | `#F5C518` | — | Official IMDb score badge only |
 
 ---

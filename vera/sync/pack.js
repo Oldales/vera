@@ -53,11 +53,18 @@ export const syncPack = {
     return packed.$z.length + 8 < json.length ? packed : v;
   },
 
-  // The JSON of a packed value. Throws on one that is damaged or too big.
-  async text(v) {
+  // What was packed, as text. max: how long it may be (the watch diary's are longer). Throws on one that is damaged or too big
+  async json(v, max = SYNC_PACK_MAX) {
     if (!this.valid(v)) throw new Error("Packed sync value is damaged.");
-    const bytes = Uint8Array.from(atob(v.$z), (c) => c.charCodeAt(0));
-    const json = new TextDecoder("utf-8", { fatal: true }).decode(await this.through(new DecompressionStream("deflate"), bytes, SYNC_PACK_MAX));
+    // (a plain loop: Uint8Array.from with a function takes ten times as long, and the service pays for that)
+    const raw = atob(v.$z), bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new TextDecoder("utf-8", { fatal: true }).decode(await this.through(new DecompressionStream("deflate"), bytes, max));
+  },
+
+  // The JSON of a packed value. Throws on one that is damaged, too big or no JSON.
+  async text(v) {
+    const json = await this.json(v);
     JSON.parse(json);
     return json;
   },

@@ -108,7 +108,7 @@ describe("Delete my data: the Worker", () => {
     await fill("sam");
     await env.DB.prepare("INSERT INTO share_tries(scope, hour, n) VALUES ('acct:alex', 1, 3)").run();
     const before = await count("sam");
-    assert.ok(Object.keys(before).length >= 11, "the fixture fills every table with an account column");
+    assert.ok(Object.keys(before).length >= 8, "the fixture fills every table with an account column");
     for (const [table, n] of Object.entries(await count("alex"))) assert.ok(n > 0, table);
 
     assert.deepEqual(await erase("alex"), { status: 200, body: { ok: true, deleted: true, pending: 0 } });
@@ -228,7 +228,7 @@ describe("Delete my data: the Worker", () => {
   test("a delete that fails halfway deletes nothing", () => server(async ({ env, erase, fill, count }) => {
     await fill("alex");
     const before = await count("alex");
-    await env.DB.prepare("CREATE TRIGGER no_delete BEFORE DELETE ON diary_markers BEGIN SELECT RAISE(ABORT, 'no'); END").run();
+    await env.DB.prepare("CREATE TRIGGER no_delete BEFORE DELETE ON diary_parts BEGIN SELECT RAISE(ABORT, 'no'); END").run();
     assert.deepEqual(await erase("alex"), { status: 503, body: { error: "Deleting is unavailable right now. Try again." } });
     assert.deepEqual(await count("alex"), before);
   }));

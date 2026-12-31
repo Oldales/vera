@@ -120,7 +120,7 @@ test("late native progress is dropped even after reopening the same route", { sk
         ...playbackBindings(win, { session }),
         tv: {},
         location: { hash: "#/player/episode" }, window: win, PHONE: false,
-        playingSince: 0, silenceWebPlayer() {}, dispatch: (action) => actions.push(action),
+        playingSince: 0, silenceWebPlayer() {}, dispatch: (action) => actions.push(action), diary: { progress() {} },
     };
     vm.runInNewContext(code, ctx);
     ctx.tv.onProgress(1000, 2000, false, "first");
