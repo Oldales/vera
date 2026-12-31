@@ -1751,44 +1751,51 @@ theorem deleted_line_stays_gone (tombs : List Est) (w : Option Nat) (ls : List L
     estCounts (tombsForLine l ++ tombs) w ls day ⟨true, l.title, some l.video⟩ = false :=
   estimated_tombstone_final _ w ls day _ (by simp [tombsForLine])
 
-/-- The import of a whole title next to imports of its episodes: two devices, or two launches, chose differently for one
-    series, and both have all of its time. -/
-def otherForm (tombs es : List Est) (e : Est) : Bool :=
-  e.imported && e.video.isNone && es.any fun x => x.imported && x.title == e.title && x.video.isSome && !tombs.contains x
+/-- The seconds of a title's imports in one form, `split`: its episodes, or else its whole title. A deleted one has none. -/
+def formTime (tombs es : List Est) (sec : Est → Nat) (title : Nat) (split : Bool) : Nat :=
+  ((es.filter fun x => x.imported && x.title == title && x.video.isSome == split && !tombs.contains x).map sec).sum
 
-def importCounts (tombs : List Est) (wiped : Option Nat) (ls : List Line) (es : List Est) (day : Nat) (e : Est) : Bool :=
-  estCounts tombs wiped ls day e && !otherForm tombs es e
+/-- Two devices, two launches, or two viewers that are one now, chose differently for one series, and have the same time in
+    both forms, or some of it when one stopped halfway: the form with less of it doesn't count (`twice` in
+    `vera/stats/import.js`). -/
+def otherForm (tombs es : List Est) (sec : Est → Nat) (e : Est) : Bool :=
+  let whole := formTime tombs es sec e.title false
+  let split := formTime tombs es sec e.title true
+  e.imported && if e.video.isSome then decide (split < whole) else decide (whole ≤ split)
 
-/-- Whatever was imported where, a title's time counts in one form: its episodes', or else the whole title's. -/
-theorem one_form (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (day : Nat) (whole ep : Est)
-    (hw : whole.imported = true) (hn : whole.video = none) (hx : ep ∈ es) (hi : ep.imported = true)
+def importCounts (tombs : List Est) (wiped : Option Nat) (ls : List Line) (es : List Est) (sec : Est → Nat) (day : Nat)
+    (e : Est) : Bool := estCounts tombs wiped ls day e && !otherForm tombs es sec e
+
+/-- Whatever was imported where, a title's time counts in one form. -/
+theorem one_form (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (sec : Est → Nat) (day : Nat)
+    (whole ep : Est) (hw : whole.imported = true) (hn : whole.video.isSome = false) (hi : ep.imported = true)
     (ht : ep.title = whole.title) (hv : ep.video.isSome = true) :
-    (importCounts tombs w ls es day whole && importCounts tombs w ls es day ep) = false := by
-  by_cases gone : tombs.contains ep = true
-  · have : estCounts tombs w ls day ep = false := by simp only [estCounts, gone]; rfl
+    (importCounts tombs w ls es sec day whole && importCounts tombs w ls es sec day ep) = false := by
+  by_cases h : formTime tombs es sec whole.title false ≤ formTime tombs es sec whole.title true
+  · have : otherForm tombs es sec whole = true := by simp [otherForm, hw, hn, h]
     simp [importCounts, this]
-  · have : otherForm tombs es whole = true := by
-      simp only [otherForm, hw, hn, Option.isNone_none, Bool.true_and]
-      refine List.any_eq_true.mpr ⟨ep, hx, ?_⟩
-      simp only [hi, ht, hv, Bool.true_and, beq_self_eq_true]
-      simpa using gone
+  · have : otherForm tombs es sec ep = true := by simp [otherForm, hi, hv, ht]; omega
     simp [importCounts, this]
+
+/-- And it is never less than either of them had: an import that stopped halfway hides nothing. -/
+theorem longer_form_counts (tombs es : List Est) (sec : Est → Nat) (title : Nat) (a b : Option Nat)
+    (ha : a.isSome = false) (hb : b.isSome = true) :
+    (if otherForm tombs es sec ⟨true, title, a⟩ then 0 else formTime tombs es sec title false) +
+      (if otherForm tombs es sec ⟨true, title, b⟩ then 0 else formTime tombs es sec title true) =
+    max (formTime tombs es sec title false) (formTime tombs es sec title true) := by
+  simp only [otherForm, ha, hb, Bool.true_and, ite_true, Bool.false_eq_true, ite_false, decide_eq_true_eq]
+  split <;> split <;> omega
 
 /-- No episode of it was imported: the whole title counts as it did. -/
-theorem whole_alone_counts (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (day : Nat) (e : Est)
-    (h : ∀ x ∈ es, x.title = e.title → x.video = none) : importCounts tombs w ls es day e = estCounts tombs w ls day e := by
-  have : (es.any fun x => x.imported && x.title == e.title && x.video.isSome && !tombs.contains x) = false := by
-    rw [List.any_eq_false]
-    intro x hx
-    by_cases ht : x.title = e.title
-    · simp [h x hx ht]
-    · simp [ht]
-  have : otherForm tombs es e = false := by simp only [otherForm, this, Bool.and_false]
-  simp only [importCounts, this, Bool.not_false, Bool.and_true]
+theorem whole_alone_counts (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (sec : Est → Nat) (day : Nat)
+    (e : Est) (hv : e.video.isSome = false) (hs : 0 < formTime tombs es sec e.title false)
+    (h : formTime tombs es sec e.title true = 0) : importCounts tombs w ls es sec day e = estCounts tombs w ls day e := by
+  have : otherForm tombs es sec e = false := by simp [otherForm, hv, h]; omega
+  simp [importCounts, this]
 
 /-- Deleting an episode's line takes the whole title's import along, so it can't come back for the episodes that are left. -/
-theorem deleted_line_takes_whole (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (day : Nat) (l : Line) :
-    importCounts (tombsForLine l ++ tombs) w ls es day ⟨true, l.title, none⟩ = false := by
+theorem deleted_line_takes_whole (tombs : List Est) (w : Option Nat) (ls : List Line) (es : List Est) (sec : Est → Nat)
+    (day : Nat) (l : Line) : importCounts (tombsForLine l ++ tombs) w ls es sec day ⟨true, l.title, none⟩ = false := by
   simp [importCounts, estimated_tombstone_final (tombsForLine l ++ tombs) w ls day ⟨true, l.title, none⟩ (by simp [tombsForLine])]
 
 /-! An imported series has one total for all its episodes. It is shared among the watched ones in whole seconds (`shares` in

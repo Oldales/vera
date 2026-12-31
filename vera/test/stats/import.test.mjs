@@ -31,7 +31,7 @@ const series = (id, minutes, watched, state = {}) => item(id, minutes, { duratio
 
 function device({ library = [], metas = {}, old = [], known = {}, skew = 0 } = {}) {
   const dev = {
-    library, metas, lookups: [], settings: { watchStats: true }, viewer: { id: "main" }, raw: [], profiles: false, loaded: "ok", onItsWay: false,
+    library, metas, lookups: [], probes: 0, settings: { watchStats: true }, viewer: { id: "main" }, raw: [], profiles: false, loaded: "ok", onItsWay: false,
     online: true, markers: new Map(), theirs: new Set(), old,
   };
   const io = diaryHost({
@@ -44,12 +44,16 @@ function device({ library = [], metas = {}, old = [], known = {}, skew = 0 } = {
   parts.store = createDiaryStore(io.host, parts);
   parts.metaFetch = {
     facts: createStatsMetaFetch(io.host, parts).facts,
-    async meta(type, id, { why }) { dev.lookups.push(id); assert.equal(why, "import"); const one = dev.metas[id]; return (typeof one === "function" ? await one() : one) || null; },
-    json: async () => (dev.online ? { id: "cinemeta" } : null),
+    async meta(type, id, { why, signal }) { dev.lookups.push(id); assert.equal(why, "import"); const one = dev.metas[id]; return (typeof one === "function" ? await one(signal) : one) || null; },
+    json: async () => { dev.probes++; return dev.online ? { id: "cinemeta" } : null; },
   };
   parts.series = { known: (id) => known[id] };
   parts.sync = {
-    marker: async (viewer, name) => dev.markers.get(`${viewer} ${name}`) || 0,
+    marker: async (viewer, name) => {
+      const times = (await parts.store.family(viewer)).map((id) => dev.markers.get(`${id} ${name}`) || 0);
+      return times.every(Boolean) ? Math.max(...times) : 0;
+    },
+    ownMarker: async (viewer, name) => dev.markers.get(`${viewer} ${name}`) || 0,
     mark: async (viewer, name) => { if (dev.noMark) return { at: 0, first: false }; dev.markers.set(`${viewer} ${name}`, T); return { at: T, first: true }; },
   };
   const imports = createStatsImport(io.host, parts);
@@ -296,6 +300,44 @@ describe("what was deleted stays so", () => {
     assert.deepEqual([(await dev.imports.importTitles()).added, await dev.lines()], [1, []]);
   });
 
+  test("Remove doesn't wait for a lookup that is still in line", async () => {
+    const dev = device({ library: [item(FILM, 100)], metas: {} });
+    let asks;
+    const asked = new Promise((resolve) => { asks = resolve; });
+    dev.metas[FILM] = (signal) => new Promise((resolve) => { signal.addEventListener("abort", () => resolve(null)); asks(); });
+    await dev.start();
+    const run = dev.imports.importTitles();
+    await asked;
+    assert.deepEqual([await dev.imports.remove("main"), await run, await dev.lines()], [true, { added: 0, done: false }, []]);
+  });
+
+  test("a viewer merged in after a Remove: this one's library isn't imported again, and theirs stays until it's removed too", async () => {
+    for (const relaunch of [true, false]) {
+      const dev = await device({ library: [item(FILM, 100)], metas: { [FILM]: film(), tt99999902: film("tt99999902") } }).start();
+      await dev.store.patchSession("kid", C.rawImport(SHOW, 1, 1), { titleId: SHOW, type: "series", name: "Slow Rivers", season: 1, episode: 1, day: "", start: 0, end: 0, seconds: 2400, finished: true, adult: "clean", source: "estimated" });
+      dev.markers.set("kid import", T);
+      await dev.imports.importTitles();
+      assert.equal(await dev.imports.remove("main"), true);
+      dev.library.push(item("tt99999902", 100));
+      await dev.store.merged("kid", "main");
+      if (relaunch) dev.imports.reset();
+      assert.deepEqual([await dev.imports.importTitles(), only(await dev.lines(), "rawId"), (await dev.imports.imported("main")).counted.length], [{ added: 0, done: true }, [[`import:${SHOW}:1:1`]], 1]);
+      assert.deepEqual([await dev.imports.remove("main"), await dev.lines()], [true, []]);
+    }
+  });
+
+  test("a line of another device that comes in after a Remove counts nowhere", async () => {
+    const dev = await device({ library: [item(FILM, 100)], metas: { [FILM]: film() } }).start();
+    await dev.imports.importTitles();
+    const [line] = await dev.lines();
+    await dev.imports.remove("main");
+    await dev.store.patchSession("main", C.rawImport(SHOW), { ...line, id: undefined, rawId: undefined, titleId: SHOW });
+    assert.deepEqual([(await dev.lines()).length, await dev.imports.imported("main")], [1, { counted: [], covered: [] }]);
+    dev.imports.reset();
+    await dev.imports.importTitles();
+    assert.deepEqual(await dev.lines(), [], "gone at the next launch");
+  });
+
   test("a Remove that couldn't be saved is done later, and nothing is imported before it", async () => {
     const dev = await device({ library: [item(FILM, 100), item("tt99999902", 100)], metas: { [FILM]: film() } }).start();
     await dev.imports.importTitles();
@@ -336,6 +378,23 @@ describe("what the diary covers", () => {
     // One of them is deleted, with what it covers: the whole title doesn't come back for it
     await a.store.remove("main", [four[0], ...(await a.imports.tombsForLine(episodes[0], false))]);
     assert.deepEqual(names(await a.imports.imported("main")), [four.slice(1), []]);
+  });
+
+  test("a series of which only some episodes were written hides nothing of the import another device made of it whole", async () => {
+    const meta = show(SHOW, 10), dev = await device({ library: [series(SHOW, 400, seen(meta, 10))], metas: { [SHOW]: meta } }).start();
+    // (another device's import is there after the second line: the title is finished all the same)
+    const { patchSession } = dev.store;
+    let lines = 0;
+    dev.store.patchSession = async (...line) => { if (++lines === 2) dev.markers.set("main import", T); return patchSession(...line); };
+    await dev.imports.importTitles();
+    assert.equal((await dev.lines()).length, 10);
+    const whole = { ...(await dev.lines())[0], id: undefined, rawId: undefined, season: undefined, episode: undefined, seconds: 24000, finished: false };
+    await patchSession("main", C.rawImport(SHOW), whole);
+    const time = async () => (await dev.imports.imported("main")).counted.map((row) => row.seconds).reduce((a, b) => a + b, 0);
+    assert.deepEqual([await time(), (await dev.imports.imported("main")).counted.length], [24000, 10]);
+    // Closed after three
+    await dev.store.remove("main", ...(await dev.lines()).filter((row) => row.episode > 3).map((row) => [row.rawId]));
+    assert.deepEqual([await time(), names(await dev.imports.imported("main"))[0]], [24000, [`import:${SHOW}`]]);
   });
 
   test("a split's episode covers the whole show's import, and the other way round", async () => {
@@ -390,15 +449,27 @@ describe("Vera's old totals", () => {
     assert.equal((await dev.imports.legacyLines("main"))[0].adult, "adult", "18+ wins over clean");
   });
 
-  test("their lookups and the library's together: 300 a launch", async () => {
-    const titles = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`tt8${String(i).padStart(7, "0")}`, { n: "Quiet Harbour", type: "movie", s: 600 }]));
+  test("their lookups: 100 a launch and never the library's, and three launches that say nothing are enough", async () => {
+    const titles = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`tt8${String(i).padStart(7, "0")}`, { n: "Quiet Harbour", type: "movie", s: 600 }]));
     const dev = await device({ library: [item(FILM, 100)], metas: { [FILM]: film() }, old: [{ v: 1, since: T - 90 * DAY, days: {}, titles }] }).start();
-    await dev.imports.importTitles();
-    for (let round = 0; round < 3; round++) {
-      await dev.imports.legacyLines("main");
-      for (let was = -1; was !== dev.lookups.length;) { was = dev.lookups.length; await new Promise((r) => setTimeout(r, 15)); }
-    }
-    assert.equal(dev.lookups.length, C.NUMBERS.IMPORT_TITLES);
+    const launch = async () => {
+      dev.imports.reset();
+      [dev.lookups.length, dev.probes] = [0, 0];
+      for (let round = 0; round < 2; round++) {
+        await dev.imports.legacyLines("main");
+        for (let was = -1; was !== dev.lookups.length;) { was = dev.lookups.length; await new Promise((r) => setTimeout(r, 15)); }
+      }
+      return dev.lookups.length + dev.probes;
+    };
+    dev.online = false;
+    assert.equal(await launch(), 2 * 2, "offline it stops at the first, each time");
+    dev.online = true;
+    assert.equal(await launch(), 100);
+    assert.deepEqual(await dev.imports.importTitles(), { added: 1, done: true });
+    const asked = [];
+    for (let n = 0; n < 9; n++) { asked.push(await launch()); }
+    assert.equal(asked.at(-1), 0, String(asked));
+    assert.equal((await dev.imports.legacyLines("main")).every((row) => row.adult === "legacy" && !("tries" in row)), true);
   });
 
   test("a deleted title is out, and after a Delete all so is what is from before it", async () => {
