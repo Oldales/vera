@@ -209,7 +209,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
 
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
   merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
-  the typed words through `Title.searchName`. Continue Watching resumes a split as saved; Library opens the merged show
+  the typed words through `Title.searchName`. The watch diary has the same rule in
+  `vera/stats/series-merge.js`: change both, `verdicts.json` has the answers of the two. Continue Watching resumes a split as saved; Library opens the merged show
   at the saved episode. Nothing is written to the account.
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.

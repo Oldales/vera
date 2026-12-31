@@ -745,4 +745,59 @@ theorem restWait_normal : restWait 10 = 1000 ∧ restWait 0 = 1000 := by decide
 theorem restWait_covers_enter (t : Nat) (h : t ≤ 100) : titleEnter * t / 10 < restWait t := by
   simp only [restWait, restBase, restCap, titleEnter]; omega
 
+
+/-! ## One level (the watch diary's own list)
+
+`vera/stats/series-merge-client.js` keeps for each show `none` (its own show) or the show it is a season of. A show that has
+splits isn't judged, and one that is a split is nobody's parent. So a row is moved once and for all: what it is moved to is
+never moved again, whatever order the shows are looked at in. -/
+
+abbrev Merges := Nat → Option Nat
+
+def isParent (m : Merges) (p : Nat) : Prop := ∃ x, m x = some p
+
+/-- A verdict is kept: `p` a parent, or `none`. Neither a parent nor a split of it changes its place in the wrong way. -/
+def mayKeep (m : Merges) (x : Nat) : Option Nat → Prop
+  | none => True
+  | some p => ¬ isParent m x ∧ m p = none ∧ x ≠ p
+
+def keep (m : Merges) (x : Nat) (v : Option Nat) : Merges := fun y => if y = x then v else m y
+
+def OneLevel (m : Merges) : Prop := ∀ x p, m x = some p → m p = none
+
+theorem one_level_start : OneLevel (fun _ => none) := by intro x p h; cases h
+
+theorem one_level (m : Merges) (x : Nat) (v : Option Nat) (h : OneLevel m) (hv : mayKeep m x v) :
+    OneLevel (keep m x v) := by
+  intro y p hy
+  simp only [keep] at hy ⊢
+  by_cases hyx : y = x
+  · simp only [hyx, ite_true] at hy
+    subst hy
+    simp only [mayKeep] at hv
+    have hp : p ≠ x := fun e => hv.2.2 e.symm
+    simp [hp, hv.2.1]
+  · simp only [hyx, ite_false] at hy
+    by_cases hp : p = x
+    · subst hp
+      simp only [ite_true]
+      cases v with
+      | none => rfl
+      | some q => exact absurd ⟨y, hy⟩ hv.1
+    · simp only [hp, ite_false]
+      exact h y p hy
+
+/-- The show a row counts for. -/
+def showOf (m : Merges) (x : Nat) : Nat := (m x).getD x
+
+theorem moved_once (m : Merges) (h : OneLevel m) (x : Nat) : showOf m (showOf m x) = showOf m x := by
+  simp only [showOf]
+  cases hx : m x with
+  | none => simp [hx]
+  | some p => simp [h x p hx]
+
+/-- Without the rule: 1 is a season of 2, then 2 of 3, and 1 stops halfway. -/
+example : let m : Merges := keep (keep (fun _ => none) 1 (some 2)) 2 (some 3)
+    showOf m 1 = 2 ∧ showOf m (showOf m 1) = 3 := by decide
+
 end SeriesMerge
