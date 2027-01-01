@@ -217,7 +217,7 @@
       "key": "veraVectorForYou",
       "type": "toggle",
       "label": "Match my taste",
-      "description": "Sends up to 24 of your top watched, saved, or liked catalog IDs and up to 16 dropped or disliked IDs to Vera's catalog server to match your taste clusters in For you and on the billboard (zero AI calls, never logged or cached, never for kids profiles).",
+      "description": "Sends the catalog IDs of up to 24 films and 24 shows you watched, saved, or liked, and up to 16 of each you dropped or disliked, to Vera's catalog server to match your taste clusters in For you and on the billboard (zero AI calls, never logged or cached, never for kids profiles).",
       "defaultValue": true,
       "group": "Home",
       "value": true

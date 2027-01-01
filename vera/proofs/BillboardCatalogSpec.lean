@@ -8,6 +8,7 @@
   4. Anime never crowds out the other series (AniList's popularity puts it above nearly all of them).
   5. Taste matches and For you picks leave room for recent titles.
   6. A title's IMDb id comes from what is known, then the catalog's id list, and only then from TMDB.
+  7. Taste ids go out only when that is still right after the last wait.
   Who may send taste ids is `maySendForYou` (CatalogVectorSpec.lean); who may read static files is `staticAllowed`
   (CatalogStaticSpec.lean).
 -/
@@ -28,7 +29,7 @@ inductive Source where
   | catalog | tmdb | none
   deriving DecidableEq, Repr
 
-/-- `CATALOG_ENOUGH` -/
+/-- `CATALOG_ENOUGH`, counted over the titles this viewer may still be shown (`unseen`: not watched, hidden or dismissed) -/
 def ENOUGH : Nat := 6
 
 def recentFrom (catalogCount : Nat) (hasKey : Bool) : Source :=
@@ -112,6 +113,17 @@ theorem anime_share_bounded {α : Type} (p : α → Bool) (k fuel : Nat) (live a
         rw [Nat.zero_add, Nat.add_mul]
         omega
 
+/-- The ranking holds to it too: an anime title is next only after three other series more (`animeNext`). -/
+def animeNext (anime others : Nat) : Bool := decide ((anime + 1) * 3 ≤ others)
+
+def Share (anime others : Nat) : Prop := anime * 3 ≤ others
+
+theorem share_starts : Share 0 0 := by simp [Share]
+theorem share_after_anime (a o : Nat) (h : animeNext a o = true) : Share (a + 1) o := by
+  simpa [animeNext, Share] using h
+theorem share_after_other (a o : Nat) (h : Share a o) : Share a (o + 1) := by
+  unfold Share at *; omega
+
 /-! ## 5. Room in the pool: `profile` For you / New for you picks (12 at most) and `found` taste matches -/
 
 def tasteRoom (profile found : Nat) : Nat := min found (max 2 (min 6 (14 - profile)))
@@ -120,6 +132,14 @@ def recentRoom (profile found : Nat) : Nat := poolSize profile found - profile -
 
 theorem half_stays_recent (profile found : Nat) (h : profile ≤ 12) : recentRoom profile found ≥ 12 := by
   unfold recentRoom poolSize tasteRoom
+  omega
+
+/-- Recent titles that get in whatever the matches are (`sure`): a match among them needs no place of its own, and one
+    further down the list keeps the place for matches. -/
+def sureRoom (profile : Nat) : Nat := recentRoom profile (max 2 (min 6 (14 - profile)))
+
+theorem sure_always_in (profile found : Nat) (h : profile ≤ 12) : sureRoom profile ≤ recentRoom profile found := by
+  unfold sureRoom recentRoom poolSize tasteRoom
   omega
 
 theorem pool_fits_ai (profile found : Nat) : poolSize profile found + 14 ≤ 40 := by
@@ -142,5 +162,15 @@ theorem listed_never_asks_tmdb (known : Bool) : idFrom known true true ≠ .tmdb
 
 theorem restricted_never_reads_list (known inList : Bool) : idFrom known false inList ≠ .idList := by
   cases known <;> simp [idFrom]
+
+/-! ## 7. Sending taste ids (`maySend`), asked before anything is looked up and again right before the request -/
+
+def maySend (switchOn kids sameViewer sameAudience : Bool) : Bool := switchOn && !kids && sameViewer && sameAudience
+
+def sends (before after : Bool) : Bool := before && after
+
+theorem switched_off_while_waiting (b k v a : Bool) : sends b (maySend false k v a) = false := by simp [sends, maySend]
+theorem child_now_on_screen (b s v a : Bool) : sends b (maySend s true v a) = false := by simp [sends, maySend]
+theorem another_viewer_now (b s k a : Bool) : sends b (maySend s k false a) = false := by simp [sends, maySend]
 
 end BillboardCatalogSpec

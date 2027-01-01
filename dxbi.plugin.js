@@ -1101,7 +1101,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     // Vera (REV 179, promoted to prod in REV 188): catalog vector search (Catalog Layer 3)
     { key: "veraVectorMoods", type: "toggle", label: "Search Moods by description", description: "Lets your own Moods also find titles whose story or feel matches what you wrote. Nothing is sent until a profile turns on Search by description in the Mood editor or Moods view. Then its Moods' descriptions go to Vera's server and Cloudflare. Never for kids profiles.", defaultValue: DEFAULTS.veraVectorMoods },
     { key: "veraVectorMoreLike", type: "toggle", label: "Similar stories in More Like This", description: "Adds titles with a similar story and feel to More Like This, from lists Vera's catalog makes ahead of time. Sends nothing it didn't send before.", defaultValue: DEFAULTS.veraVectorMoreLike },
-    { key: "veraVectorForYou", type: "toggle", label: "Match my taste", description: "Sends up to 24 of your top watched, saved, or liked catalog IDs and up to 16 dropped or disliked IDs to Vera's catalog server to match your taste clusters in For you and on the billboard (zero AI calls, never logged or cached, never for kids profiles).", defaultValue: DEFAULTS.veraVectorForYou },
+    { key: "veraVectorForYou", type: "toggle", label: "Match my taste", description: "Sends the catalog IDs of up to 24 films and 24 shows you watched, saved, or liked, and up to 16 of each you dropped or disliked, to Vera's catalog server to match your taste clusters in For you and on the billboard (zero AI calls, never logged or cached, never for kids profiles).", defaultValue: DEFAULTS.veraVectorForYou },
     { key: "quickPlay", type: "toggle", label: "Just press Play", description: "Play and episode clicks start the best stream straight away, and Vera remembers what you choose. Skips streams that would start a new debrid download.", defaultValue: DEFAULTS.quickPlay },
     { key: "quickPlayMemory", type: "select", label: "Remember my stream choice", defaultValue: DEFAULTS.quickPlayMemory, options: [{ label: "For each series", value: "series" }, { label: "Everywhere", value: "global" }] },
     { key: "quickPlayQuality", type: "select", label: "Maximum quality", defaultValue: DEFAULTS.quickPlayQuality, options: [{ label: "Best available", value: "best" }, { label: "4K", value: "2160" }, { label: "1080p", value: "1080" }, { label: "720p", value: "720" }] }, { key: "veraTargetRes", type: "select", label: "Preferred quality", description: "The resolution Best match and Just press Play look for first on this device, then the closest above it, then below it. A preference, not a limit: the stream you picked last time for a title, your Prefer rules, Maximum quality, Biggest stream to pick and your languages come first. Best available picks the highest.", defaultValue: DEFAULTS.veraTargetRes, options: [{ label: "Best available", value: "best" }, { label: "4K", value: "2160" }, { label: "1080p", value: "1080" }, { label: "720p", value: "720" }] },
@@ -2354,7 +2354,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
           if (aiOn && typeof veraAi.readBillboardCache === "function") {
             cached = veraAi.readBillboardCache(viewerId, source, stremioId, allowAdult);
           } else if (!aiOn && typeof veraAi !== "undefined" && typeof veraAi.readStore === "function") {
-            const detKey = `${viewerId || "anon"}:${stremioId || ""}:${source}:det${allowAdult ? ":ad" : ""}`;
+            const detKey = `${viewerId || "anon"}:${stremioId || ""}:${source}:det${allowAdult ? ":ad" : ""}${settings.veraVectorForYou === false ? ":nt" : ""}`;
             const hit = veraAi.readStore("vera.billboardAi", 1).items[detKey];
             if (hit && Array.isArray(hit.items) && hit.items.length >= 3 && Date.now() - Number(hit.at || 0) <= 6 * 3600000) cached = hit.items;
           }
@@ -60275,6 +60275,9 @@ function createOpenRouterClient(deps = {}) {
     billboardAiEnabled() {
       return this.enabled() && (getSettings() || {}).veraAiBillboard !== false;
     },
+    tasteMatchOff() {
+      return (getSettings() || {}).veraVectorForYou === false;
+    },
     rerankEnabled() {
       return this.enabled() && (getSettings() || {}).veraAiRerank !== false;
     },
@@ -61681,7 +61684,9 @@ function createBillboardAi(deps = {}) {
     // applying a fit-gated recency bonus so great recent releases shine without weak new titles
     // beating strong matches. Cached 6 h per (viewerId, source, cacheTag) in localStorage.
     billboardCacheKey(viewerId, source = "mixed", stremioId = null, allowAdult = false) {
-      return `${viewerId || "anon"}:${stremioId || ""}:${source || "mixed"}:${client.cacheTag()}${allowAdult ? ":ad" : ""}`;
+      // (":nt": made without taste matches, "Match my taste" off)
+      const noTaste = typeof client.tasteMatchOff === "function" && client.tasteMatchOff();
+      return `${viewerId || "anon"}:${stremioId || ""}:${source || "mixed"}:${client.cacheTag()}${allowAdult ? ":ad" : ""}${noTaste ? ":nt" : ""}`;
     },
     readBillboardCache(viewerId, source = "mixed", stremioId = null, allowAdult = false) {
       if (!client.billboardAiEnabled()) return null;
@@ -61749,7 +61754,8 @@ function createBillboardAi(deps = {}) {
       const pctById = aiCalibrateDecisions(rawEntries);
       const rawById = new Map(rawEntries.map((e) => [e.id, e]));
       const pool = candidates.map((c, idx) => {
-        const prior = 1 - idx / Math.max(1, candidates.length);
+        // (a taste match stands at the end of the pool: how good a match it is counts instead)
+        const prior = Math.max(1 - idx / Math.max(1, candidates.length), Number(c.tasteFit) || 0);
         const entry = rawById.get(c.key);
         let base;
         if (entry) {
@@ -71181,11 +71187,14 @@ function createBillboardPool(deps = {}) {
       const out = { movie: [], series: [] };
       const seedsOf = (type) => ((taste && taste.seeds && taste.seeds[type]) || []).slice(0, veraVectors ? veraVectors.FORYOU_MAX_SEEDS : 0);
       const types = [wantMovie && "movie", wantSeries && "series"].filter((t) => t && seedsOf(t).length);
-      if (!veraCatalog || !veraVectors || !veraVectors.maySendForYou({
+      const who = () => { const v = host.viewer.current(); return v ? `${v.id}:${v.stremioId || ""}` : ""; };
+      const asker = who();
+      const maySend = () => who() === asker && adultOk() === adultOn && veraVectors.maySendForYou({
         switchOn: host.settings().veraVectorForYou === true,
         kids: host.viewer.isKids() || host.viewer.kidsAge() > 0,
         hasSeeds: types.length > 0,
-      })) return out;
+      });
+      if (!veraCatalog || !veraVectors || !maySend()) return out;
       const today = new Date(now).toISOString().slice(0, 10);
       const oldest = new Date(now - MATCH_YEARS * 365 * 86400000).toISOString().slice(0, 10);
       const resolve = async (type, list) => {
@@ -71200,7 +71209,8 @@ function createBillboardPool(deps = {}) {
           resolve(type, seedsOf(type)),
           resolve(type, ((taste.negSeeds && taste.negSeeds[type]) || []).slice(0, veraVectors.FORYOU_MAX_NEG)),
         ]);
-        if (!seeds.length) return;
+        // (the switch or the viewer may have changed while the ids were looked up)
+        if (!seeds.length || !maySend()) return;
         const top = Math.max(...seeds.map((s) => s.w));
         const hits = await veraCatalog.fetchForYouVectors({
           media,
@@ -71437,8 +71447,14 @@ function createBillboardPool(deps = {}) {
         films: led(found.films, filmIds),
         shows: mixSeries(led(found.live, showIds), led(found.anime, showIds), showIds.includes(16) ? 1 : 3),
       };
-      const askMovies = wantMovie && hasKey && fromCatalog.films.length < CATALOG_ENOUGH;
-      const askSeries = wantSeries && hasKey && fromCatalog.shows.length < CATALOG_ENOUGH;
+      const unseen = (rows, media) => rows.filter((r) => !(taste && ((taste.excludeImdbIds && taste.excludeImdbIds.has(r.imdbId))
+        || (taste.excludeTmdbKeys && taste.excludeTmdbKeys.has(`${media}/${r.id}`)))));
+      const unseenFilms = unseen(fromCatalog.films, "movie"), unseenShows = unseen(fromCatalog.shows, "tv");
+      if (unseenFilms.length >= CATALOG_ENOUGH) fromCatalog.films = unseenFilms;
+      if (unseenShows.length >= CATALOG_ENOUGH) fromCatalog.shows = unseenShows;
+      const recentAnime = new Set(found.anime.map((r) => r.id));
+      const askMovies = wantMovie && hasKey && unseenFilms.length < CATALOG_ENOUGH;
+      const askSeries = wantSeries && hasKey && unseenShows.length < CATALOG_ENOUGH;
       const tasks = [];
       let movieTasteTaskIdx = -1, tvTasteTaskIdx = -1;
       if (askMovies) {
@@ -71575,7 +71591,18 @@ function createBillboardPool(deps = {}) {
         hits.forEach((r) => note(toCand(type, r).key, r.genre_ids));
         pool.forEach((c, i) => note(c.key, (type === "movie" ? movieRows : seriesRows)[i].genre_ids));
       }
-      const inRecent = new Set([...movies, ...series, ...profileCands].map((c) => c.key));
+      const firstRecent = (room, skip) => {
+        const first = [], take = (c) => { if (c && first.length < room && !skip.has(c.key)) first.push(c); };
+        for (let i = 0; i < Math.max(movies.length, series.length) && first.length < room; i++) {
+          if (source !== "series") take(movies[i]);
+          if (source !== "movie") take(series[i]);
+        }
+        return first;
+      };
+      const recentRoom = (matched) => Math.max(0, 24 + Math.min(2, matched) - profileCands.length - matched);
+      // (the recent titles that get in whatever the matches are: sureRoom)
+      const sure = firstRecent(recentRoom(tasteRoom(profileCands.length, Infinity)), new Set());
+      const inRecent = new Set([...sure, ...profileCands].map((c) => c.key));
       for (let i = 0; i < Math.max(matches.movie.length, matches.series.length); i++) {
         for (const type of ["movie", "series"]) {
           const c = matches[type][i] && toCand(type, matches[type][i]);
@@ -71583,17 +71610,7 @@ function createBillboardPool(deps = {}) {
         }
       }
       const tasteCands = matchRows.slice(0, tasteRoom(profileCands.length, matchRows.length));
-      const tmdbOut = [];
-      const tmdbCap = Math.max(0, 24 + Math.min(2, tasteCands.length) - profileCands.length - tasteCands.length);
-      if (source === "mixed") {
-        const maxLen = Math.max(movies.length, series.length);
-        for (let i = 0; i < maxLen && tmdbOut.length < tmdbCap; i++) {
-          if (movies[i] && tmdbOut.length < tmdbCap) tmdbOut.push(movies[i]);
-          if (series[i] && tmdbOut.length < tmdbCap) tmdbOut.push(series[i]);
-        }
-      } else {
-        tmdbOut.push(...(wantMovie ? movies : series).slice(0, tmdbCap));
-      }
+      const tmdbOut = firstRecent(recentRoom(tasteCands.length), new Set(tasteCands.map((c) => c.key)));
       const haveImdb = new Set(tmdbOut.map((c) => c.id && `${c.type}:${c.id}`).filter(Boolean));
       const out = [...tmdbOut];
       for (const f of [...profileCands, ...tasteCands]) {
@@ -71604,6 +71621,8 @@ function createBillboardPool(deps = {}) {
       for (const c of out) {
         if (fitOf.has(c.key)) c.tasteFit = fitOf.get(c.key);
         if (genreFitOf.has(c.key)) c.genreFit = genreFitOf.get(c.key);
+        // (an anime from the recent list, for a viewer who doesn't watch any: the ranking keeps them few)
+        if (c.type === "series" && !c.tasteFit && !showIds.includes(16) && recentAnime.has(c.tmdbId)) c.fewAnime = true;
       }
       return out;
     },
@@ -71652,6 +71671,9 @@ function createBillboardPool(deps = {}) {
       const out = [];
       const stemCounts = new Map();
       const typeCounts = { movie: 0, series: 0 };
+      // (animeNext in BillboardCatalogSpec.lean: one after every three other series, while there is anything else)
+      let animeOut = 0;
+      const animeWaits = (x) => x.c.fewAnime && (animeOut + 1) * 3 > typeCounts.series - animeOut;
       const jaccard = (a, b) => {
         if (!a.length || !b.length) return 0;
         let inter = 0;
@@ -71664,10 +71686,12 @@ function createBillboardPool(deps = {}) {
         const recent = out.slice(-3);
         const needOtherType = source === "mixed" && out.length < 6 && (typeCounts.movie >= 4 || typeCounts.series >= 4);
         const crowdedType = typeCounts.movie >= 4 ? "movie" : "series";
-        const hasAlt = needOtherType && remaining.some((x) => x.c.type !== crowdedType);
+        const hasAlt = needOtherType && remaining.some((x) => x.c.type !== crowdedType && !animeWaits(x));
+        const hasOther = remaining.some((x) => !animeWaits(x));
         for (let i = 0; i < remaining.length; i++) {
           const x = remaining[i];
           if (hasAlt && x.c.type === crowdedType) continue;
+          if (hasOther && animeWaits(x)) continue;
           let s = x.rel / maxRel;
           if (x.stem && stemCounts.get(x.stem)) s -= 0.35 * stemCounts.get(x.stem);
           if (recent.length) {
@@ -71684,6 +71708,7 @@ function createBillboardPool(deps = {}) {
         out.push(chosen);
         if (chosen.stem) stemCounts.set(chosen.stem, (stemCounts.get(chosen.stem) || 0) + 1);
         if (chosen.c.type === "movie" || chosen.c.type === "series") typeCounts[chosen.c.type]++;
+        if (chosen.c.fewAnime) animeOut++;
       }
       return out.map((x) => x.c);
     },
@@ -71703,7 +71728,7 @@ function createBillboardPool(deps = {}) {
         const ad = allowAdultNow();
         return aiOn && typeof veraAi.billboardCacheKey === "function"
           ? veraAi.billboardCacheKey(vid, source, sid, ad)
-          : `${vid || "anon"}:${sid || ""}:${source}:det${ad ? ":ad" : ""}`;
+          : `${vid || "anon"}:${sid || ""}:${source}:det${ad ? ":ad" : ""}${host.settings().veraVectorForYou === false ? ":nt" : ""}`;
       };
       const runKey = cacheKeyFor();
       if (this.billboardCurating.has(runKey)) return this.billboardCurating.get(runKey);
@@ -71758,9 +71783,20 @@ function createBillboardPool(deps = {}) {
             raw: m,
           };
         };
+        // (a title one source marks as adult stays out whichever source it also comes from)
+        const marked = new Set();
+        if (!allowAdult) {
+          for (const c of [...recent, ...(Array.isArray(stockCandidates) ? stockCandidates : [])]) {
+            if (!c || !isAdultMetaRow(c)) continue;
+            if (c.id) marked.add(`${c.type}:${c.id}`);
+            const year = c.year || extractYear(c);
+            if (c.name && year) marked.add(normTitle(c.type, c.name, year));
+          }
+        }
         const filterExcl = (list, excludeSet, excludeTmdb) => list.filter((c) => {
           if (!c || !c.name) return false;
           if (!allowAdult && (isAdultMetaRow(c) || (c.raw && isAdultMetaRow(c.raw)))) return false;
+          if (marked.size && ((c.id && marked.has(`${c.type}:${c.id}`)) || (c.year && marked.has(normTitle(c.type, c.name, c.year))))) return false;
           if (c.id && excludeSet.has(c.id)) return false;
           if (c.tmdbId && excludeTmdb.has(`${c.type === "movie" ? "movie" : "tv"}/${c.tmdbId}`)) return false;
           return true;

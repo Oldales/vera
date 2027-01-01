@@ -218,7 +218,9 @@ export function createBillboardAi(deps = {}) {
     // applying a fit-gated recency bonus so great recent releases shine without weak new titles
     // beating strong matches. Cached 6 h per (viewerId, source, cacheTag) in localStorage.
     billboardCacheKey(viewerId, source = "mixed", stremioId = null, allowAdult = false) {
-      return `${viewerId || "anon"}:${stremioId || ""}:${source || "mixed"}:${client.cacheTag()}${allowAdult ? ":ad" : ""}`;
+      // (":nt": made without taste matches, "Match my taste" off)
+      const noTaste = typeof client.tasteMatchOff === "function" && client.tasteMatchOff();
+      return `${viewerId || "anon"}:${stremioId || ""}:${source || "mixed"}:${client.cacheTag()}${allowAdult ? ":ad" : ""}${noTaste ? ":nt" : ""}`;
     },
     readBillboardCache(viewerId, source = "mixed", stremioId = null, allowAdult = false) {
       if (!client.billboardAiEnabled()) return null;
@@ -286,7 +288,8 @@ export function createBillboardAi(deps = {}) {
       const pctById = aiCalibrateDecisions(rawEntries);
       const rawById = new Map(rawEntries.map((e) => [e.id, e]));
       const pool = candidates.map((c, idx) => {
-        const prior = 1 - idx / Math.max(1, candidates.length);
+        // (a taste match stands at the end of the pool: how good a match it is counts instead)
+        const prior = Math.max(1 - idx / Math.max(1, candidates.length), Number(c.tasteFit) || 0);
         const entry = rawById.get(c.key);
         let base;
         if (entry) {
