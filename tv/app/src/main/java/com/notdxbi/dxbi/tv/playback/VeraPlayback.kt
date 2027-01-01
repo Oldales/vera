@@ -193,14 +193,6 @@ internal class VeraPlayback(
             .addInterceptor { chain ->
                 val request = chain.request()
                 val response = chain.proceed(request)
-                val from = request.header("Range")?.let { RANGE_BYTES_REGEX.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L
-                // (a server that ignores where to start sends the whole file again: Media3 would read and drop gigabytes)
-                // (only once it plays: an MKV's index is read from the end before the first frame, which such a server can
-                // still give, slowly, as it always could)
-                if (response.code == 200 && from > RANGE_IGNORED_FROM && health.playing) {
-                    response.close()
-                    throw VeraRangeIgnored()
-                }
                 val curResolved = host.activeResolvedHint(url)?.toHttpUrlOrNull()
                 if ((own != null && request.url == own) || (curResolved != null && request.url == curResolved)) {
                     val total = when (response.code) {
@@ -218,6 +210,14 @@ internal class VeraPlayback(
                         throw VeraStandIn(why)
                     }
                     if (health.fileSizeBytes <= 0) health.fileSizeBytes = total
+                }
+                val from = request.header("Range")?.let { RANGE_BYTES_REGEX.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L
+                // (a server that ignores where to start sends the whole file again: Media3 would read and drop gigabytes)
+                // (only once it plays: an MKV's index is read from the end before the first frame, which such a server can
+                // still give, slowly, as it always could)
+                if (response.code == 200 && from > RANGE_IGNORED_FROM && health.playing) {
+                    response.close()
+                    throw VeraRangeIgnored()
                 }
                 response
             }
