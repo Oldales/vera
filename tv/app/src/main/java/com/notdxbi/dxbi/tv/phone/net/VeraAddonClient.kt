@@ -2,7 +2,9 @@ package com.notdxbi.dxbi.tv.phone.net
 
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
 import com.notdxbi.dxbi.tv.phone.Load
+import com.notdxbi.dxbi.tv.ranking.VeraAiringNow
 import com.notdxbi.dxbi.tv.ranking.VeraSeriesMerge
+import com.notdxbi.dxbi.tv.ranking.VeraTitleIdentity
 import com.notdxbi.dxbi.tv.phone.net.searchCatalogs as selectSearchCatalogs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -107,6 +109,8 @@ class VeraAddonClient(
         val items: List<JSONObject>,
         val errorCode: Int?,
         val unexpectedResponse: Boolean,
+        /** How many the addon sent: its next page goes by that */
+        val sent: Int = items.size,
     )
 
     private data class CachedSearchResult(
@@ -204,7 +208,10 @@ class VeraAddonClient(
                 async {
                     val parsed = sem.withPermit {
                         val url = buildResourceUrl(ref.addon.transportUrl, "catalog", ref.catalog.type, ref.catalog.id)
-                        fetchCatalog(url, policy, forceNetwork, timeoutMs = 15_000, staleOnForcedError = true)
+                        fetchCatalog(
+                            url, policy, forceNetwork, timeoutMs = 15_000, staleOnForcedError = true,
+                            airingNow = VeraAiringNow.isRow(ref.catalog.id, ref.catalog.name),
+                        )
                     }
                     progressMutex.withLock {
                         val was = rows[index]
@@ -362,6 +369,7 @@ class VeraAddonClient(
         expectedViewer: String?,
         supportsSkip: Boolean,
         forceNetwork: Boolean = false,
+        name: String? = null,
     ): DiscoverResult {
         val markedPage = extra.any { it.first == "genre" && adultGenre(it.second) }
         val allowAdult = rules != null && rules.viewerId == expectedViewer && rules.kidsAge <= 0 && rules.adultContent
@@ -380,13 +388,14 @@ class VeraAddonClient(
             policy = VeraHttp.VeraCachePolicy(maxAgeSeconds = 600, staleOnErrorSeconds = 3600),
             forceNetwork = forceNetwork,
             timeoutMs = 15_000,
+            airingNow = VeraAiringNow.isRow(catalogId, name),
         )
         if (parsed.state != Load.Ready) {
             return DiscoverResult(Load.Err, emptyList(), nextPage = false, emptyList())
         }
         // A required genre can mark the entire answer even when its previews have no genres.
         val rows = if (markedPage) parsed.items.map { JSONObject(it.toString()).put("adult", true) } else parsed.items
-        val rawCount = rows.size
+        val rawCount = parsed.sent
         val filtered = filterItems(
             rules = rules,
             expectedViewer = expectedViewer,
@@ -487,10 +496,16 @@ class VeraAddonClient(
         var pendingSeriesAnswers: java.util.concurrent.atomic.AtomicReferenceArray<JSONObject?>? = null
         val prefetched = HashMap<String, Deferred<JSONObject?>>()
 
+        /** The answers so far that are about this title (TitleIdentitySpec.lean), install order */
+        fun gathered(all: java.util.concurrent.atomic.AtomicReferenceArray<JSONObject?>): List<Pair<AddonDescriptor, JSONObject>> {
+            val got = candidates.indices.mapNotNull { i -> all.get(i)?.let { candidates[i].first to it } }
+            return VeraTitleIdentity.usable(got.map { it.second }, id).map { got[it] }
+        }
+
         fun readMeta(addon: AddonDescriptor, body: String): JSONObject? {
             val meta = runCatching { JSONObject(body).optJSONObject("meta") }.getOrNull() ?: return null
             // A source flag alone never gives a title permission to play restricted streams.
-            return meta.takeIf { !addon.adult || titleMarkedAdult(it) }
+            return meta.takeIf { (!addon.adult || titleMarkedAdult(it)) && !VeraTitleIdentity.otherKind(it, type, id) }
         }
 
         if (candidates.size == 1) {
@@ -519,13 +534,14 @@ class VeraAddonClient(
                     }
                     if (meta != null) {
                         answers.set(index, meta)
-                        winner.complete(addon to meta)
+                        // (under another database's id it may be another title: it waits until all have answered)
+                        if (VeraTitleIdentity.direct(meta, id)) winner.complete(addon to meta)
                     }
                     meta
                 }
                 job.invokeOnCompletion {
                     if (remaining.decrementAndGet() == 0) {
-                        winner.complete(null)
+                        winner.complete(gathered(answers).firstOrNull())
                     }
                 }
                 jobs += job
@@ -551,7 +567,7 @@ class VeraAddonClient(
                     } else {
                         // (join, not await: a fetch cancelled by clearMemory() just counts as no answer)
                         withTimeoutOrNull(SERIES_WAIT_MS) { jobs.forEach { it.join() } }
-                        val got = candidates.indices.mapNotNull { i -> answers.get(i)?.let { candidates[i].first to it } }
+                        val got = gathered(answers)
                         if (got.isNotEmpty()) {
                             val best = VeraSeriesMerge.pickMost(got.map { VeraSeriesMerge.episodeCount(it.second) })
                             sourceAddonId = got[best].first.id
@@ -572,7 +588,7 @@ class VeraAddonClient(
             val waitAnswers = pendingSeriesAnswers
             repairAsyncScope.launch {
                 withTimeoutOrNull(SERIES_WAIT_MS) { waitJobs.forEach { it.join() } }
-                val got = candidates.indices.mapNotNull { i -> waitAnswers.get(i)?.let { candidates[i].first to it } }
+                val got = gathered(waitAnswers)
                 var bestSourceId = firstSourceId
                 var merged = withContext(Dispatchers.Default) { JSONObject(normalized.toString()) }
                 var mergedOthers = false
@@ -998,6 +1014,7 @@ class VeraAddonClient(
         }
         if (out.isNull("id") || out.optString("id", "").isEmpty()) out.put("id", fallbackId)
         if (out.isNull("type") || out.optString("type", "").isEmpty()) out.put("type", fallbackType)
+        if (!IMDB_ID_RE.matches(fallbackId)) VeraTitleIdentity.note(out, fallbackId)
 
         if (!out.isNull("name")) {
             val name = out.optString("name", "")
@@ -1061,10 +1078,11 @@ class VeraAddonClient(
         forceNetwork: Boolean,
         timeoutMs: Int,
         staleOnForcedError: Boolean = false,
+        airingNow: Boolean = false,
     ): ParsedCatalog {
         if (url == null) return ParsedCatalog(Load.Err, emptyList(), errorCode = null, unexpectedResponse = false)
         val resp = safeGetCached(url, policy, forceNetwork, timeoutMs, staleOnForcedError)
-        return parseCatalogResponse(resp)
+        return parseCatalogResponse(resp, airingNow)
     }
 
     private suspend fun safeGetCached(
@@ -1108,7 +1126,7 @@ class VeraAddonClient(
         }
     }
 
-    private fun parseCatalogResponse(resp: VeraHttp.VeraHttpResponse?): ParsedCatalog {
+    private fun parseCatalogResponse(resp: VeraHttp.VeraHttpResponse?, airingNow: Boolean = false): ParsedCatalog {
         if (resp == null) {
             return ParsedCatalog(Load.Err, emptyList(), errorCode = null, unexpectedResponse = false)
         }
@@ -1128,15 +1146,17 @@ class VeraAddonClient(
             ?: return ParsedCatalog(Load.Err, emptyList(), errorCode = null, unexpectedResponse = true)
         val items = ArrayList<JSONObject>(metas.length())
         val seenKeys = HashSet<String>(metas.length())
+        val today = if (airingNow) VeraSeriesMerge.isoOfDay(VeraSeriesMerge.todayEpochDay()) else ""
         for (i in 0 until metas.length()) {
             val raw = metas.optJSONObject(i) ?: continue
+            if (airingNow && !VeraAiringNow.isOut(raw, today)) continue
             val item = previewJson(raw)
             val type = if (item.isNull("type")) "" else item.optString("type", "")
             val id = if (item.isNull("id")) "" else item.optString("id", "")
             if (type.isNotBlank() && id.isNotBlank() && !seenKeys.add("$type:$id")) continue
             items.add(item)
         }
-        return ParsedCatalog(Load.Ready, items, errorCode = null, unexpectedResponse = false)
+        return ParsedCatalog(Load.Ready, items, errorCode = null, unexpectedResponse = false, sent = metas.length())
     }
 
     private fun skeletonRow(index: Int, ref: AddonCatalogRef): RawCatalogRow = RawCatalogRow(

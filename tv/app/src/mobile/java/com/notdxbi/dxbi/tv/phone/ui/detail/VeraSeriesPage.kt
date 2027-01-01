@@ -478,9 +478,12 @@ internal fun VeraSeriesPage(
                             }
                         }
                     }
+                    // (the core marks it in the title it has open, which isn't this one until it's ready)
+                    val canMark = details?.state == Load.Ready && details.coreReady
                     EpisodeSheetAction(
                         if (ep.watched) VeraUiIcons.CheckCircle else VeraUiIcons.Check,
                         if (ep.watched) "Mark as unwatched" else "Mark as watched",
+                        enabled = canMark,
                         showTopDivider = hasAbove,
                     ) {
                         actionEpisode = null
@@ -490,6 +493,7 @@ internal fun VeraSeriesPage(
                         EpisodeSheetAction(
                             VeraUiIcons.DoneAll,
                             "Mark up to E${ep.episode} as watched",
+                            enabled = canMark,
                             showTopDivider = true,
                         ) {
                             actionEpisode = null

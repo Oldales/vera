@@ -6,6 +6,7 @@ import com.notdxbi.dxbi.tv.phone.net.VeraAddonClient
 import com.notdxbi.dxbi.tv.phone.net.metaJsonToDetailsJson
 import com.notdxbi.dxbi.tv.phone.net.titleMarkedAdult
 import com.notdxbi.dxbi.tv.phone.net.titleState
+import com.notdxbi.dxbi.tv.ranking.VeraTitleIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -123,13 +124,28 @@ internal fun mergeDetails(
         return Details.from(JSONObject().put("state", "Err").put("selected",
             JSONObject().put("metaPath", JSONObject().put("type", curType).put("id", curId))))
     }
+    // (the core shows the first addon that answers, also one that took the id for another title: TitleIdentitySpec.lean)
+    val coreTitle = effectiveCore?.optJSONObject("meta")?.takeIf { coreDetails?.state == Load.Ready }?.let {
+        VeraTitleIdentity.core(
+            core = it,
+            own = nativeMetaJson?.takeIf { matchingNative?.result?.state == Load.Ready },
+            ownSettled = target == null || matchingNative?.result?.state == Load.Err,
+            id = curId,
+        )
+    }
+    val otherTitle = coreTitle == VeraTitleIdentity.Core.OTHER
     val genres = knownGenres(curType, curId)
-        ?: extractMetaGenres(effectiveCore?.optJSONObject("meta") ?: nativeMetaJson)
+        ?: extractMetaGenres(effectiveCore?.optJSONObject("meta")?.takeIf { !otherTitle } ?: nativeMetaJson)
     val nativeVera = if (expectedViewer != null && rules != null && rules.viewerId == expectedViewer) {
         titleState(rules, expectedViewer, curType, curId, knownAge(curType, curId), genres)
     } else null
 
-    if (coreDetails == null || coreDetails.state != Load.Ready || coreDetails.title == null) {
+    if (coreDetails != null && coreTitle == VeraTitleIdentity.Core.WAIT) return coreDetails.copy(
+        state = Load.Loading, title = null, cast = emptyList(), directors = emptyList(), videos = emptyList(),
+        resumeVideoId = null, resumeMs = 0L, durationMs = 0L, coreReady = false,
+    )
+
+    if (coreDetails == null || coreDetails.state != Load.Ready || coreDetails.title == null || otherTitle) {
         if (matchingNative?.result?.state == Load.Ready && nativeMetaJson != null) {
             val base = Details.from(metaJsonToDetailsJson(nativeMetaJson, nativeVera)) ?: return coreDetails
             val cachedIds = libraryIds?.takeIf { expectedViewer != null && it.first == expectedViewer }?.second
@@ -138,12 +154,16 @@ internal fun mergeDetails(
             val mergedBlock = stricterBlock(coreDetails?.vera?.block, nativeVera?.block ?: "pending")
             val finalVera = (nativeVera ?: coreDetails?.vera)?.copy(block = mergedBlock)
                 ?: VeraTitle("pending", "", false, false, false)
+            // (where they left off in another title isn't this one's)
+            val resumed = coreDetails?.takeIf { !otherTitle }
             return base.copy(
+                // (the page that was asked for, also when its details came under the same title's id elsewhere)
+                metaId = curId,
                 videoId = aliasedVideoId(target, coreDetails?.videoId ?: target?.videoId ?: base.videoId),
                 title = base.title?.copy(inLibrary = inLib),
-                resumeVideoId = coreDetails?.resumeVideoId ?: cont?.videoId,
-                resumeMs = coreDetails?.resumeMs ?: 0L,
-                durationMs = coreDetails?.durationMs ?: 0L,
+                resumeVideoId = resumed?.resumeVideoId ?: cont?.videoId,
+                resumeMs = resumed?.resumeMs ?: 0L,
+                durationMs = resumed?.durationMs ?: 0L,
                 streams = coreDetails?.streams.orEmpty(),
                 vera = finalVera,
                 coreReady = false,
@@ -163,7 +183,10 @@ internal fun mergeDetails(
             } else null
     }
 
-    val readyNativeJson = nativeMetaJson?.takeIf { matchingNative?.result?.state == Load.Ready }
+    val coreMeta = effectiveCore?.optJSONObject("meta")
+    val readyNativeJson = nativeMetaJson?.takeIf {
+        matchingNative?.result?.state == Load.Ready && (coreMeta == null || VeraTitleIdentity.fills(coreMeta, it, curId))
+    }
     val repairedVideos = if (readyNativeJson != null) {
         val byId = HashMap<String, String>()
         val bySe = HashMap<Pair<Int, Int>, String>()
@@ -200,7 +223,7 @@ internal fun mergeDetails(
     val directors = coreDetails.directors.ifEmpty { nativeDetails?.directors.orEmpty() }
     val cast = coreDetails.cast.ifEmpty { nativeDetails?.cast.orEmpty() }
     // (series merge, REV 205: a merged show's name from another addon when it differs from Cinemeta's; display only)
-    val mergedName = nativeMetaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")
+    val mergedName = readyNativeJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")
     val title = if (mergedName != null) coreDetails.title?.copy(name = mergedName) else coreDetails.title
     val videoId = aliasedVideoId(target, coreDetails.videoId)
     return coreDetails.copy(cast = cast, directors = directors, videos = videos, vera = mergedVera, title = title, videoId = videoId)

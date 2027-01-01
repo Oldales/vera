@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.net
 
 import com.notdxbi.dxbi.tv.phone.VeraTitle
+import com.notdxbi.dxbi.tv.ranking.VeraTitleIdentity
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -533,6 +534,7 @@ fun metaJsonToDetailsJson(meta: JSONObject, vera: VeraTitle? = null): JSONObject
     preview.put("cast", JSONArray(cast))
     preview.put("directors", JSONArray(directors))
     preview.put("videos", videosOut)
+    meta.optJSONArray(VeraTitleIdentity.KEY)?.let { preview.put(VeraTitleIdentity.KEY, it) }
 
     val metaId = meta.optText("id")
     val selected = if (metaId != null) {

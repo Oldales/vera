@@ -142,6 +142,8 @@ class VeraNet private constructor(
             val skip = VeraSkipClient(
                 settings = settings,
                 diskCache = diskCache,
+                cinemetaBase = cinemetaBaseUrl,
+                anilistUrl = anilistUrl,
                 clientOverride = clientOverride,
             )
             val reviews = VeraReviewsClient(
