@@ -209,7 +209,7 @@ internal fun RemoveImportDialog(model: StatsModel, onClose: () -> Unit) {
         confirmEnabled = !busy,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("They leave All time, Top titles and People on all your devices. Vera won't add them again.")
+            Text("They leave your totals, Top titles and People on all your devices. Vera won't add them again.")
             Text("Your Stremio library stays as it is.")
         }
     }

@@ -193,6 +193,32 @@ describe("the stats' rules", () => {
     assert.deepEqual(only(all.topTitles, "name", "seconds"), [["B", 9000], ["A", 1600], ["C", 50]], "one whose years aren't known is in All time only");
   });
 
+  rule("summary", "what was finished before Vera counts in its year, when that is known", () => {
+    const [a, b, c, d] = [show("tt1", "A"), film("tt2", "B", { year: 1994, genres: ["Crime"], cast: ["One"] }), film("tt3", "C"), film("tt4", "D")];
+    const before = (title, seconds, year, more) => undated(title, seconds, { ...more, years: { [year]: seconds } });
+    const diary = {
+      lines: [line(d, "2026-12-30T20:00", 600, { finished: false })], now: ms("2026-12-31T12:00"), legacyDays: { "2026-11-20": 1000 },
+      imports: [before(a, 2400, 2026, episode(1)), before(a, 2400, 2026, episode(2)), before(b, 6000, 2026), undated(c, 5000), undated(a, 2400, episode(3))],
+      legacy: [undated(b, 1000, { finished: false, years: { 2026: 1000 } })],
+    };
+    const now = stats(diary), then = stats({ ...diary, year: 2025 }), all = stats({ ...diary, year: "all" });
+    assert.deepEqual([now.totals.films, now.totals.episodes, now.totals.seconds, now.totals.estimatedSeconds], [1, 2, 600 + 4800 + 6000, 4800 + 5000]);
+    assert.deepEqual(only(now.topTitles, "name", "seconds", "count", "estimated"), [["B", 6000, 1, true], ["A", 4800, 2, true], ["D", 600, 0, undefined]]);
+    assert.deepEqual([only(now.genres, "name"), only(now.people.actors, "name"), now.decades], [[["Crime"]], [["One"]], [{ decade: 1990, films: 1 }]]);
+    assert.equal(now.chart.days.reduce((sum, one) => sum + one.seconds, 0), 600, "never in the chart");
+    assert.deepEqual([then.totals.films, then.topTitles, now.years], [0, [], [2026]]);
+    assert.deepEqual([all.totals.films, all.totals.episodes], [2, 3], "All time has those without a year too");
+  });
+
+  rule("summary", "a film finished before Vera stays in its year when it is played again in a later one", () => {
+    const a = film("tt1", "A"), b = show("tt2", "B"), covered = [undated(a, 6000, { years: { 2026: 6000 } }), undated(b, 2400, { ...episode(1), years: { 2026: 2400 } })];
+    const again = [line(a, "2027-02-01T20:00", 6000), line(b, "2027-02-02T20:00", 2400, episode(1))], at = { now: ms("2027-03-01T12:00"), covered };
+    const count = (more) => { const { films, episodes } = stats({ ...at, ...more }).totals; return [films, episodes]; };
+    assert.deepEqual([count({ lines: again, year: 2026 }), count({ lines: again, year: 2027 }), count({ lines: again, year: "all" })], [[1, 1], [1, 1], [1, 1]]);
+    const same = [line(a, "2026-12-30T20:00", 6000), line(b, "2026-12-30T23:00", 2400, episode(2))];
+    assert.deepEqual(count({ lines: same, year: 2026 }), [1, 2], "a line of that year counts instead, but only for its own episode");
+  });
+
   rule("summary", "each label is from the newest row of the title that has it", () => {
     const rows = {
       lines: [
@@ -302,8 +328,9 @@ describe("the story's rules", () => {
 
   rule("story", "its hours have the old days too, and its plays only what was a line", () => {
     const before = undated(film("tt77", "Before the diary"), 9000, { finished: false, years: { 2026: 9000 } });
-    const { titles, slides, plays } = story({ lines: ten, legacy: [before], legacyDays: { "2026-01-15": 5, "2026-02-01": 40, "2025-12-31": 9 } });
-    assert.equal(titles.some((one) => one.id === "tt77"), false, "its slides are made of plays, and an old title has none");
+    const imports = [undated(film("tt78", "From the library"), 9000, { years: { 2026: 9000 } })];
+    const { titles, slides, plays } = story({ lines: ten, legacy: [before], imports, covered: imports, legacyDays: { "2026-01-15": 5, "2026-02-01": 40, "2025-12-31": 9 } });
+    assert.equal(titles.some((one) => one.id === "tt77" || one.id === "tt78"), false, "its slides are made of plays, and an old title has none");
     assert.deepEqual([slides[1].seconds, plays.reduce((all, one) => all + one.seconds, 0)], [345, 300]);
   });
 
@@ -347,6 +374,11 @@ describe("the story's rules", () => {
     assert.equal(left({ tt1: 3 }, seen("tt1", 3, "01")), undefined, "seen to the end");
   });
 
+  rule("summary", "one genre under two addons' names is one genre", () => {
+    const [a, b, c] = [film("tt1", "A", { genres: ["Science Fiction", "Drama"] }), film("tt2", "B", { genres: ["Sci-Fi"] }), show("tt3", "C", { genres: ["Sci-Fi & Fantasy", "Sci-Fi", "Action & Adventure"] })];
+    const lines = [line(a, "2026-03-01T10:00", 60), line(b, "2026-03-02T10:00", 70), line(c, "2026-03-03T10:00", 100, episode(1))];
+    assert.deepEqual(only(stats({ lines }).genres, "name", "seconds"), [["Sci-Fi", 230], ["Action", 100], ["Adventure", 100], ["Fantasy", 100], ["Drama", 60]]);
+  });
   rule("story", "its genres count how many titles each has", () => {
     const [a, b] = [film("tt1", "A", { genres: ["Drama", "War"] }), film("tt2", "B", { genres: ["Drama"] })];
     assert.deepEqual(slide({ lines: [...ten, line(a, "2026-03-01T10:00", 60), line(b, "2026-03-02T10:00", 70)] }, "genres"), {

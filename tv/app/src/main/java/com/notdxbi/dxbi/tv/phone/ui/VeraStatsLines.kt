@@ -100,8 +100,8 @@ internal object StatsWords {
             if (hours < 24) "of watching"
             else "That's ${statsPlural((hours / 24).toInt(), "day")}" + (if (hours % 24 == 0L) "" else " and ${statsPlural((hours % 24).toInt(), "hour")}") + " of watching",
         )
-        if (page.year == null && page.estimatedSeconds > 0) add("Includes about ${rounded(page.estimatedSeconds)} from before Vera, estimated")
-        if (page.year != null && page.since.startsWith("${page.year}-")) add("Counted from ${longDate(page.since)}, when Vera started")
+        if (page.estimatedSeconds > 0) add("Includes about ${rounded(page.estimatedSeconds)} from before Vera, estimated")
+        else if (page.year != null && page.since.startsWith("${page.year}-")) add("Counted from ${longDate(page.since)}, when Vera started")
     }
 
     /** (number, what it is) */
@@ -231,7 +231,7 @@ internal object StatsWords {
     fun beforeVera(history: StatsHistory): String {
         val n = history.imported.size
         val time = rounded(history.imported.sumOf { it.seconds })
-        return "Vera also added ${statsPlural(n, "title")} from your Stremio library, about $time. The times are estimates and only count in All time."
+        return "Vera also added ${statsPlural(n, "title")} from your Stremio library, about $time. The times are estimates. What your library can't place in a year only counts in All time."
     }
 
     /** The first words of Delete all history. [history] null: not known here (Settings) */

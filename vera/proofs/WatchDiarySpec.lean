@@ -1672,6 +1672,15 @@ theorem frozen_years_add_up (frozen : Nat) (running : Nat → Nat) (cut : Nat) (
   simp [frozenIn]
   omega
 
+/-! An import has no dates, but Stremio's library says when a title was added and when it was played last (`yearOf` in
+    `vera/stats/import.js`). Every episode was watched between the two, so when both are in one year, all of them were. Else a
+    series is in no year. (A film is one watch: the last one's year, an estimate.) -/
+theorem one_year_holds_all (year : Nat → Nat) (later : ∀ a b, a ≤ b → year a ≤ year b) (added watched last : Nat)
+    (from_ : added ≤ watched) (to : watched ≤ last) (same : year added = year last) : year watched = year added := by
+  have := later _ _ from_
+  have := later _ _ to
+  omega
+
 /-! What waits while the page sleeps is noted with only the last tick of a playback (`note` in `vera/stats/recorder.js`). `tick`:
     the seconds so far and the count they are from; a count that is lower than before began again. -/
 

@@ -85,7 +85,7 @@ describe("the page's answers", () => {
     const dev = await device().start();
     for (let i = 0; i < 12; i++) await dev.watched(i % 2 ? FILM : OTHER, T - (i + 1) * DAY);
     const year = await dev.stats.statsV3({ v: 3, weekStart: 1 });
-    assert.deepEqual([year.v, year.year, year.totals.films, year.totals.seconds, year.story, year.off, year.full], [3, 2026, 12, 12 * 2400, 2026, undefined, undefined]);
+    assert.deepEqual([year.v, year.year, year.totals.films, year.totals.seconds, year.story, year.off, year.full], [3, 2026, 12, 12 * 2400, undefined, undefined, undefined]);
     assert.deepEqual(year.genres, [{ name: "Drama", seconds: 12 * 2400, browse: { type: "all", genre: "18" } }]);
     const history = await dev.stats.statsHistory({});
     assert.deepEqual([history.rows.length, history.watches, history.since, history.next, history.imported, history.hidden], [12, 12, dayOf(T - 12 * DAY), "", [], []]);
@@ -95,14 +95,15 @@ describe("the page's answers", () => {
   });
 
   test("the December story is on that year's page and on this year's, and only while it can be out", async () => {
-    const dev = await device().start();
-    for (let i = 0; i < 10; i++) await dev.watched(FILM, T - (i + 1) * DAY);
-    await dev.watched(FILM, T - 400 * DAY);
+    const dev = await device().start(), YEAR = 365 * DAY;
+    for (let i = 0; i < 10; i++) for (const ago of [0, YEAR]) await dev.watched(FILM, T + YEAR - ago - (i + 1) * DAY);
     const at = async (when, year) => { dev.clock = when.getTime(); return (await dev.stats.statsV3({ year })).story; };
-    const [last, soon] = [new Date(2026, 11, 31, 12), new Date(2027, 0, 10, 12)];
-    assert.deepEqual([await at(last, 2026), await at(last, 2025)], [2026, undefined]);
-    assert.deepEqual([await at(soon), await at(soon, 2026), await at(soon, "all")], [2026, 2026, undefined]);
-    assert.equal(await at(new Date(2027, 0, 16, 12)), undefined);
+    const [last, soon] = [new Date(2027, 11, 31, 12), new Date(2028, 0, 10, 12)];
+    assert.deepEqual([await at(last, 2027), await at(last, 2026)], [2027, undefined]);
+    assert.deepEqual([await at(soon), await at(soon, 2027), await at(soon, "all")], [2027, 2027, undefined]);
+    assert.equal(await at(new Date(2028, 0, 16, 12)), undefined);
+    // (2026 had the diary for its last days only)
+    for (const when of [new Date(2026, 11, 31, 12), new Date(2027, 0, 10, 12)]) assert.deepEqual([await at(when), await at(when, 2026)], [undefined, undefined]);
   });
 
   test("the state: Watch stats off still shows what there is; loading only while a first pull is on its way", async () => {

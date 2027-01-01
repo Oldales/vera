@@ -96,6 +96,34 @@ describe("the library", () => {
     assert.deepEqual(only(await dev.lines(), "titleId", "episode", "seconds", "finished"), [[SHOW, undefined, 3600, false], [SPLIT, undefined, 5400, false]]);
   });
 
+  test("the year: a film's is that of its last play, a series' only when it was added in it too", async () => {
+    const now = new Date(T).getFullYear(), at = (year) => new Date(year, 5, 1).toISOString(), [A, B, D] = ["tt99999921", "tt99999922", "tt99999923"];
+    const dated = (one, added, last) => ({ ...one, ...(added && { _ctime: at(added) }), state: { ...one.state, lastWatched: last ? at(last) : null } });
+    const meta = (id) => show(id, 2), shows = Object.fromEntries([SHOW, SPLIT, D].map((id) => [id, meta(id)]));
+    const dev = await device({
+      library: [
+        dated(item(FILM, 100, { timesWatched: 1 }), now - 3, now - 1), dated(item(A, 100, { timesWatched: 1 }), now - 1, 0), dated(item(B, 30), now, now),
+        dated(series(SHOW, 80, seen(shows[SHOW], 2)), now - 1, now - 1), dated(series(SPLIT, 80, seen(shows[SPLIT], 2)), now - 2, now - 1), dated(series(D, 80, seen(shows[D], 2)), 0, now),
+      ], metas: { [FILM]: film(), [A]: film(A), [B]: film(B), ...shows },
+    }).start();
+    await dev.imports.importTitles();
+    const years = async () => Object.fromEntries((await dev.imports.imported("main")).counted.map((row) => [row.titleId, row.years]));
+    assert.deepEqual(await years(), { [FILM]: { [now - 1]: 6000 }, [A]: undefined, [B]: { [now]: 1800 }, [SHOW]: { [now - 1]: 2400 }, [SPLIT]: undefined, [D]: undefined });
+    assert.equal((await dev.lines()).some((row) => "years" in row), false, "it is never stored");
+    dev.library = dev.library.map((one) => ({ ...one, state: { ...one.state, lastWatched: at(now + 2) } }));
+    assert.deepEqual((await years())[B], { [now]: 1800 }, "nothing was watched after it was imported");
+    dev.library = [];
+    assert.deepEqual(Object.values(await years()).filter(Boolean), [], "the library isn't here");
+  });
+
+  test("the year of an import stays when its film is played again later", async () => {
+    const dev = await device({ library: [item(FILM, 100, { timesWatched: 1 })], metas: { [FILM]: film() } }).start();
+    await dev.imports.importTitles();
+    await dev.watched(T - DAY, FILM);
+    const { counted, covered } = await dev.imports.imported("main");
+    assert.deepEqual([counted, only(covered, "titleId", "years")], [[], [[FILM, { [new Date(T - 30 * DAY).getFullYear()]: 6000 }]]]);
+  });
+
   test("odd seconds: none is lost", async () => {
     const meta = show(SHOW, 7), dev = await device({ library: [series(SHOW, 0, seen(meta, 7), { overallTimeWatched: 16_801_000 })], metas: { [SHOW]: meta } }).start();
     await dev.imports.importTitles();

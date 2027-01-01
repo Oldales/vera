@@ -6,6 +6,17 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+## 2.38.636
+
+- **Your stats: a year counts what you finished before the new history (Android phone and tablet, Vera TV Beta):** films and episodes that came
+  from your Stremio library had no date, so 2026 said 0 films finished. A film now counts in the year it was last played, and a series when it was
+  added and last played in one year. The rest stays in *All time* only, and the page says which hours are an estimate
+  (`yearOf` in `vera/stats/import.js`, `vera/stats/summary.js`, `WatchDiarySpec.lean` section 11).
+- **Your stats: one genre has one name (all apps):** addons call one genre "Sci-Fi" or "Science Fiction", and TMDB has "Sci-Fi & Fantasy" for
+  shows, so its hours were split over several lines. They count together now (`GENRE_NAMES` in `vera/stats/summary.js`).
+- **Your year in slides starts with 2027 (Android phone and tablet):** the slides are made of plays with a day and a time, and the new history only has those of
+  2026's last days. The first story comes out on 1 December 2027 (`STORY_FIRST` in `vera/stats/contract.js`).
+
 ## 2.38.635
 
 - **Your stats: a year has its titles again (all apps):** what was watched in Vera before the new page came counted in a year's hours, but its
