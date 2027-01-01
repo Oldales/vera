@@ -137,7 +137,8 @@ function createDesktopTitle(assets) {
                 const meta = model.readyMeta(state);
                 if (!meta || !meta.name || (type === "series" && !meta.videos?.some(v => v.season != null))) return;
                 const lib = state.libraryItem;
-                const signature = JSON.stringify([meta.inLibrary, meta.watched, lib?.removed, lib?.temp, lib?.state, meta.videos?.map(v => [v.id, v.watched, v.progress])]);
+                const signature = JSON.stringify([meta.inLibrary, meta.watched, lib?.removed, lib?.temp, lib?.state, meta.videos?.map(v => [v.id, v.watched, v.progress, v.upcoming]),
+                    new Date().toISOString().slice(0, 10)]);
                 if (signature === lastState) return;
                 const first = !snap;
                 snap = { type, id, meta, lib };
@@ -318,8 +319,9 @@ function createDesktopTitle(assets) {
         function hero() {
             const person = m.people.filter(p => p.photo && !["Creator", "Director"].includes(p.role)).slice(0, 3);
             const cast = btn("cast", '<span class="stack">' + person.map(p => img(p.photo)).join("") + "</span>Cast & info" + icon("next"), "faces");
-            const play = icon("play") + esc(principal());
-            const controls = btn("play", play + (resume(playing()) ? '<span class="remain">' + remaining() + '</span>' : ""), "primary")
+            const play = m.coming ? esc(m.coming) : icon("play") + esc(principal());
+            const main = m.coming ? "primary coming" : "primary", off = m.coming ? 'aria-disabled="true"' : "";
+            const controls = btn("play", play + (resume(playing()) ? '<span class="remain">' + remaining() + '</span>' : ""), main, "", off)
                 + btn("stream", icon("streams") + "Streams" + icon("down"), "glass")
                 + btn("trailer", icon("trailer") + "Trailer", "glass")
                 + ib("save", listed() ? "tick" : "plus", listed() ? "Remove from My List" : "Add to My List", "circle", 'aria-pressed="' + listed() + '"')
@@ -328,7 +330,7 @@ function createDesktopTitle(assets) {
             const marks = scores();
             $("nav").innerHTML = ib("back", "back", "Back") + btn("home", "VERA", "brand", "Vera home")
                 + '<div class="navlinks">' + btn("home", "Home") + btn("discover", "Discover") + btn("library", "My List") + '</div>'
-                + '<div class="miniResume">' + logo() + btn("mini", play, "primary") + '</div>'
+                + '<div class="miniResume">' + logo() + btn("mini", play, main, "", off) + '</div>'
                 + '<div class="navright">' + btn("search", icon("search") + 'Search <kbd class="key">/</kbd>', "shortcut", "Search titles and episodes")
                 + (settings.watchParty ? ib("party", "users", "Watch Party") : "")
                 + btn("profile", esc(model.initials(viewer.name) || "V"), "who", viewer.name || "Profile") + "</div>";
@@ -655,6 +657,11 @@ function createDesktopTitle(assets) {
                 return;
             }
             const rows = dpage.streamItems().filter(available);
+            // (one that plays: it's out, whatever its dates say, so Play is back. A row can turn into one while it stays in place)
+            if (rows.length && extra.streamState !== "hasUsable" && classifyStreamState(rows.map(row => streamTools.data(row) || {})) === "hasUsable") {
+                extra.streamState = "hasUsable";
+                render();
+            }
             if (rows.length && rows.length === sourceRows.length && rows.every((row, i) => row === sourceRows[i])) return;
             const restore = root.activeElement?.dataset.k;
             sourceRows = rows;
@@ -767,6 +774,8 @@ function createDesktopTitle(assets) {
                     return downloads.download(type, id, [v?.id || id], m.name, code(v), selectVideo);
                 case "play":
                 case "mini":
+                    if (m.coming) return toast("Not out yet. Anything found already is under Streams.");
+                    return select(v, true);
                 case "playep":
                 case "stream": return select(v, k !== "stream");
                 case "source": {

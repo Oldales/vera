@@ -4,8 +4,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
-## Unreleased
+## 2.38.637
 
+- **"Coming Mar 5" instead of Play (all apps):** a film or series that isn't out yet had a Play button that found nothing. The button now says when it
+  comes, or only the year when no day is known. Play stays when you've started it, when an addon already has a stream that plays, when one episode is out,
+  or when nothing says that it isn't out. *Streams* still works. On Windows and TV an addon's "Not yet aired" doesn't arrive, so a title dated only to
+  this year keeps Play there (`comingWhen` in `VeraTitleMetadata.kt` and `vera/core/title-metadata.js`, `TitleMetadataSpec.lean` section 1b).
+- **An anime's page no longer waits for an addon that hangs (Android phone and tablet, iPhone and iPad):** when no addon had the anime under its own id,
+  the page waited up to 15 seconds for the last one before it trusted an answer under another id. Vera now asks the public anime id list (ARM,
+  `arm.haglund.dev`) whether the two ids are the same show, and opens the page right away when they are (`VeraAddonClient.kt`, `VeraTitleIdentity.kt`,
+  `TitleIdentitySpec.lean`).
 - **An anime's page never mixes in another show (Android phone and tablet, iPhone and iPad):** *The One Piece* opened with Beyblade's logo. An addon had
   taken its MyAnimeList id for another show's, answered first and had more episodes, and the wrong logo was then remembered for two weeks. An answer under
   another id now counts only when it names the same title as the one for the id itself, and logos remembered so far are looked up again

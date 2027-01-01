@@ -223,6 +223,27 @@ test("Streams of one film never put their state on the next film", async () => {
   assert.equal(p.title.extra.streamState, undefined);
 });
 
+test("a stream that plays for one episode stays known while another episode has none", async () => {
+  let source = "WEB";
+  const p = await titlePage({
+    globals: {
+      veraTvList: { build: () => [{ st: { name: source }, d: { source } }], options: async () => ({}) },
+      veraPick: { order: (x) => x, choose: (x) => ({ item: x[0] }) },
+      classifyStreamState: ([x]) => (x.source === "WEB" ? "hasUsable" : "noStreams"),
+    },
+  });
+  p.title.model.series = true;
+  p.title.streamsWindow({ id: "tt1", season: 1, episode: 1 }, p.title.elFor("top", 0));
+  await settle();
+  assert.equal(p.title.extra.streamState, "hasUsable");
+  p.T.closeAllModals();
+  source = "CAM";
+  p.title.model.series = true;
+  p.title.streamsWindow({ id: "tt1", season: 1, episode: 1 }, p.title.elFor("top", 0));
+  await settle();
+  assert.equal(p.title.extra.streamState, "hasUsable");
+});
+
 // ---- 3: signed out ----
 
 test("the signed-out screen keeps the remote: arrows, both kinds of Back, and OK", async () => {

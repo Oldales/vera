@@ -1,3 +1,4 @@
+import * as rules from "../../core/title-metadata.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -260,4 +261,39 @@ test("desktop related() works keyless when veraCatalog.fetchFranchise is present
     assert.equal(out.collection, col);
     assert.equal(out.like.length, 1);
     assert.equal(out.like[0].id, "tt0816692");
+});
+
+test("desktop: Play on a title that isn't out says so and starts nothing, its streams still open", async () => {
+    const said = [], picked = [];
+    const context = (m) => ({
+        live: () => true, playing: () => null, m, toast: (t) => said.push(t), select: (v, play) => picked.push(play), dismiss() {},
+    });
+    const press = (m, k) => handler("activate", context(m))({ dataset: { k }, focus() {} });
+    await press({ coming: "Coming Mar 5", videosAll: [] }, "play");
+    await press({ coming: "Coming Mar 5", videosAll: [] }, "mini");
+    assert.equal(said.length, 2);
+    assert.deepEqual(picked, []);
+    await press({ coming: "Coming Mar 5", videosAll: [] }, "stream");
+    await press({ coming: "", videosAll: [] }, "play");
+    assert.deepEqual(picked, [false, true]);
+});
+
+test("desktop: a stream that plays gives a title its Play back, one filmed in a cinema doesn't", () => {
+    const { classifyStreamState } = rules;
+    let drawn = 0;
+    const extra = {}, sources = { innerHTML: "", textContent: "" };
+    const list = (source) => {
+        const row = { source, querySelector: () => null, hasAttribute: () => false };
+        handler("refreshSources", {
+            live: () => true, sourceId: "tt1", sourceReady: "tt1", sourceRows: [row], quickPlay: { videoOf: () => ({ videoId: "tt1" }) },
+            location: { hash: "" }, $: () => sources, dpage: { streamItems: () => [row] }, available: () => true, root: {}, extra,
+            streamTools: { data: (el) => ({ source: el.source }) }, classifyStreamState, render: () => drawn++, option: () => "row", focus() {},
+        })();
+    };
+    list("CAM");
+    assert.equal(extra.streamState, undefined);
+    list("WEB");
+    assert.equal(extra.streamState, "hasUsable");
+    list("WEB");
+    assert.equal(drawn, 1);
 });

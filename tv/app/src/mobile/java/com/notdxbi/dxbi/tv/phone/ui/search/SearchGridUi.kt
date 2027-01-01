@@ -409,7 +409,8 @@ internal fun SearchGrid(
                                     .background(Color.Black.copy(alpha = .7f), CircleShape).padding(VeraSpace.xs).size(14.dp),
                             )
                         }
-                        val date = if (o.isNull("released")) "" else o.optString("released")
+                        // (addons send the time too, "2027-03-05T00:00:00.000Z": only the day is for reading and comparing)
+                        val date = if (o.isNull("released")) "" else o.optString("released").take(10)
                         if (searchIsoDateRegex.containsMatchIn(date) && date > today) {
                             Text(
                                 date,

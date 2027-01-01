@@ -72,8 +72,21 @@ extension VeraShared {
     /** "In theaters · Digital Jan 4": nil when a film is simply out. `streams` nil: not asked for yet; `settled`: all addons answered */
     func releaseBadge(_ about: TitleAbout, streams: [StreamOption]?, settled: Bool) async -> ReleaseBadge? {
         guard let release = about.release else { return nil }
-        let signals = streams.map { $0.map { ["source": $0.source, "clip": $0.clip, "pending": $0.pending] as JSON } }
-        return (await ask("releaseBadge", ["release": release, "streams": signals, "settled": settled]) as? JSON).map(ReleaseBadge.init)
+        return (await ask("releaseBadge", ["release": release, "streams": Self.signals(streams), "settled": settled]) as? JSON).map(ReleaseBadge.init)
+    }
+
+    private static func signals(_ streams: [StreamOption]?) -> [JSON]? {
+        streams.map { $0.map { ["source": $0.source, "clip": $0.clip, "pending": $0.pending] as JSON } }
+    }
+
+    /** "Coming Jan 9", for where Play is when a title isn't out (VeraTitleMetadata.comingWhen). nil: it has Play */
+    func coming(_ details: Details, type: String, status: String?, about: TitleAbout?, streams: [StreamOption]?, settled: Bool) async -> String? {
+        let series = type != "movie"
+        let episodes = details.videos.map { Self.object(["season": $0.season, "released": $0.released, "upcoming": $0.upcoming]) }
+        return await ask("coming", [
+            "type": type, "status": status ?? (series ? about?.status : nil), "released": details.released ?? about?.released,
+            "year": details.title?.year, "episodes": episodes, "release": about?.release, "streams": Self.signals(streams), "settled": settled,
+        ]) as? String
     }
 
     /** The streams a list shows, in order. `quality` ("4K") and `provider` nil: any; `ready`: only those that start at once */
@@ -303,11 +316,14 @@ struct ReleaseBadge: Equatable {
     var detail: String
     /** Something to know before pressing Play, rather than a plain fact */
     var warns: Bool
+    /** It isn't out at all */
+    var upcoming: Bool
 
     init(_ o: JSON) {
         label = o.string("label")
         detail = o.string("detail")
         warns = o.string("tone") == "AMBER"
+        upcoming = o.string("kind") == "UPCOMING"
     }
 }
 

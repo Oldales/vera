@@ -247,6 +247,20 @@ function createTitleModel(T = {}) {
       const releaseBadge = releaseVerdict && typeof formatReleaseBadge === "function"
         ? formatReleaseBadge(releaseVerdict)
         : null;
+      const playAt = resumeOf(type, meta, lib);
+      const comingAt = typeof comingWhen === "function" ? comingWhen({
+        type,
+        status: meta.status || info.status || (series && tmdb ? tmdb.status : ""),
+        released: meta.released || info.released || (series && tmdb ? tmdb.first_air_date : null),
+        year: meta.releaseInfo || info.releaseInfo,
+        episodes: videos,
+        release: movieRelease,
+        streamState: extra.streamState || "pending",
+        // (any progress at all: Resume itself starts only after a while)
+        started: playAt.kind !== "play" || Number(st.timeOffset) > 0 || Number(st.timesWatched) > 0 || Number(st.flaggedWatched) > 0 ||
+          videos.some((v) => v.watched || Number(v.progress) > 0),
+      }) : null;
+      const coming = comingAt == null ? "" : comingLabel(comingAt);
       const more = extra.more || {};
       const vids = (more.videos && more.videos.length ? more.videos
         : (meta.trailerStreams || []).filter((t) => t && t.ytId).map((t) => ({ key: t.ytId, name: t.title || "Trailer", type: "Trailer" }))
@@ -273,9 +287,12 @@ function createTitleModel(T = {}) {
         poster: typeof T.capImg === "function" ? T.capImg(meta.poster || info.poster || "", "poster") : (meta.poster || info.poster || ""),
         year, length, genres, cert: certOf(type, tmdb) || (cat && typeof cat.cert === "string" ? cat.cert.trim() : ""), ratings,
         summary: String(meta.description || info.description || (tmdb && tmdb.overview) || (cat && cat.overview) || ""),
-        credit, people, brands: brandList, brandHeading, releaseBadge, videos: vids, collection, like,
+        credit, people, brands: brandList, brandHeading, coming,
+        // (not said twice: "Coming ..." is on the button then)
+        releaseBadge: coming && releaseVerdict && releaseVerdict.kind === "upcoming" ? null : releaseBadge,
+        videos: vids, collection, like,
         seasons, seasonPosters, videosAll: videos,
-        resume: resumeOf(type, meta, lib),
+        resume: playAt,
         inList, watched, epWatched,
         runtimeMin: minutes,
         raw: { meta, lib },

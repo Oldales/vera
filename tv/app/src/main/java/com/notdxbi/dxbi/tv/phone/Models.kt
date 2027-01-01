@@ -307,6 +307,9 @@ data class Details(
     val inLibraryKnown: Boolean = true,
     /** Vera's own meta lookup for this title (null: not asked yet); with [state], DetailAnswer decides the #24 failure */
     val nativeLoad: Load? = null,
+    /** Whether it's out, in its addon's words ("Not yet aired"), and since when (VeraTitleMetadata.comingWhen) */
+    val status: String? = null,
+    val released: String? = null,
 ) {
     val seasons: List<Int> get() = videos.mapNotNull { it.season }.distinct().sortedWith(compareBy({ it == 0 }, { it }))
 
@@ -331,6 +334,8 @@ data class Details(
                 streams = o.optJSONArray("streams").objects().map { g ->
                     StreamGroup(g.optString("addon"), load(g), g.optJSONArray("items").objects().map(Stream::from))
                 },
+                status = meta?.text("status"),
+                released = meta?.text("released"),
             )
         }
     }

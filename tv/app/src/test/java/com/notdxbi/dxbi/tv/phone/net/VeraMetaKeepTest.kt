@@ -33,6 +33,19 @@ class VeraMetaKeepTest {
     }
 
     @Test
+    fun anEpisodeStillToComeIsKeptAsThatOnlyWithoutADate() {
+        val m = meta()
+        for (i in 0..1) m.getJSONArray("videos").getJSONObject(i).put("upcoming", true)
+        val videos = VeraMetaKeep.slim(m).getJSONArray("videos")
+        assertFalse("its date says it", videos.getJSONObject(0).has("upcoming"))
+        assertTrue(videos.getJSONObject(1).getBoolean("upcoming"))
+        for (no in listOf("", "TBA", "2027-02-30")) {
+            m.getJSONArray("videos").getJSONObject(0).put("released", no)
+            assertTrue(no, VeraMetaKeep.slim(m).getJSONArray("videos").getJSONObject(0).getBoolean("upcoming"))
+        }
+    }
+
+    @Test
     fun aMergedNameIsStillKnownAsOne() {
         val m = meta().put(VeraAddonClient.MERGED_NAME_KEY, true)
         assertTrue(VeraMetaKeep.slim(m).optBoolean(VeraAddonClient.MERGED_NAME_KEY))

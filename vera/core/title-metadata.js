@@ -106,7 +106,7 @@ export function extractMovieRelease(tmdbInfo, fallbackReleased = null) {
       }
     }
   }
-  const topRel = cleanIsoDate(tmdbInfo && tmdbInfo.release_date) || cleanIsoDate(fallbackReleased);
+  const topRel = cleanIsoDate(tmdbInfo && tmdbInfo.release_date) || utcDay(fallbackReleased);
   if (!theatrical) {
     theatrical = topRel;
   } else if (topRel) {
@@ -182,7 +182,8 @@ export function classifyMovieRelease(release, { todayIso = todayIsoUtc(), stream
         ? { kind: "inTheaters", date: null, camOnly: true }
         : { kind: "upcoming", date: isoFromDays(td), camOnly: false };
     }
-    if (status === "upcomingStatus") {
+    // (a release on the list is over by now: only the status is behind)
+    if (status === "upcomingStatus" && !tc) {
       return isCam
         ? { kind: "inTheaters", date: null, camOnly: true }
         : { kind: "upcoming", date: null, camOnly: false };
@@ -203,6 +204,60 @@ export function classifyMovieRelease(release, { todayIso = todayIsoUtc(), stream
   return isCam
     ? { kind: "camOnly", date: null, camOnly: true }
     : { kind: "online", date: null, camOnly: false };
+}
+
+const NOT_OUT_WORDS = new Set(["not yet aired", "upcoming", "not yet released", "unreleased", "tba"]);
+
+/** Its day in UTC, as today is: "2027-01-02T00:05:00+09:00" is January 1st. null without a date */
+function utcDay(raw) {
+  const day = cleanIsoDate(raw);
+  const at = day && /^.{10}[T ]([01]\d|2[0-3]):([0-5]\d)(?::\d{2}(?:[.,]\d+)?)?([+-])(0\d|1[0-4]):?([0-5]\d)$/.exec(raw.trim());
+  if (!at) return day;
+  const ahead = (Number(at[4]) * 60 + Number(at[5])) * (at[3] === "-" ? -1 : 1);
+  return isoFromDays(parseIsoDays(day) + Math.floor((Number(at[1]) * 60 + Number(at[2]) - ahead) / 1440));
+}
+
+/** January 1st is what databases write when they only know the year */
+function comingLater(released, year, todayIso) {
+  const day = utcDay(released);
+  const written = day && day > todayIso ? cleanIsoDate(released) : null;
+  if (written && !written.endsWith("-01-01")) return day;
+  const y = written ? written.slice(0, 4) : (/\d{4}/.exec(String(year || "")) || [])[0];
+  return y && y >= todayIso.slice(0, 4) ? y : "";
+}
+
+/**
+ * A title that isn't out has "Coming Jan 9" where Play is: when it comes, as a day ("2027-01-09"), only a year ("2027")
+ * or "" when nobody knows. null: Play stays, also when nothing says that it isn't out. 1:1 with `comingFilm` and
+ * `comingShow` in `TitleMetadataSpec.lean` and `VeraTitleMetadata.comingWhen`.
+ * `started`: they're in it, have seen it or have it downloaded. `release`: a film's release dates, when they're known.
+ */
+export function comingWhen({ type, status, released, year, episodes = [], release = null, streamState = "pending", started = false }, todayIso = todayIsoUtc()) {
+  if (started || streamState === "hasUsable") return null;
+  const said = NOT_OUT_WORDS.has(String(status || "").trim().toLowerCase()) || mapTmdbStatus(status) === "upcomingStatus";
+  const own = utcDay(released);
+  const ahead = (!!own && own > todayIso) || ((/\d{4}/.exec(String(year || "")) || [""])[0] > todayIso.slice(0, 4));
+  if (type === "movie") {
+    if (streamState === "camOnly") return null;
+    if (!release) return said || ahead ? comingLater(released, year, todayIso) : null;
+    const verdict = classifyMovieRelease(release, { todayIso, streamState });
+    const confirmed = !!release.theatricalConfirmed || !!release.onlineDate;
+    if (verdict.kind === "upcoming") return confirmed && verdict.date ? verdict.date : comingLater(verdict.date && verdict.date !== own ? verdict.date : released, year, todayIso);
+    return said && !confirmed ? comingLater(released, year, todayIso) : null;
+  }
+  // (a recap or a trailer among the specials can be out long before the show)
+  const shown = episodes.filter((v) => Number(v.season) !== 0 || v.season == null);
+  const regular = shown.length ? shown : episodes;
+  const days = regular.map((v) => utcDay(v.released));
+  if (days.some((d) => d && d <= todayIso)) return null;
+  const allToCome = regular.length > 0 && regular.every((v, i) => days[i] || v.upcoming);
+  if (!said && !allToCome && !ahead) return null;
+  return days.filter(Boolean).sort()[0] || comingLater(released, year, todayIso);
+}
+
+/** "Coming Jan 9", "Coming Mar 5, 2028", "Coming 2028" or "Coming soon" */
+export function comingLabel(at, todayIso = todayIsoUtc()) {
+  return `Coming ${formatShortReleaseDate(at, todayIso) || at || "soon"}`;
 }
 
 export function formatReleaseBadge(verdict, todayIso = todayIsoUtc()) {

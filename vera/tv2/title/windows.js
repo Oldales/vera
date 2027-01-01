@@ -326,7 +326,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
             state = s;
             options = opts;
             loading = (Array.isArray(s.streams) ? s.streams : []).some((g) => g && g.content && g.content.type === "Loading");
-            if (!m.series) {
+            {
               const signals = items.map((x) => ({
                 source: (x && x.d && x.d.source) || "Other",
                 clip: !!(x && x.d && x.d.clip),
@@ -335,7 +335,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
               const nextState = typeof classifyStreamState === "function"
                 ? classifyStreamState(signals, !loading)
                 : "pending";
-              if (this.extra.streamState !== nextState) {
+              // (a series: what one episode has says it's out, and another without streams doesn't take that back)
+              if (m.series ? nextState === "hasUsable" && this.extra.streamState !== nextState : this.extra.streamState !== nextState) {
                 this.extra.streamState = nextState;
                 this.scheduleRebuild();
               }

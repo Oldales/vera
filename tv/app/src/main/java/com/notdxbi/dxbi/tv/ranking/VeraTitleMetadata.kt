@@ -198,7 +198,7 @@ object VeraTitleMetadata {
             }
         }
         val tmdbRel = tmdbInfo?.let { if (it.isNull("release_date")) null else it.optString("release_date") }
-        val topRel = cleanIsoDate(tmdbRel) ?: cleanIsoDate(fallbackReleased)
+        val topRel = cleanIsoDate(tmdbRel) ?: utcDay(fallbackReleased)
         if (theatrical == null) {
             theatrical = topRel
         } else if (topRel != null) {
@@ -271,7 +271,8 @@ object VeraTitleMetadata {
                 return if (isCam) ReleaseVerdict(ReleaseKind.IN_THEATERS, camOnly = true)
                 else ReleaseVerdict(ReleaseKind.UPCOMING, date = isoFromDays(td))
             }
-            if (status == TmdbStatusKind.UPCOMING_STATUS) {
+            // (a release on the list is over by now: only the status is behind)
+            if (status == TmdbStatusKind.UPCOMING_STATUS && !tc) {
                 return if (isCam) ReleaseVerdict(ReleaseKind.IN_THEATERS, camOnly = true)
                 else ReleaseVerdict(ReleaseKind.UPCOMING)
             }
@@ -289,6 +290,78 @@ object VeraTitleMetadata {
         return if (isCam) ReleaseVerdict(ReleaseKind.CAM_ONLY, camOnly = true)
         else ReleaseVerdict(ReleaseKind.ONLINE)
     }
+
+    /** What is known of a regular episode for [comingWhen] */
+    data class EpisodeFact(val season: Int?, val released: String?, val upcoming: Boolean)
+
+    private val YEAR_RE = Regex("\\d{4}")
+
+    /**
+     * A title that isn't out has "Coming Jan 9" where Play is: when it comes, as a day ("2027-01-09"), only a year
+     * ("2027") or "" when nobody knows. Null: Play stays, also when nothing says that it isn't out. 1:1 with
+     * `comingFilm` and `comingShow` in `TitleMetadataSpec.lean`.
+     *
+     * [started]: they're in it, have seen it or have it downloaded. [status], [released], [year]: its addon's.
+     * [release]: a film's release dates, when they're known.
+     */
+    fun comingWhen(
+        type: String,
+        status: String?,
+        released: String?,
+        year: String?,
+        episodes: List<EpisodeFact> = emptyList(),
+        release: ReleaseInfo? = null,
+        streamState: StreamState = StreamState.PENDING,
+        started: Boolean = false,
+        todayIso: String = todayIsoUtc(),
+    ): String? {
+        if (started || streamState == StreamState.HAS_USABLE) return null
+        val said = VeraAiringNow.NOT_OUT.contains(status?.trim()?.lowercase(Locale.ROOT)) ||
+            mapTmdbStatus(status) == TmdbStatusKind.UPCOMING_STATUS
+        val ahead = utcDay(released)?.let { it > todayIso } == true ||
+            YEAR_RE.find(year.orEmpty())?.value?.let { it > todayIso.take(4) } == true
+        if (type == "movie") {
+            if (streamState == StreamState.CAM_ONLY) return null
+            val verdict = release?.let { classifyMovieRelease(it, todayIso, streamState) }
+                ?: return if (said || ahead) later(released, year, todayIso) else null
+            val confirmed = release.theatricalConfirmed || release.onlineDate != null
+            return when {
+                verdict.kind == ReleaseKind.UPCOMING ->
+                    if (confirmed && verdict.date != null) verdict.date else later(verdict.date?.takeIf { it != utcDay(released) } ?: released, year, todayIso)
+                said && !confirmed -> later(released, year, todayIso)
+                else -> null
+            }
+        }
+        // (a recap or a trailer among the specials can be out long before the show)
+        val regular = episodes.filter { it.season != 0 }.ifEmpty { episodes }
+        val days = regular.map { utcDay(it.released) }
+        if (days.any { it != null && it <= todayIso }) return null
+        val allToCome = regular.isNotEmpty() && regular.indices.all { days[it] != null || regular[it].upcoming }
+        if (!said && !allToCome && !ahead) return null
+        return days.filterNotNull().minOrNull() ?: later(released, year, todayIso)
+    }
+
+    private val OFFSET_RE = Regex("^.{10}[T ]([01]\\d|2[0-3]):([0-5]\\d)(?::\\d{2}(?:[.,]\\d+)?)?([+-])(0\\d|1[0-4]):?([0-5]\\d)$")
+
+    /** Its day in UTC, as today is: "2027-01-02T00:05:00+09:00" is January 1st. Null without a date */
+    private fun utcDay(raw: String?): String? {
+        val day = cleanIsoDate(raw) ?: return null
+        val (h, m, sign, oh, om) = OFFSET_RE.find(raw!!.trim())?.destructured ?: return day
+        val ahead = (oh.toInt() * 60 + om.toInt()) * if (sign == "-") -1 else 1
+        return isoFromDays(parseIsoDays(day)!! + Math.floorDiv(h.toInt() * 60 + m.toInt() - ahead, 1440))
+    }
+
+    /** January 1st is what databases write when they only know the year */
+    private fun later(released: String?, year: String?, todayIso: String): String {
+        val written = cleanIsoDate(released)?.takeIf { utcDay(released)!! > todayIso }
+        if (written != null && !written.endsWith("-01-01")) return utcDay(released)!!
+        val y = written?.take(4) ?: YEAR_RE.find(year.orEmpty())?.value
+        return if (y != null && y >= todayIso.take(4)) y else ""
+    }
+
+    /** "Coming Jan 9", "Coming Mar 5, 2028", "Coming 2028" or "Coming soon" */
+    fun comingLabel(at: String, todayIso: String = todayIsoUtc()): String =
+        "Coming " + formatShortReleaseDate(at, todayIso).ifEmpty { at }.ifEmpty { "soon" }
 
     fun formatReleaseBadge(verdict: ReleaseVerdict, todayIso: String = todayIsoUtc()): ReleaseBadge? {
         if (verdict.kind == ReleaseKind.ONLINE) return null
