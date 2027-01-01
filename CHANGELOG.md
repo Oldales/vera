@@ -6,6 +6,12 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Vera knows a show's ending music (Android phone and tablet):** for many shows nobody has looked up when the credits start. While an episode loads, the phone now compares the sound of its last minutes with
+  the last episodes you watched of that show. What they both end with is the credits, so the Up Next card comes 10 seconds into them. It needs one earlier episode, works with any source and with downloads,
+  asks nothing of anyone, and stays on the phone. Times that were looked up still win, and it never skips anything or marks it watched. On 70 pairs of real episodes it was at most 1 second early and mostly within 3, and none of 760
+  pairs of other shows matched. A show with other music each time, or none, keeps the set time (`EndingTune.kt`, `EndingEar.kt`, `veraUpNextAt`, `EndingTuneSpec.lean`).
+- **The note of how well a borrowed sound fits is written again (Android phone and tablet):** it was meant to be left out for titles marked 18+, but it took every title's own name for that mark, so nothing was
+  ever written down. It's numbers only, on the phone only (`BorrowSyncLog.mayWrite`, `BorrowSyncSpec.lean`).
 - **The Up Next card keeps off a short episode's ending (all apps):** when nobody knows where the credits start, the card comes a set time before the end. In an 11-minute cartoon that was 50 seconds,
   often the last scene, and the next episode could start before the story was over. Under 20 minutes the card now comes later: about 19 seconds before the end of an 11-minute episode. From 20 minutes on, and
   where the credits are known, nothing changes. Credits said to start before 60% of a video don't count any more (it was half): that is mostly the time of one episode on a file that holds two

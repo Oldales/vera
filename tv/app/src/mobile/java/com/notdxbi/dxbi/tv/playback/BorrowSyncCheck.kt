@@ -232,8 +232,12 @@ class BorrowSyncEar(private val fromUs: Long, size: Int) {
         private const val GAP_US = 50_000.0
 
         /** [samples] from [fromMs] on, for [longMs]; null when it was stopped or there's a gap. [decoder] is used up. */
-        fun hear(decoder: CastDecoder, release: () -> Unit, samples: List<BorrowSample>, fromMs: Long, longMs: Long, stop: () -> Boolean): FloatArray? {
-            val ear = BorrowSyncEar(fromMs * 1000, (longMs * BorrowSyncMatch.RATE / 1000).toInt())
+        fun hear(decoder: CastDecoder, release: () -> Unit, samples: List<BorrowSample>, fromMs: Long, longMs: Long, stop: () -> Boolean): FloatArray? =
+            hear(decoder, release, samples, fromMs * 1000, (longMs * BorrowSyncMatch.RATE / 1000).toInt(), stop)
+
+        /** The same, [size] samples from [fromUs] on */
+        fun hear(decoder: CastDecoder, release: () -> Unit, samples: List<BorrowSample>, fromUs: Long, size: Int, stop: () -> Boolean): FloatArray? {
+            val ear = BorrowSyncEar(fromUs, size)
             try {
                 for (s in samples) {
                     if (stop()) return null
@@ -266,9 +270,8 @@ object BorrowSyncLog {
 
     fun file(context: Context): File? = context.getExternalFilesDir(null)?.let { File(it, NAME) }
 
-    /** Only for a title the 18+ check found clean: not for one marked 18+, nor when that isn't known */
-    fun mayWrite(stream: org.json.JSONObject): Boolean = stream.optString("veraAdult") == "clean" &&
-        stream.opt("veraAdultAllowed") != true && stream.optString("veraAdultTitle").isEmpty()
+    /** Only for a title the 18+ check found clean: not for one marked 18+, nor when that isn't known. (veraAdultTitle is any title's own name.) */
+    fun mayWrite(stream: org.json.JSONObject): Boolean = stream.optString("veraAdult") == "clean" && stream.opt("veraAdultAllowed") != true
 
     /** [bare]: windows that weren't loaded or were cut short. [why]: empty when the windows agree. Times in milliseconds; [laterMs]: the viewer's own. */
     fun line(windows: Int, bare: Int, v: BorrowSyncMatch.Verdict, why: String, laterMs: Long, cpuMs: Long, forms: String): String {

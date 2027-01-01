@@ -187,6 +187,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         override fun onPlaybackStateChanged(state: Int) = subtitlesWait()
     }
 
+    // Vera: where the credits start, by the music this episode's ending shares with the last one's
+    private val ending = com.notdxbi.dxbi.tv.playback.EndingEar(activity, stream, online = { host.creditsOnlineMs }) { film?.sound }
+    override val creditsHeardMs get() = ending.creditsMs
+
     // Vera: small pictures over the seek bar, from a small copy
     private val seekPreviews by lazy {
         com.notdxbi.dxbi.tv.playback.SeekPreviewController(
@@ -253,6 +257,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         exo.addListener(waits)
         subtitlesWait()
         seekPreviews.start(exo)
+        ending.start(exo)
         // headphone buttons, Bluetooth and the small window's controls reach the player
         // (an id of its own: Up Next opens the next player before this one is gone, and two sessions
         // with one id crash the app)
@@ -438,6 +443,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
         exo?.removeListener(waits)
         borrowed.release()
         seekPreviews.release()
+        ending.release()
         callFocus?.release()
         callFocus = null
         veraSkipTimes.stop()

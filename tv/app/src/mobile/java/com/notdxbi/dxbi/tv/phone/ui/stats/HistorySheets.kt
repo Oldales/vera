@@ -232,6 +232,7 @@ internal fun DeleteAllHistory(model: StatsModel, onClose: () -> Unit) {
             busy = false
             error = deleteHistoryError(answer)
             if (error.isEmpty()) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.notdxbi.dxbi.tv.playback.EndingEar.clear(context) }
                 onClose()
                 VeraNotice.say(context, "History deleted")
             }

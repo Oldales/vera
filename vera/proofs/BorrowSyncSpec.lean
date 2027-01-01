@@ -262,16 +262,17 @@ theorem nothing_for_adult {α : Type} (line : α) : written true line = none := 
 /-- What the 18+ check said of the title: `legacy` is an answer from before it said more, or none -/
 inductive AdultClass | clean | adult | legacy deriving DecidableEq
 
-/-- `BorrowSyncLog.mayWrite`: only a title the check found clean, that isn't marked 18+ either -/
-def mayWrite (cls : AdultClass) (adultAllowed adultTitle : Bool) : Bool :=
-  decide (cls = .clean) && !adultAllowed && !adultTitle
+/-- `BorrowSyncLog.mayWrite`: only a title the check found clean, that isn't marked 18+ either (`veraAdultAllowed`).
+    `veraAdultTitle` says nothing of it: it's the title's own name, which every title has. -/
+def mayWrite (cls : AdultClass) (adultAllowed : Bool) : Bool :=
+  decide (cls = .clean) && !adultAllowed
 
-theorem may_write_iff (cls : AdultClass) (allowed titled : Bool) :
-    mayWrite cls allowed titled = true ↔ cls = .clean ∧ allowed = false ∧ titled = false := by
-  cases cls <;> cases allowed <;> cases titled <;> decide
+theorem may_write_iff (cls : AdultClass) (allowed : Bool) :
+    mayWrite cls allowed = true ↔ cls = .clean ∧ allowed = false := by
+  cases cls <;> cases allowed <;> decide
 
-theorem nothing_unless_clean {α : Type} (cls : AdultClass) (allowed titled : Bool) (line : α) (h : cls ≠ .clean) :
-    written (!mayWrite cls allowed titled) line = none := by
+theorem nothing_unless_clean {α : Type} (cls : AdultClass) (allowed : Bool) (line : α) (h : cls ≠ .clean) :
+    written (!mayWrite cls allowed) line = none := by
   simp [written, mayWrite, h]
 
 /-! ## 5. Whether it fits, before it's heard (phone: `BorrowFitRules`)
