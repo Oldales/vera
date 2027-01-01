@@ -218,7 +218,9 @@ export function createBillboardAi(deps = {}) {
     // applying a fit-gated recency bonus so great recent releases shine without weak new titles
     // beating strong matches. Cached 6 h per (viewerId, source, cacheTag) in localStorage.
     billboardCacheKey(viewerId, source = "mixed", stremioId = null, allowAdult = false) {
-      return `${viewerId || "anon"}:${stremioId || ""}:${source || "mixed"}:${client.cacheTag()}${allowAdult ? ":ad" : ""}`;
+      // (":nt": made without taste matches, "Match my taste" off)
+      const noTaste = typeof client.tasteMatchOff === "function" && client.tasteMatchOff();
+      return `${viewerId || "anon"}:${stremioId || ""}:${source || "mixed"}:${client.cacheTag()}${allowAdult ? ":ad" : ""}${noTaste ? ":nt" : ""}`;
     },
     readBillboardCache(viewerId, source = "mixed", stremioId = null, allowAdult = false) {
       if (!client.billboardAiEnabled()) return null;
@@ -286,7 +288,8 @@ export function createBillboardAi(deps = {}) {
       const pctById = aiCalibrateDecisions(rawEntries);
       const rawById = new Map(rawEntries.map((e) => [e.id, e]));
       const pool = candidates.map((c, idx) => {
-        const prior = 1 - idx / Math.max(1, candidates.length);
+        // (a taste match stands at the end of the pool: how good a match it is counts instead)
+        const prior = Math.max(1 - idx / Math.max(1, candidates.length), Number(c.tasteFit) || 0);
         const entry = rawById.get(c.key);
         let base;
         if (entry) {
@@ -318,14 +321,20 @@ export function createBillboardAi(deps = {}) {
         return hit / (a.size + b.size - hit);
       };
       const picked = [], pickedMeta = [], stemCounts = new Map(), typeCounts = new Map(), remaining = [...pool];
+      // (anime from the recent lists, for a viewer who watches none: one after every three other series while there is
+      // anything else, as in rankBillboardDeterministic; animeNext in BillboardCatalogSpec.lean)
+      let animeOut = 0;
+      const animeWaits = (r) => r.c.fewAnime && (animeOut + 1) * 3 > (typeCounts.get("series") || 0) - animeOut;
       const wantBalance = source === "mixed" && pool.some((p) => p.c.type === "movie") && pool.some((p) => p.c.type === "series");
       while (remaining.length && picked.length < limit) {
         const recent = pickedMeta.slice(-3);
         let bestIdx = -1, bestScore = -Infinity;
+        const hasOther = remaining.some((o) => !animeWaits(o));
         for (let i = 0; i < remaining.length; i++) {
           const r = remaining[i];
+          if (hasOther && animeWaits(r)) continue;
           if (wantBalance && picked.length < 6 && (typeCounts.get(r.c.type) || 0) >= 4) {
-            const otherLeft = remaining.some((o) => o.c.type !== r.c.type);
+            const otherLeft = remaining.some((o) => o.c.type !== r.c.type && !animeWaits(o));
             if (otherLeft) continue;
           }
           const pen = r.stem ? 0.25 * (stemCounts.get(r.stem) || 0) : 0;
@@ -343,6 +352,7 @@ export function createBillboardAi(deps = {}) {
         pickedMeta.push(chosen);
         if (chosen.stem) stemCounts.set(chosen.stem, (stemCounts.get(chosen.stem) || 0) + 1);
         typeCounts.set(chosen.c.type, (typeCounts.get(chosen.c.type) || 0) + 1);
+        if (chosen.c.fewAnime) animeOut++;
       }
       return { list: picked, applied: true };
     },
@@ -477,11 +487,16 @@ export function createBillboardAi(deps = {}) {
       });
       // Blend only Chat's chosen picks so rejected pool candidates can never outrank Chat's own lower picks
       const blended = this.blendBillboard(pickedPool, scoredMap, { source, limit, now, signals, claimedForYou });
-      const finalList = [...blended.list];
-      if (finalList.length < limit) {
-        for (let i = 0; i < pool.length && finalList.length < limit; i++) {
-          if (!used.has(i)) finalList.push(pool[i]);
-        }
+      const ordered = [...blended.list, ...pool.filter((c, i) => !used.has(i))];
+      // (the model's picks alone may be anime only: the share counts over the whole list, as in blendBillboard)
+      const finalList = [];
+      let animeOut = 0, seriesOut = 0;
+      while (ordered.length && finalList.length < limit) {
+        const next = ordered.findIndex((c) => !c.fewAnime || (animeOut + 1) * 3 <= seriesOut - animeOut);
+        const c = ordered.splice(Math.max(0, next), 1)[0];
+        finalList.push(c);
+        if (c.type === "series") seriesOut++;
+        if (c.fewAnime) animeOut++;
       }
       client.saveStatus({ model, mode: "chat", ok: true, scored: validPicks.length, pool: pool.length, ms }, "billboardCurate");
       return { list: finalList, applied: true, aiFailed: false };

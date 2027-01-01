@@ -711,4 +711,30 @@ theorem static_id_map_warm_never_metered (a : Audience) (staticEnabled : Bool) :
     staticIdMapWarmAllowed a staticEnabled false = false := by
   simp [staticIdMapWarmAllowed]
 
+/-- Recent, well-known titles for Home's billboard (`/s/v1/browse/recent-<films|series|anime>.json`, `fetchRecent`): a
+    browse answer, so it is read for the default audience only. Like the ID map it has a backoff of its own: until the
+    daily build has made it, a 404 leaves every other static file in use, and the Worker answers instead. -/
+def recentStaticAllowed (a : Audience) (staticEnabled recentBackoff : Bool) : Bool :=
+  staticAllowed .browse a && staticEnabled && !recentBackoff
+
+theorem recent_static_never_for_restricted (a : Audience) (staticEnabled recentBackoff : Bool)
+    (h : a.kidsSafe = true ∨ a.maxAge.isSome = true ∨ a.includeAdult = true) :
+    recentStaticAllowed a staticEnabled recentBackoff = false := by
+  have hb := restricted_never_static_browse a h
+  simp [recentStaticAllowed, hb]
+
+structure RecentCooldownState where
+  mainStaticDown : Bool
+  recentBackoff : Bool
+  deriving DecidableEq, Repr
+
+def onRecentFailure (s : RecentCooldownState) : RecentCooldownState := { s with recentBackoff := true }
+
+theorem recent_failure_preserves_main_static_cooldown (s : RecentCooldownState) :
+    (onRecentFailure s).mainStaticDown = s.mainStaticDown := rfl
+
+theorem recent_failure_goes_to_worker (a : Audience) (staticEnabled : Bool) (s : RecentCooldownState) :
+    recentStaticAllowed a staticEnabled (onRecentFailure s).recentBackoff = false := by
+  simp [recentStaticAllowed, onRecentFailure]
+
 end CatalogStaticSpec

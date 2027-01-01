@@ -803,6 +803,7 @@ test('Built plugin Phase 3 Stage 1: tasteSnapshot, recentBillboardCandidates, cu
       readBillboardCache: () => cachedItems,
     },
     veraSearch: {
+      canCurateBillboard: () => true,
       recentBillboardCandidates: async () => [],
       curateBillboardPool: async () => {
         curateCalls++;
@@ -2014,6 +2015,7 @@ test('REV 86: profile-specific billboard pool (For you + profile-genre TMDB slic
     forYou: fyObj,
     veraAi: builtAi,
     veraSearch: {
+      canCurateBillboard: () => true,
       libraryState: () => 'ok',
       libraryOnItsWay: () => false,
       allowAdult: () => allowAdultFlag,

@@ -44,6 +44,27 @@ export const BROWSE_PRESET_MEDIAS = Object.freeze(["all", "movie", "tv", "anime"
 export const BROWSE_PRESET_SORTS = Object.freeze(["score", "popular", "newest", "gem"]);
 export const BROWSE_PRESET_PAGES = Object.freeze([1, 2, 3]);
 export const BROWSE_PRESET_LIMIT = 24;
+// Home's billboard (`s/v1/browse/recent-<list>.json`): the same `/v1/query` params as `recentParams` in vera/reco/catalog.js.
+export const RECENT_DAYS = 180;
+export const RECENT_LISTS = Object.freeze({
+  films: { media: "movie", minScore: "620" },
+  series: { media: "tv", isAnime: "0", excludeTvGenres: TV_NOISE_CSV, minScore: "640" },
+  anime: { media: "tv", isAnime: "1", excludeTvGenres: TV_NOISE_CSV, minScore: "700" },
+});
+
+export function recentListParams(list, nowMs) {
+  return {
+    ...RECENT_LISTS[list],
+    sort: "popular",
+    dir: "desc",
+    page: "1",
+    limit: "60",
+    hasImdb: "1",
+    releasedAfter: isoUtcDate(nowMs - RECENT_DAYS * 86400000),
+    releasedBefore: isoUtcDate(nowMs),
+    include: "overview",
+  };
+}
 
 const DEFAULT_AUDIENCE = Object.freeze({ kidsSafe: false, maxAge: null, includeAdult: false });
 
@@ -589,6 +610,24 @@ export function buildStaticCatalogAssets({
 
     let browseCount = 0;
     let browseBytes = 0;
+    const writeBrowse = (name, sp, { includeOverview = false } = {}) => {
+      const built = buildCatalogQuery(sp, effectiveNowMs);
+      if (built.error) throw new Error(`Preset ${name} failed: ${built.error}`);
+      const rows = db.prepare(built.sql).all(...built.args);
+      const json = JSON.stringify({
+        schemaVersion: SCHEMA_VERSION,
+        page: built.page,
+        limit: built.limit,
+        more: rows.length > built.limit && built.page < 50,
+        sort: built.sort,
+        dir: built.dir,
+        gems: !!built.gemsOnly,
+        items: rows.slice(0, built.limit).map((r) => formatTitleRow(r, { includeOverview })),
+      });
+      writeFileSync(join(browseDir, `${name}.json`), json);
+      browseCount++;
+      browseBytes += Buffer.byteLength(json, "utf8");
+    };
     for (const mediaKey of BROWSE_PRESET_MEDIAS) {
       for (const sort of BROWSE_PRESET_SORTS) {
         for (const page of BROWSE_PRESET_PAGES) {
@@ -602,27 +641,12 @@ export function buildStaticCatalogAssets({
           sp.set("limit", String(BROWSE_PRESET_LIMIT));
           sp.set("hasImdb", "1");
           sp.set("releasedBefore", builtDate);
-          const built = buildCatalogQuery(sp, effectiveNowMs);
-          if (built.error) throw new Error(`Preset ${mediaKey}-${sort}-p${page} failed: ${built.error}`);
-          const rows = db.prepare(built.sql).all(...built.args);
-          const more = rows.length > built.limit && built.page < 50;
-          const pageRows = rows.length > built.limit ? rows.slice(0, built.limit) : rows;
-          const payload = {
-            schemaVersion: SCHEMA_VERSION,
-            page: built.page,
-            limit: built.limit,
-            more,
-            sort: built.sort,
-            dir: built.dir,
-            gems: !!built.gemsOnly,
-            items: pageRows.map((r) => formatTitleRow(r)),
-          };
-          const json = JSON.stringify(payload);
-          writeFileSync(join(browseDir, `${mediaKey}-${sort}-p${page}.json`), json);
-          browseCount++;
-          browseBytes += Buffer.byteLength(json, "utf8");
+          writeBrowse(`${mediaKey}-${sort}-p${page}`, sp);
         }
       }
+    }
+    for (const list of Object.keys(RECENT_LISTS)) {
+      writeBrowse(`recent-${list}`, new URLSearchParams(recentListParams(list, effectiveNowMs)), { includeOverview: true });
     }
 
     // 5b. Compact bidirectional non-adult TMDB<->IMDb ID map (`s/v1/ids.json`, ~180 KB brotli for 54k titles).
@@ -695,6 +719,7 @@ export function buildStaticCatalogAssets({
         pages: BROWSE_PRESET_PAGES,
         limit: BROWSE_PRESET_LIMIT,
         tvNoise: TV_NOISE_CSV,
+        recent: Object.keys(RECENT_LISTS),
       },
       taxonomy: taxonomyPayload(),
     };
