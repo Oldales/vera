@@ -147,7 +147,11 @@ object VeraSaved {
                 return
             }
             when (val out = VeraPlayAnswer.savedOutcome(s.veraAdultOn(who), storedNow, VeraPlayAnswer.Missing)) {
-                VeraPlayAnswer.Saved.PlayOffline -> playOffline(startingToken, start)
+                VeraPlayAnswer.Saved.PlayOffline -> {
+                    // (the player goes by it too: a title found to be 18+ just now leaves nothing of its sound)
+                    VeraPlayAnswer.withReclassified(scoped.stream, VeraPlayAnswer.storedName(storedNow))
+                    playOffline(startingToken, start)
+                }
                 is VeraPlayAnswer.Saved.Block -> {
                     VeraStarting.end()
                     VeraNotice.say(app, out.message)

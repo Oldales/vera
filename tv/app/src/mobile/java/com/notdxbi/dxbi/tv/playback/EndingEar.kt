@@ -44,6 +44,7 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
     private var busy = false
     private var done = false
     @Volatile private var stop = false
+    @Volatile private var closed = false
     private var cpuMs = 0L
 
     /** Where the credits start; null: nobody can tell, or not yet */
@@ -52,20 +53,31 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
 
     private val look = object : Runnable {
         override fun run() {
+            if (done) return
             tick()
             if (!done) main.postDelayed(this, EVERY_MS)
+        }
+    }
+
+    // (the video has to wait: everything is its own until it goes on)
+    private val waits = object : Player.Listener {
+        override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_BUFFERING) stop = true
         }
     }
 
     fun start(exo: ExoPlayer) {
         if (thread == null) return
         this.exo = exo
+        exo.addListener(waits)
         main.postDelayed(look, EVERY_MS)
     }
 
     fun release() {
         done = true
+        closed = true
         stop = true
+        exo?.removeListener(waits)
         exo = null
         main.removeCallbacks(look)
         thread?.shutdown()
@@ -75,7 +87,6 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
         val exo = exo ?: return
         val long = exo.duration
         if (long == C.TIME_UNSET || long <= 0 || exo.isCurrentMediaItemLive) return
-        if (exo.playbackState == Player.STATE_BUFFERING && exo.playWhenReady) stop = true
         if (busy || exo.playbackState != Player.STATE_READY) return
         // (a clip that stood in for the film was another length)
         val take = take?.takeIf { it.durationMs == long } ?: EndingTake(long).also { take = it; creditsMs = null }
@@ -89,8 +100,6 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
             thread?.execute { hear(take, piece) }
         } else if (take.toCompare) {
             // (someone who started near the end may still go back: then it's compared again, once enough is heard)
-            take.compared = true
-            done = take.worthKeeping
             busy = true
             stop = false
             val looked = online()
@@ -102,8 +111,14 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
     private fun hear(take: EndingTake, piece: EndingTake.Piece<Pair<Format, List<VeraAudioTracks.Sample>>>) {
         val began = Debug.threadCpuTimeNanos()
         var heard = false
+        val (decoder, release) = try {
+            EndingDecoder.of(piece.sound.first)
+        } catch (e: Exception) { // (no decoder for it: none for the other pieces either, and FFmpeg's leaves a thread behind each time)
+            Log.w(TAG, "the ending can't be heard: ${e.javaClass.simpleName}")
+            main.post { done = true }
+            return
+        }
         try {
-            val (decoder, release) = EndingDecoder.of(piece.sound.first)
             val sound = BorrowSyncEar.hear(
                 decoder, release, piece.sound.second.map { BorrowSample(it.timeUs, it.data) }, piece.fromUs, EndingTune.samples(piece.steps),
             ) { stop }
@@ -129,11 +144,20 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
         val began = Debug.threadCpuTimeNanos()
         val store = EndingStore(folder(context))
         val old = store.others(show, episode)
-        val step = EndingTune.creditsFrom(take.print, old) { stop && exo == null }
+        val step = EndingTune.creditsFrom(take.print, old) { stop }
+        // (the video had to wait: once more when it plays again)
+        if (stop && !closed) {
+            main.post { busy = false }
+            return
+        }
         val at = step?.let { EndingTune.stepUs(take.durationMs, take.print.steps, it) / 1000 }
         main.post {
             busy = false
-            if (exo != null && take === this.take && at != null) creditsMs = at
+            take.compared = true
+            if (take === this.take) {
+                done = done || take.worthKeeping
+                if (at != null) creditsMs = at
+            }
         }
         // (cleared meanwhile: what this playback heard goes too)
         if (take.worthKeeping) {
@@ -148,7 +172,7 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
         val line = "{\"compared\":${old.size},\"found\":${at != null},\"offS\":${if (at != null && online != null) ((at - online) / 1000.0).roundToInt() else null}," +
             "\"heardPercent\":${take.heardPercent},\"cpuMs\":$cpu}"
         Log.i(TAG, line)
-        log(context)?.let { if (since == cleared) BorrowSyncLog.add(it, line, logSince) }
+        log(context)?.let { synchronized(EndingEar) { if (since == cleared) BorrowSyncLog.add(it, line, logSince) } }
     }
 
     companion object {

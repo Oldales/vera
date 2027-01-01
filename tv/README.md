@@ -302,13 +302,13 @@ The Up Next card comes 10 seconds into the credits when their time was looked up
 **How.** The last four minutes of sound (at most 40% of a short video) are taken from what the player has loaded anyway (`VeraAudioTracks.window`), 10 seconds at a time, on a thread of the lowest priority.
 Vera's FFmpeg decodes it, or the phone's own decoder when that can't (`EndingDecoder`: Opus and Vorbis). `EndingTune` makes 32 yes-or-no signs of each sixteenth of a second: whether a tone between 300 and 2000 Hz got louder against the one above it. That survives another format, bitrate or loudness. The print is
 compared with those of up to three other episodes of the show at every shift. The longest stretch where at most 35% of the signs differ, 8 seconds at a time, and that lasts until 15 seconds before the end of both or later, is
-the ending they share. It counts from 15 seconds on, and only with 8 seconds before it that were heard in both and differ: the same episode once more is alike from the start, which says nothing.
+the ending they share. It counts from 15 seconds on, and only when the last 8 seconds of sound before it differ: the same episode once more is alike there too, which says nothing.
 
-**What it's for.** Only the card (`creditsHeardMs`, `veraUpNextAt`). It's kept out of `veraCreditsStart`, which decides "watched" and what the page is told. Nothing is skipped by it. Not for films, titles marked 18+ or phones with little memory, and
+**What it's for.** Only the card (`creditsHeardMs`, `veraUpNextAt`). It's kept out of `veraCreditsStart`, which decides "watched" when the player is closed, and what the page is told. Like any Up Next card, it starts the next episode when its countdown runs out, and this one is watched then. Not for films, titles marked 18+ or phones with little memory, and
 not while casting. The TV app doesn't have it yet.
 
-**What was measured** (8 kHz, every second episode coded once more, 6 dB quieter and 21 ms off): of 18 shows with several episodes, 9 share an ending of 15 seconds or more. 70 of 70 pairs whose credits were read by eye: from 1 s early to 8 s
-late, 89% within 3 s. None of 760 pairs of different shows counted. The mistakes are late ones: a song that starts at another point, or only a last jingle that's the same. Don't tune the limits on these shows.
+**What was measured** (8 kHz, every second episode coded once more, 6 dB quieter and 21 ms off): of 18 shows with several episodes, 9 share an ending of 15 seconds or more. 64 of 70 pairs whose credits were read by eye: from 1 s early to 8 s
+late, 88% within 3 s (the other 6 were refused). None of 760 pairs of different shows counted. The mistakes are late ones: a song that starts at another point, or only a last jingle that's the same. Don't tune the limits on these shows.
 
 **Seeing it.** `adb logcat -s VeraEnding` has one line for each episode, and `adb pull /sdcard/Android/data/com.oldales.vera/files/endings.jsonl` the last 200: how many episodes it was compared with, whether it found the credits, how
 many seconds off the looked-up time that is (`offS`), how much of the ending was heard, and the processor time. No title and no place. The prints are in the app's own folder (`no_backup/endings`).

@@ -144,7 +144,8 @@ object EndingTune {
             }
             end()
         }
-        return best?.let { sharp(now, old, it) }
+        // (its edges are inside it: it may end too early after all)
+        return best?.let { sharp(now, old, it) }?.takeIf { now.steps - it.to <= NEAR_END && old.steps - (it.fromOld + it.long) <= NEAR_END }
     }
 
     /**
@@ -175,14 +176,24 @@ object EndingTune {
         if (now.state[a] != EndingPrint.LOUD || old.state[b] != EndingPrint.LOUD) NOTHING else Integer.bitCount(now.signs[a] xor old.signs[b])
 
     /**
-     * It's long enough to be credits rather than a studio's jingle, and 8 s before it were heard in both and differ: the same
-     * episode once more is alike from the first thing heard, and that says nothing.
+     * It's long enough to be credits rather than a studio's jingle, and the last 8 s before it where both have sound differ: the same
+     * episode once more is alike there too, and that says nothing.
      */
-    fun counts(now: EndingPrint, old: EndingPrint, s: Stretch): Boolean =
-        s.long >= SHORTEST && heard(now, s.from) && heard(old, s.fromOld)
+    fun counts(now: EndingPrint, old: EndingPrint, s: Stretch): Boolean = s.long >= SHORTEST && differs(now, s.from, old, s.fromOld)
 
-    private fun heard(of: EndingPrint, to: Int): Boolean =
-        to >= BEFORE && (to - BEFORE until to).all { of.state[it] != EndingPrint.UNHEARD }
+    private fun differs(now: EndingPrint, a: Int, old: EndingPrint, b: Int): Boolean {
+        var sum = 0
+        var some = 0
+        for (i in 1..min(a, b)) {
+            val x = now.state[a - i]
+            val y = old.state[b - i]
+            if (x == EndingPrint.UNHEARD || y == EndingPrint.UNHEARD) return false
+            if (x == EndingPrint.QUIET || y == EndingPrint.QUIET) continue
+            sum += Integer.bitCount(now.signs[a - i] xor old.signs[b - i])
+            if (++some == BEFORE) return sum >= MOST
+        }
+        return false
+    }
 
     /** The step the credits start at, by the longest ending shared with one of [old]; null: nobody can tell */
     fun creditsFrom(now: EndingPrint, old: List<EndingPrint>, stop: () -> Boolean = { false }): Int? =

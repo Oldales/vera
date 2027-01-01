@@ -89,7 +89,11 @@ class EndingTuneTest {
     }
 
     @Test
-    fun aTuneInTheStoryDoesntCount() = assertNull(startS(print(11, theme, after = 40.0), print(10, theme, after = 40.0)))
+    fun aTuneInTheStoryDoesntCount() {
+        // (from 15 s on; it's alike 8 s at a time, which mustn't stretch that)
+        for (after in listOf(40.0, 21.0, 19.0, 17.0)) assertNull("$after s before the end", startS(print(11, theme, after), print(10, theme, after)))
+        assertNotNull(startS(print(11, theme, 12.0), print(10, theme, 12.0)))
+    }
 
     @Test
     fun aStudiosJingleIsTooShort() {
@@ -103,6 +107,16 @@ class EndingTuneTest {
         // (heard only from a jump on)
         assertNull(startS(print(10, theme) { it >= 2400 }, print(10, theme)))
         assertNull(startS(print(10, theme), print(10, theme) { it >= 2400 }))
+        // (with a silence in it)
+        val still = print(10, theme).also { java.util.Arrays.fill(it.state, 2200, 2400, EndingPrint.QUIET) }
+        assertNull(startS(still, still))
+    }
+
+    @Test
+    fun aSilenceBeforeTheCreditsIsPassedOver() {
+        fun still(seed: Int) = print(seed, theme).also { java.util.Arrays.fill(it.state, it.steps - 34 * 16 - 160, it.steps - 34 * 16, EndingPrint.QUIET) }
+        val at = startS(still(11), still(10))
+        assertTrue("$at", at != null && abs(at - 626) < 3)
     }
 
     @Test

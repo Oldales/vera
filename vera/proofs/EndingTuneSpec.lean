@@ -3,7 +3,8 @@ Where the credits start, by the ending two episodes of a show share (EndingTune.
 
 Most shows play the same music under their credits. The phone keeps a small print of an episode's last minutes and compares the
 next episode's with it, as its sound loads, before it plays. What both end with is where the credits are. It only says when the
-Up Next card comes, and only when nobody else knows: it never marks anything watched and never skips.
+Up Next card comes, and only when nobody else knows. The card does what it does at any other time: when its countdown runs out,
+the next episode starts and this one is watched. Closing the player is another matter: there only the looked-up time counts.
 
 Times are in steps of 1/16 s from where the prints begin, unless they say ms.
 -/
@@ -16,39 +17,57 @@ structure Stretch where
   stop' : Nat
 deriving Repr, DecidableEq
 
-/-- What is known of an episode's end: `steps` long, and heard without a hole from `from_` on. -/
-structure Print where
-  steps : Nat
-  from_ : Nat
-deriving Repr, DecidableEq
-
 def nearEnd : Nat := 240      -- 15 s
 def before : Nat := 128       -- 8 s
 def shortest : Nat := 240     -- 15 s
+def most : Nat := 1433        -- of the 32 signs of 8 s, 35 in 100: with fewer that differ it's alike
 
-def endsBoth (now old : Print) (s : Stretch) : Bool :=
-  decide (now.steps ≤ s.stop + nearEnd) && decide (old.steps ≤ s.stop' + nearEnd)
+/-- `now` and `old`: how many steps the two prints have. -/
+def endsBoth (now old : Nat) (s : Stretch) : Bool :=
+  decide (now ≤ s.stop + nearEnd) && decide (old ≤ s.stop' + nearEnd)
 
 def long (s : Stretch) : Nat := s.stop - s.start
 
 /-- The longest of those that end both. -/
-def longest (now old : Print) : List Stretch → Option Stretch
+def longest (now old : Nat) : List Stretch → Option Stretch
   | [] => none
   | s :: rest =>
     match longest now old rest with
     | none => if endsBoth now old s then some s else none
     | some r => if endsBoth now old s && decide (long r < long s) then some s else some r
 
-/-- It counts when it's long enough, and when there is something before it in both that differs: 8 s that were heard. -/
-def counts (now old : Print) (s : Stretch) : Bool :=
-  decide (shortest ≤ long s) && decide (now.from_ + before ≤ s.start) && decide (old.from_ + before ≤ s.start')
+/-- A moment of both, going back from where the stretch begins: not heard in one of them, silent in one of them, or how many signs differ. -/
+inductive Moment
+  | unheard
+  | quiet
+  | loud (differ : Nat)
+deriving Repr, DecidableEq
 
-def sharedFrom (now old : Print) (all : List Stretch) : Option Nat :=
+/-- How many signs differ in the `n` moments before the stretch where both have sound. Silence is passed over, a hole isn't. -/
+def lookBack : Nat → Nat → List Moment → Option Nat
+  | 0, sum, _ => some sum
+  | _ + 1, _, [] => none
+  | _ + 1, _, .unheard :: _ => none
+  | n + 1, sum, .quiet :: rest => lookBack (n + 1) sum rest
+  | n + 1, sum, .loud d :: rest => lookBack n (sum + d) rest
+
+/-- What's before the stretch was heard in both, and it's something else. -/
+def differs (back : List Moment) : Bool :=
+  match lookBack before 0 back with
+  | some sum => decide (most ≤ sum)
+  | none => false
+
+/-- It counts when it's long enough, and when what's before it differs. -/
+def counts (back : Stretch → List Moment) (s : Stretch) : Bool :=
+  decide (shortest ≤ long s) && differs (back s)
+
+/-- `sharp` finds the edges of the stretch, by whatever it does: it has to last until near the end after that too. -/
+def sharedFrom (now old : Nat) (sharp : Stretch → Stretch) (back : Stretch → List Moment) (all : List Stretch) : Option Nat :=
   match longest now old all with
-  | some s => if counts now old s then some s.start else none
+  | some s => if endsBoth now old (sharp s) && counts back (sharp s) then some (sharp s).start else none
   | none => none
 
-theorem longest_ends_both (now old : Print) : ∀ (all : List Stretch) (s : Stretch),
+theorem longest_ends_both (now old : Nat) : ∀ (all : List Stretch) (s : Stretch),
     longest now old all = some s → endsBoth now old s = true
   | [], s, h => by simp [longest] at h
   | x :: rest, s, h => by
@@ -68,43 +87,69 @@ theorem longest_ends_both (now old : Print) : ∀ (all : List Stretch) (s : Stre
         subst this
         exact longest_ends_both now old rest r hr
 
-/-- A tune in the middle of the story never counts, however alike: it has to last until 15 s before the end or later. -/
-theorem a_tune_in_the_story_never_counts (now old : Print) (all : List Stretch) (a : Nat)
-    (h : sharedFrom now old all = some a) : ∃ s : Stretch, s.start = a ∧ now.steps ≤ s.stop + nearEnd ∧ old.steps ≤ s.stop' + nearEnd ∧
-      a + shortest ≤ s.stop := by
+/-- A tune in the middle of the story never counts, however alike and wherever its edges are found: it has to last until 15 s before
+    the end or later, for 15 s, with something else before it. -/
+theorem a_tune_in_the_story_never_counts (now old : Nat) (sharp : Stretch → Stretch) (back : Stretch → List Moment) (all : List Stretch)
+    (a : Nat) (h : sharedFrom now old sharp back all = some a) : ∃ s : Stretch, s.start = a ∧ now ≤ s.stop + nearEnd ∧
+      old ≤ s.stop' + nearEnd ∧ a + shortest ≤ s.stop ∧ differs (back s) = true := by
   unfold sharedFrom at h
   split at h
   · rename_i s hs
     split at h
     · rename_i hc
-      have he := longest_ends_both now old all s hs
-      simp only [endsBoth, Bool.and_eq_true, decide_eq_true_eq] at he
-      simp only [counts, Bool.and_eq_true, decide_eq_true_eq] at hc
-      have hl : long s = s.stop - s.start := rfl
+      simp only [endsBoth, counts, Bool.and_eq_true, decide_eq_true_eq] at hc
+      have hl : long (sharp s) = (sharp s).stop - (sharp s).start := rfl
       simp at h
-      exact ⟨s, h, he.1, he.2, by have : shortest = 240 := rfl; omega⟩
+      exact ⟨sharp s, h, hc.1.1, hc.1.2, by have : shortest = 240 := rfl; omega, hc.2.2⟩
     · simp at h
   · simp at h
 
-/-- The same episode once more (seen again, or under another name) is alike from the first thing heard: that says nothing. -/
-theorem the_same_episode_never_counts (now old : Print) (s : Stretch) (h : s.start ≤ now.from_ ∨ s.start' ≤ old.from_) :
-    counts now old s = false := by
-  cases hc : counts now old s with
-  | false => rfl
-  | true => simp only [counts, Bool.and_eq_true, decide_eq_true_eq] at hc; have : before = 128 := rfl; omega
+theorem alike_adds_nothing : ∀ (back : List Moment) (n sum r : Nat), (∀ d, Moment.loud d ∈ back → d = 0) →
+    lookBack n sum back = some r → r = sum
+  | _, 0, sum, r, _, e => by simp [lookBack] at e; exact e.symm
+  | [], n + 1, _, _, _, e => by simp [lookBack] at e
+  | .unheard :: _, n + 1, _, _, _, e => by simp [lookBack] at e
+  | .quiet :: rest, n + 1, sum, r, h, e =>
+    alike_adds_nothing rest (n + 1) sum r (fun d hd => h d (List.mem_cons_of_mem _ hd)) (by simpa [lookBack] using e)
+  | .loud d :: rest, n + 1, sum, r, h, e => by
+    have hd : d = 0 := h d List.mem_cons_self
+    subst hd
+    exact alike_adds_nothing rest n sum r (fun d hd => h d (List.mem_cons_of_mem _ hd)) (by simpa [lookBack] using e)
 
-/-- Also when it was heard only from a jump on: what's found is never where the hearing began. -/
-theorem never_where_the_hearing_began (now old : Print) (all : List Stretch) (a : Nat)
-    (h : sharedFrom now old all = some a) : now.from_ + before ≤ a := by
-  unfold sharedFrom at h
-  split at h
-  · split at h
-    · rename_i hc
-      simp only [counts, Bool.and_eq_true, decide_eq_true_eq] at hc
-      simp at h
+/-- The same episode once more (seen again, or under another name) says nothing, also after a silence: what's before is alike too. -/
+theorem the_same_episode_never_counts (back : Stretch → List Moment) (s : Stretch) (h : ∀ d, Moment.loud d ∈ back s → d = 0) :
+    counts back s = false := by
+  have : differs (back s) = false := by
+    unfold differs
+    split
+    · rename_i sum e
+      have := alike_adds_nothing (back s) before 0 sum h e
+      subst this
+      decide
+    · rfl
+  simp [counts, this]
+
+theorem enough_was_heard : ∀ (back : List Moment) (n sum r : Nat), lookBack n sum back = some r → n ≤ back.length
+  | _, 0, _, _, _ => Nat.zero_le _
+  | [], n + 1, _, _, e => by simp [lookBack] at e
+  | .unheard :: _, n + 1, _, _, e => by simp [lookBack] at e
+  | .quiet :: rest, n + 1, sum, r, e => by
+    have := enough_was_heard rest (n + 1) sum r (by simpa [lookBack] using e)
+    simp; omega
+  | .loud d :: rest, n + 1, sum, r, e => by
+    have := enough_was_heard rest n (sum + d) r (by simpa [lookBack] using e)
+    simp; omega
+
+/-- Also when it was heard only from a jump on: what's found is never within 8 s of where the hearing began. -/
+theorem never_where_the_hearing_began (back : Stretch → List Moment) (s : Stretch) (h : (back s).length < before) : counts back s = false := by
+  have : differs (back s) = false := by
+    unfold differs
+    split
+    · rename_i sum e
+      have := enough_was_heard (back s) before 0 sum e
       omega
-    · simp at h
-  · simp at h
+    · rfl
+  simp [counts, this]
 
 /-! The card (`veraUpNextAt`), in ms. `online`: where the credits start by what Vera looked up; `heard`: by the sound;
 `window`: how long before the end without either (0: the viewer turned the card off). -/
