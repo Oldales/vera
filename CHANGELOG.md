@@ -6,6 +6,14 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **The billboard is yours without a TMDB key (all apps):** Home's billboard only followed the viewer when a TMDB key was set. Its new films and shows now
+  come from Vera's own catalog: three lists made once a day (films you can already stream, series, anime), or the live catalog where those can't be used. TMDB is
+  only asked with a key, and only when the catalog has fewer than six. Profiles for children keep the plain billboard
+  (`vera/reco/billboard.js`, `fetchRecent` in `vera/reco/catalog.js`, `BillboardCatalogSpec.lean`).
+- **The billboard goes by what you watch (all apps):** while *Match my taste* is on, titles from the last ten years that are close to what you watched and
+  liked join it, and new titles of the same genres move up. It sends what For you already sends: catalog IDs, nothing else. Viewers without a
+  TMDB key send them too now. IMDb IDs come from the daily ID list before TMDB is asked.
+
 ## 2.38.636
 
 - **Your stats: a year counts what you finished before the new history (Android phone and tablet, Vera TV Beta):** films and episodes that came

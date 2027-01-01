@@ -1,7 +1,8 @@
-// Vera: the Home billboard's pool (REV 82): stream-ready recent TMDB titles and cached "New for you" candidates,
-// curated for the viewer by the AI (vera/ai/billboard.js). Movies use Digital/Physical releases (with_release_type
-// 4|5) plus well-voted releases 21 days out, to avoid CAM-only opening weekends; series stream day-and-date (0-180
-// days, no News/Talk). Seams: search, recs (taste snapshot, viewer taste), tags, ai, genres.
+// Vera: the Home billboard's pool (REV 82): stream-ready recent titles, cached "New for you" candidates and titles
+// close to the viewer's taste, curated by the AI (vera/ai/billboard.js) or by rule. Recent titles come from Vera's
+// catalog, which needs no key; TMDB is asked when the catalog has too few (BillboardCatalogSpec.lean). Movies are out
+// digitally or well-voted releases 21 days out, to avoid CAM-only opening weekends; series stream day-and-date (0-180
+// days, no News/Talk). Seams: search, recs (taste snapshot, viewer taste), tags, ai, genres, catalog, vectors.
 import { resolveHost, isAdultMetaRow } from "./host.js";
 import { tmdbImageUrl } from "./providers/tmdb-img.js";
 
@@ -17,13 +18,127 @@ export function createBillboardPool(deps = {}) {
   const veraGenres = deps.genres;
   const veraTaste = deps.taste;
   const veraSignals = deps.signals;
+  const veraCatalog = deps.catalog;
+  const veraVectors = deps.vectors;
+  const CATALOG_ENOUGH = 6;
+  const CINEMA_DAYS = 21;
+  const MATCH_YEARS = 10; // (the billboard leans recent: an older match stays For You's)
+  const daysSince = (date, now) => (/^\d{4}-\d{2}-\d{2}/.test(date || "") ? Math.floor((now - Date.parse(date.slice(0, 10))) / 86400000) : -1);
+  // (1:1 with BillboardCatalogSpec.lean: filmReady, mix, tasteRoom)
+  const filmReady = (t, now) => {
+    const votes = Number(t.vote_count) || 0;
+    return (daysSince(t._digitalDate, now) >= 0 && votes >= 40) || (daysSince(t.release_date, now) >= CINEMA_DAYS && votes >= 150);
+  };
+  const seriesReady = (t) => Number(t.vote_count) >= 50 || Number(t._catalogVoteCount) >= 1000;
+  const mixSeries = (live, anime, every) => {
+    const out = [];
+    let i = 0;
+    for (const x of anime) {
+      if (live.length - i < every) break;
+      out.push(...live.slice(i, i + every), x);
+      i += every;
+    }
+    return [...out, ...live.slice(i)];
+  };
+  const tasteRoom = (profile, found) => Math.min(found, Math.max(2, Math.min(6, 14 - profile)));
+  // The lists by turns, each title once
+  const byTurns = (lists) => {
+    const out = [], seen = new Set();
+    const longest = Math.max(0, ...lists.map((l) => (l || []).length));
+    for (let i = 0; i < longest; i++) {
+      for (const list of lists) {
+        const r = list && list[i];
+        if (!r || !r.name || seen.has(r.id)) continue;
+        seen.add(r.id);
+        out.push(r);
+      }
+    }
+    return out;
+  };
+  const catalogRow = (t) => ({
+    id: t.id,
+    imdbId: t._imdbId || null,
+    name: t.title || t.name || "",
+    date: t.release_date || t.first_air_date || "",
+    genre_ids: (t.genre_ids || []).slice(0, 4),
+    lang: t.original_language || "",
+    voteAverage: Number(t.vote_average) || 0,
+    voteCount: Number(t.vote_count) || 0,
+    popularity: Number(t.popularity) || 0,
+    overview: String(t.overview || "").replace(/\s+/g, " ").trim().slice(0, 220),
+    posterPath: t.poster_path || "",
+    backdropPath: t.backdrop_path || "",
+    ...(isAdultMetaRow(t) ? { adult: true } : {}),
+  });
   return {
-    // Stream-ready recent TMDB + cached "New for you" candidates for Smarter Billboard Curation (REV 82).
+    /** Whether this viewer gets a billboard of their own: with a TMDB key, or with Vera's catalog. Never a kids profile. */
+    canCurate() {
+      return !host.viewer.isKids() && !(host.viewer.kidsAge() > 0)
+        && (!!host.apiKey("tmdbKey") || !!(veraCatalog && veraCatalog.reachable()));
+    },
+
+    // Recent films and series from the catalog, ready to stream, best known first.
+    async catalogRecent({ wantMovie, wantSeries, adultOn, now }) {
+      if (!veraCatalog || !veraCatalog.reachable()) return { films: [], live: [], anime: [] };
+      const ask = (list) => veraCatalog.fetchRecent(list, { includeAdult: adultOn }).catch(() => []);
+      const [films, live, anime] = await Promise.all([
+        wantMovie ? ask("films") : [], wantSeries ? ask("series") : [], wantSeries ? ask("anime") : [],
+      ]);
+      const rows = (list, ready) => list.filter((t) => t.backdrop_path && (!isAdultMetaRow(t) || adultOn) && ready(t, now)).map(catalogRow);
+      return { films: rows(films, filmReady), live: rows(live, seriesReady), anime: rows(anime, seriesReady) };
+    },
+
+    // The catalog's titles closest to what this viewer watches, per kind, best first. Sends catalog ids only, under
+    // "Match my taste" (maySendForYou in CatalogVectorSpec.lean), never for a kids profile.
+    async tasteMatches(taste, { wantMovie, wantSeries, adultOn, now }) {
+      const out = { movie: [], series: [] };
+      const seedsOf = (type) => ((taste && taste.seeds && taste.seeds[type]) || []).slice(0, veraVectors ? veraVectors.FORYOU_MAX_SEEDS : 0);
+      const types = [wantMovie && "movie", wantSeries && "series"].filter((t) => t && seedsOf(t).length);
+      if (!veraCatalog || !veraVectors || !veraVectors.maySendForYou({
+        switchOn: host.settings().veraVectorForYou === true,
+        kids: host.viewer.isKids() || host.viewer.kidsAge() > 0,
+        hasSeeds: types.length > 0,
+      })) return out;
+      const today = new Date(now).toISOString().slice(0, 10);
+      const oldest = new Date(now - MATCH_YEARS * 365 * 86400000).toISOString().slice(0, 10);
+      const resolve = async (type, list) => {
+        // (the id list is for the default audience only: CatalogStaticSpec.lean staticIdMapAllowed)
+        const ids = await Promise.all(list.map((s) => s.tmdbId
+          || (adultOn ? 0 : veraCatalog.resolveStaticTmdbId(type === "movie" ? "movie" : "tv", s.imdbId, { timeoutMs: 1500 }).catch(() => 0))));
+        return list.map((s, i) => ({ ...s, tmdbId: ids[i] })).filter((s) => s.tmdbId > 0);
+      };
+      await Promise.all(types.map(async (type) => {
+        const media = type === "movie" ? "movie" : "tv";
+        const [seeds, negs] = await Promise.all([
+          resolve(type, seedsOf(type)),
+          resolve(type, ((taste.negSeeds && taste.negSeeds[type]) || []).slice(0, veraVectors.FORYOU_MAX_NEG)),
+        ]);
+        if (!seeds.length) return;
+        const top = Math.max(...seeds.map((s) => s.w));
+        const hits = await veraCatalog.fetchForYouVectors({
+          media,
+          seeds: seeds.map((s) => ({ tmdbId: s.tmdbId, w: Math.max(1, Math.round((s.w / top) * 1000)) })),
+          negIds: negs.map((n) => n.tmdbId),
+          limit: 40,
+          timeoutMs: 2000,
+          includeAdult: adultOn,
+        }).catch(() => []);
+        const excludeIds = taste.excludeImdbIds || new Set(), excludeTmdb = taste.excludeTmdbKeys || new Set();
+        out[type] = hits.filter((t) => t._imdbId && t.poster_path && (!isAdultMetaRow(t) || adultOn)
+          && (t.release_date || t.first_air_date || "") >= oldest && (t.release_date || t.first_air_date) <= today && t.vote_average >= 6.5 && t.vote_count >= 100
+          && (type === "series" || filmReady(t, now))
+          && !excludeIds.has(t._imdbId) && !excludeTmdb.has(`${media}/${t.id}`)).map(catalogRow);
+      }));
+      return out;
+    },
+
+    // Stream-ready recent + cached "New for you" + taste candidates for Smarter Billboard Curation (REV 82).
     // Movies use Digital/Physical releases (with_release_type 4|5) + well-voted >=21d releases to avoid
     // CAM-only opening weekends; series stream day-and-date (0-180d, excluding News/Talk).
     billboardCurating: new Map(),
     async recentBillboardCandidates({ source = "mixed", viewerId = null, stremioId = undefined, taste = null, now = Date.now() } = {}) {
-      if (!host.apiKey("tmdbKey") || source === "rated") return [];
+      const hasKey = !!host.apiKey("tmdbKey");
+      if (source === "rated" || !this.canCurate()) return [];
       const DAY = 86400000;
       const today = new Date(now).toISOString().slice(0, 10);
       const since180 = new Date(now - 180 * DAY).toISOString().slice(0, 10);
@@ -215,9 +330,31 @@ export function createBillboardPool(deps = {}) {
       const rawTopIds = Array.isArray(taste && taste.topGenreIds) ? taste.topGenreIds : [];
       const movieTasteIds = [...new Set(rawTopIds.map((g) => TV_TO_MOVIE[g] || g).filter((g) => MOVIE_GENRE_IDS.has(g)))].slice(0, 2);
       const tvTasteIds = [...new Set(rawTopIds.map((g) => (veraSearch.TV_GENRE && veraSearch.TV_GENRE[g] !== undefined ? veraSearch.TV_GENRE[g] : g)).filter((g) => TV_GENRE_IDS.has(g)))].slice(0, 2);
+      const [found, matches] = await Promise.all([
+        this.catalogRecent({ wantMovie, wantSeries, adultOn, now }),
+        this.tasteMatches(taste, { wantMovie, wantSeries, adultOn, now }),
+      ]);
+      // A viewer whose genres this device doesn't know (no TMDB key): what the matches mostly are stands in for them
+      const matchGenres = { movie: new Map(), series: new Map() };
+      if (!rawTopIds.length) {
+        for (const type of ["movie", "series"]) {
+          const of = matchGenres[type];
+          for (const r of matches[type]) for (const g of r.genre_ids) of.set(g, (of.get(g) || 0) + veraTaste.tasteGenreIdf(g, type));
+        }
+      }
+      const topOf = (type) => [...matchGenres[type]].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([g]) => g);
+      const filmIds = movieTasteIds.length ? movieTasteIds : topOf("movie"), showIds = tvTasteIds.length ? tvTasteIds : topOf("series");
+      // (the viewer's genres by turns with the best known)
+      const led = (rows, ids) => byTurns([rows.filter((r) => r.genre_ids.some((g) => ids.includes(g))), rows]);
+      const fromCatalog = {
+        films: led(found.films, filmIds),
+        shows: mixSeries(led(found.live, showIds), led(found.anime, showIds), showIds.includes(16) ? 1 : 3),
+      };
+      const askMovies = wantMovie && hasKey && fromCatalog.films.length < CATALOG_ENOUGH;
+      const askSeries = wantSeries && hasKey && fromCatalog.shows.length < CATALOG_ENOUGH;
       const tasks = [];
       let movieTasteTaskIdx = -1, tvTasteTaskIdx = -1;
-      if (wantMovie) {
+      if (askMovies) {
         tasks.push(fetchSlice(`m_dig_${today}`, "discover/movie", {
           with_release_type: "4|5",
           "release_date.gte": since180,
@@ -254,7 +391,7 @@ export function createBillboardPool(deps = {}) {
           }));
         }
       }
-      if (wantSeries) {
+      if (askSeries) {
         tasks.push(fetchSlice(`tv_rec_${today}`, "discover/tv", {
           "first_air_date.gte": since180,
           "first_air_date.lte": today,
@@ -295,7 +432,7 @@ export function createBillboardPool(deps = {}) {
       const searchImdb = host.storage.get("searchImdb", null) || {};
       const toCand = (type, r) => {
         const media = type === "movie" ? "movie" : "tv";
-        const imdb = veraSearch.readForYouImdb(media, r.id) || (searchImdb[`${media}:${r.id}`] && /^tt\d+$/.test(searchImdb[`${media}:${r.id}`]) ? searchImdb[`${media}:${r.id}`] : null);
+        const imdb = r.imdbId || veraSearch.readForYouImdb(media, r.id) || (searchImdb[`${media}:${r.id}`] && /^tt\d+$/.test(searchImdb[`${media}:${r.id}`]) ? searchImdb[`${media}:${r.id}`] : null);
         return {
           key: imdb ? `${type}:${imdb}` : `${type}:tmdb:${r.id}`,
           type,
@@ -313,44 +450,54 @@ export function createBillboardPool(deps = {}) {
           poster: tmdbImageUrl(r.posterPath, "w500", { empty: "" }),
           background: tmdbImageUrl(r.backdropPath, "w1280", { empty: "" }),
           _stock: true,
+          ...(r.adult ? { adult: true } : {}),
         };
       };
-      const movies = [], series = [];
-      const seenM = new Set(), seenS = new Set();
+      let movieRows = fromCatalog.films, seriesRows = fromCatalog.shows;
       let idx = 0;
-      if (wantMovie) {
+      if (askMovies) {
         const globalM = [res[idx++], res[idx++]];
         const tasteM = movieTasteTaskIdx >= 0 ? res[idx++] : [];
         // Interleave profile-genre hits ahead of generic global hits so niche profiles see their taste represented
         const slicesM = tasteM && tasteM.length ? [tasteM, ...globalM] : globalM;
-        const maxM = Math.max(...slicesM.map((l) => (l || []).length), 0);
-        for (let i = 0; i < maxM; i++) {
-          for (const list of slicesM) {
-            const r = list && list[i];
-            if (!r || !r.name || seenM.has(r.id)) continue;
-            seenM.add(r.id);
-            movies.push(toCand("movie", r));
-          }
-        }
+        movieRows = byTurns([movieRows, ...slicesM]);
       }
-      if (wantSeries) {
+      if (askSeries) {
         const globalS = res[idx++] || [];
         const tasteS = tvTasteTaskIdx >= 0 ? res[idx++] : [];
         const slicesS = tasteS && tasteS.length ? [tasteS, globalS] : [globalS];
-        const maxS = Math.max(...slicesS.map((l) => (l || []).length), 0);
-        for (let i = 0; i < maxS; i++) {
-          for (const list of slicesS) {
-            const r = list && list[i];
-            if (!r || !r.name || seenS.has(r.id)) continue;
-            seenS.add(r.id);
-            series.push(toCand("series", r));
-          }
-        }
+        seriesRows = byTurns([seriesRows, ...slicesS]);
       }
+      const movies = movieRows.map((r) => toCand("movie", r)), series = seriesRows.map((r) => toCand("series", r));
       // Reserve slots inside the 24-item recent cap for cached "New for you" + "For you" profile picks
       const profileCands = [...freshCands, ...forYouCands];
+      // (both 0..1, for rankBillboardDeterministic. tasteFit: a match by its place. genreFit: how much of a title is what
+      // the matches mostly are, when matchGenres stands in)
+      const fitOf = new Map(), genreFitOf = new Map();
+      const matchRows = [];
+      for (const [type, pool] of [["movie", movies], ["series", series]]) {
+        const hits = matches[type];
+        hits.forEach((r, rank) => {
+          const c = toCand(type, r);
+          fitOf.set(c.key, veraVectors.tasteRankScore(rank) / veraVectors.FORYOU_TOWER_CAP);
+        });
+        const count = matchGenres[type];
+        if (!count.size) continue;
+        const most = Math.max(...count.values()) || 1;
+        const note = (key, gs) => genreFitOf.set(key, gs.length ? gs.reduce((s, g) => s + (count.get(g) || 0), 0) / gs.length / most : 0);
+        hits.forEach((r) => note(toCand(type, r).key, r.genre_ids));
+        pool.forEach((c, i) => note(c.key, (type === "movie" ? movieRows : seriesRows)[i].genre_ids));
+      }
+      const inRecent = new Set([...movies, ...series, ...profileCands].map((c) => c.key));
+      for (let i = 0; i < Math.max(matches.movie.length, matches.series.length); i++) {
+        for (const type of ["movie", "series"]) {
+          const c = matches[type][i] && toCand(type, matches[type][i]);
+          if (c && !inRecent.has(c.key)) matchRows.push(c);
+        }
+      }
+      const tasteCands = matchRows.slice(0, tasteRoom(profileCands.length, matchRows.length));
       const tmdbOut = [];
-      const tmdbCap = Math.max(0, 24 - profileCands.length);
+      const tmdbCap = Math.max(0, 24 + Math.min(2, tasteCands.length) - profileCands.length - tasteCands.length);
       if (source === "mixed") {
         const maxLen = Math.max(movies.length, series.length);
         for (let i = 0; i < maxLen && tmdbOut.length < tmdbCap; i++) {
@@ -362,10 +509,14 @@ export function createBillboardPool(deps = {}) {
       }
       const haveImdb = new Set(tmdbOut.map((c) => c.id && `${c.type}:${c.id}`).filter(Boolean));
       const out = [...tmdbOut];
-      for (const f of profileCands) {
+      for (const f of [...profileCands, ...tasteCands]) {
         if (haveImdb.has(f.key)) continue;
         haveImdb.add(f.key);
         out.push(f);
+      }
+      for (const c of out) {
+        if (fitOf.has(c.key)) c.tasteFit = fitOf.get(c.key);
+        if (genreFitOf.has(c.key)) c.genreFit = genreFitOf.get(c.key);
       }
       return out;
     },
@@ -389,6 +540,8 @@ export function createBillboardPool(deps = {}) {
           const fakeScores = new Map(topGenreIds.map((g, i) => [g, Math.max(0.1, 0.5 - i * 0.08)]));
           const mf = veraTaste.tasteMultiInterestFit(tuple, { clusters, genreScores: fakeScores, total: 1, type: c.type === "movie" ? "movie" : "series" });
           fit = 0.55 + Math.min(1.6, mf.score * 3.5);
+        } else if (Number.isFinite(c.genreFit)) {
+          fit = 0.55 + 1.05 * c.genreFit;
         }
         const lBoost = c.lang && langShareMap.has(c.lang) ? 1 + 0.4 * langShareMap.get(c.lang) : 1;
         let recBoost = 1;
@@ -404,7 +557,8 @@ export function createBillboardPool(deps = {}) {
         }
         // Softly demote titles already featured in For you / New for you so Billboard & Home rows stay distinct
         const dupMult = claimedForYou && c.id && claimedForYou.has(c.id) ? 0.68 : 1;
-        return { c, idx, rel: q * fit * lBoost * recBoost * sigMult * dupMult, gIds, stem: veraTaste ? veraTaste.tasteStem(c.name) : null };
+        const tasteMult = 1 + 0.4 * (Number(c.tasteFit) || 0);
+        return { c, idx, rel: q * fit * lBoost * recBoost * sigMult * dupMult * tasteMult, gIds, stem: veraTaste ? veraTaste.tasteStem(c.name) : null };
       });
       // Greedy balanced selection: franchise spacing + movie/series mix (max 4 of one kind in top 6) + genre diversity
       const remaining = scored.slice();
@@ -448,7 +602,7 @@ export function createBillboardPool(deps = {}) {
     },
     async curateBillboardPool(stockCandidates, { source = "mixed", viewerId = null, stremioId = undefined, recentTask = null, aiDeadline = Date.now() + 12000, priority = false } = {}) {
       const aiOn = typeof veraAi !== "undefined" && typeof veraAi.billboardAiEnabled === "function" && veraAi.billboardAiEnabled();
-      if (!aiOn && !host.apiKey("tmdbKey")) return null;
+      if (!aiOn && !this.canCurate()) return null;
       // Never build & cache a 6-hour billboard while a Stremio Premium profile's library is still arriving
       if (typeof veraSearch.libraryState === "function" && (veraSearch.libraryState() === "theirs" || (typeof veraSearch.libraryOnItsWay === "function" && veraSearch.libraryOnItsWay()))) {
         return null;
@@ -529,7 +683,7 @@ export function createBillboardPool(deps = {}) {
           .map(toStockCand);
         // Merge recent (~65%) + stock (~35%) for mixed/movie/series, or acclaimed stock only for "rated"
         const buildPool = (excludeSet, excludeTmdb) => {
-          const recF = source === "rated" ? [] : filterExcl(recent, excludeSet, excludeTmdb).slice(0, 24);
+          const recF = source === "rated" ? [] : filterExcl(recent, excludeSet, excludeTmdb).slice(0, 26);
           const stkF = filterExcl(stockAll, excludeSet, excludeTmdb);
           const pool = [];
           const byId = new Map();
@@ -621,7 +775,11 @@ export function createBillboardPool(deps = {}) {
           let id = c.id;
           if (!id && c.tmdbId) {
             const media = c.type === "movie" ? "movie" : "tv";
-            id = await veraSearch.resolveImdb(media, c.tmdbId).catch(() => null);
+            // (the catalog's id list first, for the default audience: BillboardCatalogSpec.lean idFrom)
+            if (!allowAdult && veraCatalog) {
+              id = await veraCatalog.resolveStaticImdbId(media, c.tmdbId, { timeoutMs: 1500 }).catch(() => null);
+            }
+            if (!id) id = await veraSearch.resolveImdb(media, c.tmdbId).catch(() => null);
           }
           if (!id || neverShow.has(id) || (!relaxedWatched && taste.watchedImdbIds.has(id))) return null;
           const isAd = isAdultMetaRow(c) || (c.raw && isAdultMetaRow(c.raw));

@@ -175,7 +175,7 @@ export function createTasteSnapshot(deps = {}) {
             const boost = p ? (p.again ? veraTaste.TASTE_REWATCH_BOOST : 1) : veraTaste.tasteRewatchBoost(item, now, marks);
             counted.push({ item, meta, p, saved: false, e, d: ageDays, ts: lwTs, marked: !!(hasMarks && marks.get(id)?.[1] === 1), boost });
           } else if (!isDismissed && !veraWatch.unmarked(item, marks) && veraTaste.tasteIsDropped(item, rawE, ageDays)) {
-            droppedRaw.push({ at: lwTs, name: item.name, meta });
+            droppedRaw.push({ at: lwTs, name: item.name, meta, id, type: item.type });
           }
         }
       }
@@ -187,6 +187,10 @@ export function createTasteSnapshot(deps = {}) {
       const movieWs = veraTaste.tasteTwoTimescaleWeights(movieCounted, { longHalfLife: 200, shortHalfLife: 21 });
       const seriesWs = veraTaste.tasteTwoTimescaleWeights(seriesCounted, { longHalfLife: 200, shortHalfLife: 21 });
       const genreWeightsByType = { movie: new Map(), series: new Map() };
+      // (what the billboard's taste search starts from and keeps away from: For You's seeds, without a TMDB lookup.
+      // tmdbId 0: not known on this device)
+      const seeds = { movie: [], series: [] }, negSeeds = { movie: [], series: [] };
+      const tmdbOf = (type, id) => Number((idsMap[id] && idsMap[id][0]) || tagSnap.tmdbIdForImdb(type, id)) || 0;
       const hasAnyTags = tagSnap.hasAny !== false;
       let mi = 0, si = 0;
       for (let i = 0; i < counted.length; i++) {
@@ -208,6 +212,7 @@ export function createTasteSnapshot(deps = {}) {
           }
           if (meta[2]) langWeights.set(meta[2], (langWeights.get(meta[2]) || 0) + w);
         }
+        if (w > 0) seeds[item.type].push({ imdbId: item._id, tmdbId: tmdbOf(item.type, item._id), w });
         const tmdbId = hasAnyTags ? ((meta && meta[0]) || tagSnap.tmdbIdForImdb(item.type, item._id)) : null;
         const tagEntry = tmdbId ? tagSnap.tagFor(item.type, tmdbId, now) : null;
         if (tagEntry) addMultiGenre(tagEntry, w);
@@ -215,6 +220,15 @@ export function createTasteSnapshot(deps = {}) {
         if (!x.saved) watchedRaw.push({ w, item, meta, p: x.p, tagEntry });
         else savedRaw.push({ at: x.ts, item, meta, tagEntry });
       }
+      for (const [id, rec] of Object.entries(signals || {})) {
+        if (!rec || !seeds[rec.type] || !/^tt\d+$/.test(id)) continue;
+        if (dismissedImdbIds.has(id)) negSeeds[rec.type].push({ imdbId: id, tmdbId: tmdbOf(rec.type, id) });
+        else if (!libraryImdbIds.has(id) && veraTaste.tasteIsExplicitLiked(rec)) {
+          seeds[rec.type].push({ imdbId: id, tmdbId: tmdbOf(rec.type, id), w: veraTaste.tasteWeight(0.85, Math.max(0, now - Number(rec.likedAt || 0)) / 86400000, 200) * 1.2 });
+        }
+      }
+      for (const d of [...droppedRaw].sort((a, b) => b.at - a.at)) negSeeds[d.type].push({ imdbId: d.id, tmdbId: tmdbOf(d.type, d.id) });
+      for (const list of Object.values(seeds)) list.sort((a, b) => b.w - a.w);
       const hardExcludeImdbIds = new Set([...hiddenImdbIds, ...dismissedImdbIds]);
       const excludeImdbIds = new Set([...watchedImdbIds, ...hardExcludeImdbIds]);
       const excludeTmdbKeys = new Set();
@@ -394,6 +408,8 @@ export function createTasteSnapshot(deps = {}) {
         libraryImdbIds,
         excludeTmdbKeys,
         hardExcludeTmdbKeys,
+        seeds,
+        negSeeds,
       };
     },
   };
