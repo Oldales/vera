@@ -656,14 +656,14 @@ function createDesktopTitle(assets) {
                 return;
             }
             const rows = dpage.streamItems().filter(available);
-            if (rows.length && rows.length === sourceRows.length && rows.every((row, i) => row === sourceRows[i])) return;
-            const restore = root.activeElement?.dataset.k;
-            sourceRows = rows;
-            // (one that plays: it's out, whatever its dates say, so Play is back)
-            if (extra.streamState !== "hasUsable" && classifyStreamState(rows.map(row => streamTools.data(row) || {})) === "hasUsable") {
+            // (one that plays: it's out, whatever its dates say, so Play is back. A row can turn into one while it stays in place)
+            if (rows.length && extra.streamState !== "hasUsable" && classifyStreamState(rows.map(row => streamTools.data(row) || {})) === "hasUsable") {
                 extra.streamState = "hasUsable";
                 render();
             }
+            if (rows.length && rows.length === sourceRows.length && rows.every((row, i) => row === sourceRows[i])) return;
+            const restore = root.activeElement?.dataset.k;
+            sourceRows = rows;
             const html = rows.map((row, i) => {
                 const name = row.querySelector(dpage.NAME)?.textContent?.trim();
                 const text = row.querySelector(dpage.DESC)?.textContent?.trim().split("\n")[0];

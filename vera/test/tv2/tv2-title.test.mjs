@@ -1062,6 +1062,8 @@ test("a title that isn't out has its date where Play is, and OK on it starts not
     assert.equal(show([{ id: "mal:1:1", season: 1, episode: 1, released: `${next}-03-05`, upcoming: true, watched: true }]).coming, "", "seen already");
 
     assert.equal(show([{ id: "mal:1:1", season: 1, episode: 1, released: `${next}-03-05`, upcoming: true, progress: 0.4 }]).coming, "", "begun");
+    const at = (progress) => p.mod.signature({ id: "mal:1", videos: [{ id: "mal:1:1", progress }] }, null);
+    assert.notEqual(at(0), at(0.4), "the page is built again for it");
     const film = (released, lib = null, extra = {}) => p.mod.buildModel({ type: "movie", id: "tt1", meta: { id: "tt1", type: "movie", name: "Film", released }, lib }, extra, {});
     assert.equal(film(`${next}-03-05`, { state: { timeOffset: 20000, duration: 7200000 } }).coming, "", "20 seconds of it");
     assert.equal(film(`${next}-03-05`, null, { streamState: "hasUsable" }).coming, "", "there's something to play");

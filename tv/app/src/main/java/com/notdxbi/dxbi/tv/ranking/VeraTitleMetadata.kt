@@ -198,7 +198,7 @@ object VeraTitleMetadata {
             }
         }
         val tmdbRel = tmdbInfo?.let { if (it.isNull("release_date")) null else it.optString("release_date") }
-        val topRel = cleanIsoDate(tmdbRel) ?: cleanIsoDate(fallbackReleased)
+        val topRel = cleanIsoDate(tmdbRel) ?: utcDay(fallbackReleased)
         if (theatrical == null) {
             theatrical = topRel
         } else if (topRel != null) {
@@ -271,7 +271,8 @@ object VeraTitleMetadata {
                 return if (isCam) ReleaseVerdict(ReleaseKind.IN_THEATERS, camOnly = true)
                 else ReleaseVerdict(ReleaseKind.UPCOMING, date = isoFromDays(td))
             }
-            if (status == TmdbStatusKind.UPCOMING_STATUS) {
+            // (a release on the list is over by now: only the status is behind)
+            if (status == TmdbStatusKind.UPCOMING_STATUS && !tc) {
                 return if (isCam) ReleaseVerdict(ReleaseKind.IN_THEATERS, camOnly = true)
                 else ReleaseVerdict(ReleaseKind.UPCOMING)
             }
@@ -325,10 +326,8 @@ object VeraTitleMetadata {
                 ?: return if (said || ahead) later(released, year, todayIso) else null
             val confirmed = release.theatricalConfirmed || release.onlineDate != null
             return when {
-                // (a release on the list, over by now: only the status is behind)
-                verdict.kind == ReleaseKind.UPCOMING && confirmed && verdict.date == null -> null
                 verdict.kind == ReleaseKind.UPCOMING ->
-                    if (confirmed && verdict.date != null) verdict.date else later(verdict.date ?: released, year, todayIso)
+                    if (confirmed && verdict.date != null) verdict.date else later(verdict.date?.takeIf { it != utcDay(released) } ?: released, year, todayIso)
                 said && !confirmed -> later(released, year, todayIso)
                 else -> null
             }
@@ -342,7 +341,7 @@ object VeraTitleMetadata {
         return days.filterNotNull().minOrNull() ?: later(released, year, todayIso)
     }
 
-    private val OFFSET_RE = Regex("^.{10}[T ](\\d{2}):(\\d{2})(?::\\d{2}(?:[.,]\\d+)?)?([+-])(\\d{2}):?(\\d{2})$")
+    private val OFFSET_RE = Regex("^.{10}[T ]([01]\\d|2[0-3]):([0-5]\\d)(?::\\d{2}(?:[.,]\\d+)?)?([+-])(0\\d|1[0-4]):?([0-5]\\d)$")
 
     /** Its day in UTC, as today is: "2027-01-02T00:05:00+09:00" is January 1st. Null without a date */
     private fun utcDay(raw: String?): String? {

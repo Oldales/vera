@@ -252,6 +252,13 @@ class VeraTitleMetadataTest {
         assertNull("the 2nd in Japan, out already", show(episodes = arrayOf(ep("2027-01-02T00:05:00+09:00", true))))
         assertEquals("2027-01-02", show(episodes = arrayOf(ep("2027-01-01T20:00:00-05:00", true))))
         assertEquals("2028", show(released = "2028-01-01T00:00:00+09:00"))
+        assertNull("no such time: the day as it's written", show(episodes = arrayOf(ep("2027-01-01T99:99:00-99:99", true))))
+        val japan = "2027-01-02T00:05:00+09:00"
+        assertNull(film(released = japan, release = VeraTitleMetadata.extractMovieRelease(null, japan)))
+        val newYear = "2028-01-01T00:00:00+09:00"
+        assertEquals("2028", film(released = newYear, release = VeraTitleMetadata.extractMovieRelease(null, newYear)))
+        val behind = VeraTitleMetadata.ReleaseInfo("Post Production", "2026-12-29", null, true)
+        assertEquals(VeraTitleMetadata.ReleaseKind.IN_THEATERS, VeraTitleMetadata.classifyMovieRelease(behind, now).kind)
         assertNull("no dates at all", show(episodes = arrayOf(ep(null), ep(null))))
         assertNull("no dates for one of them", show(episodes = arrayOf(ep(null), ep("2027-02-01", true))))
         assertEquals("", show("Upcoming", episodes = arrayOf(ep(null), ep(null))))

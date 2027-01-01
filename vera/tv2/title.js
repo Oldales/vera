@@ -327,7 +327,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         if (lib) s += `\x1f${lib.removed ? 1 : 0},${lib.temp ? 1 : 0},${st.video_id || ""},${st.timeOffset || 0},${st.duration || 0},${st.timesWatched || 0},${st.flaggedWatched || 0},${st.watched || ""}`;
         for (let i = 0; i < vids.length; i++) {
           const v = vids[i];
-          s += `|${v && v.watched ? 1 : 0},${Math.round(Number(v && v.progress) || 0)}`;
+          s += `|${v && v.watched ? 1 : 0},${Math.ceil(Number(v && v.progress) || 0)}`;
         }
         return s;
       },

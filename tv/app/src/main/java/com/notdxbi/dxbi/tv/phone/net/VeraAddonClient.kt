@@ -540,12 +540,11 @@ class VeraAddonClient(
                     }
                 }
             }
-            /** Everyone has answered. When they name different titles and ARM is still looking, it gets to say which */
+            /** Everyone has answered. When they may be different titles and ARM is still looking, it gets to say which */
             fun settle() {
                 if (remaining.get() > 0) return
-                val got = gathered(answers)
-                if (listStep.get() == 1 && candidates.indices.count { answers.get(it) != null } > got.size) return
-                winner.complete(got.firstOrNull())
+                if (listStep.get() == 1 && !VeraTitleIdentity.agreed(candidates.indices.mapNotNull { answers.get(it) }, id)) return
+                winner.complete(gathered(answers).firstOrNull())
             }
             for ((index, pair) in candidates.withIndex()) {
                 val (addon, url) = pair

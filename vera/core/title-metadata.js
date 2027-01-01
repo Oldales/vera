@@ -106,7 +106,7 @@ export function extractMovieRelease(tmdbInfo, fallbackReleased = null) {
       }
     }
   }
-  const topRel = cleanIsoDate(tmdbInfo && tmdbInfo.release_date) || cleanIsoDate(fallbackReleased);
+  const topRel = cleanIsoDate(tmdbInfo && tmdbInfo.release_date) || utcDay(fallbackReleased);
   if (!theatrical) {
     theatrical = topRel;
   } else if (topRel) {
@@ -182,7 +182,8 @@ export function classifyMovieRelease(release, { todayIso = todayIsoUtc(), stream
         ? { kind: "inTheaters", date: null, camOnly: true }
         : { kind: "upcoming", date: isoFromDays(td), camOnly: false };
     }
-    if (status === "upcomingStatus") {
+    // (a release on the list is over by now: only the status is behind)
+    if (status === "upcomingStatus" && !tc) {
       return isCam
         ? { kind: "inTheaters", date: null, camOnly: true }
         : { kind: "upcoming", date: null, camOnly: false };
@@ -210,7 +211,7 @@ const NOT_OUT_WORDS = new Set(["not yet aired", "upcoming", "not yet released", 
 /** Its day in UTC, as today is: "2027-01-02T00:05:00+09:00" is January 1st. null without a date */
 function utcDay(raw) {
   const day = cleanIsoDate(raw);
-  const at = day && /^.{10}[T ](\d{2}):(\d{2})(?::\d{2}(?:[.,]\d+)?)?([+-])(\d{2}):?(\d{2})$/.exec(raw.trim());
+  const at = day && /^.{10}[T ]([01]\d|2[0-3]):([0-5]\d)(?::\d{2}(?:[.,]\d+)?)?([+-])(0\d|1[0-4]):?([0-5]\d)$/.exec(raw.trim());
   if (!at) return day;
   const ahead = (Number(at[4]) * 60 + Number(at[5])) * (at[3] === "-" ? -1 : 1);
   return isoFromDays(parseIsoDays(day) + Math.floor((Number(at[1]) * 60 + Number(at[2]) - ahead) / 1440));
@@ -241,9 +242,7 @@ export function comingWhen({ type, status, released, year, episodes = [], releas
     if (!release) return said || ahead ? comingLater(released, year, todayIso) : null;
     const verdict = classifyMovieRelease(release, { todayIso, streamState });
     const confirmed = !!release.theatricalConfirmed || !!release.onlineDate;
-    // (a release on the list, over by now: only the status is behind)
-    if (verdict.kind === "upcoming" && confirmed && !verdict.date) return null;
-    if (verdict.kind === "upcoming") return confirmed && verdict.date ? verdict.date : comingLater(verdict.date || released, year, todayIso);
+    if (verdict.kind === "upcoming") return confirmed && verdict.date ? verdict.date : comingLater(verdict.date && verdict.date !== own ? verdict.date : released, year, todayIso);
     return said && !confirmed ? comingLater(released, year, todayIso) : null;
   }
   // (a recap or a trailer among the specials can be out long before the show)

@@ -285,6 +285,12 @@ test("a title that isn't out says when it comes", () => {
   assert.equal(show({ episodes: [ep("2027-01-02T00:05:00+09:00", true)] }), null);
   assert.equal(show({ episodes: [ep("2027-01-01T20:00:00-05:00", true)] }), "2027-01-02");
   assert.equal(show({ released: "2028-01-01T00:00:00+09:00" }), "2028");
+  assert.equal(show({ episodes: [ep("2027-01-01T99:99:00-99:99", true)] }), null);
+  const japan = "2027-01-02T00:05:00+09:00", newYear = "2028-01-01T00:00:00+09:00";
+  assert.equal(film({ released: japan, release: extractMovieRelease(null, japan) }), null);
+  assert.equal(film({ released: newYear, release: extractMovieRelease(null, newYear) }), "2028");
+  const behind = { status: "Post Production", theatricalDate: "2026-12-29", onlineDate: null, theatricalConfirmed: true };
+  assert.equal(classifyMovieRelease(behind, { todayIso: now }).kind, "inTheaters");
   assert.equal(show({ episodes: [ep(null), ep(null)] }), null);
   assert.equal(show({ episodes: [ep(null), ep("2027-02-01", true)] }), null);
   assert.equal(show({ status: "Upcoming", episodes: [ep(null), ep(null)] }), "");

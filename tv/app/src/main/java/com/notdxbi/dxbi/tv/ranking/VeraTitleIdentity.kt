@@ -82,13 +82,16 @@ object VeraTitleIdentity {
     fun list(answer: JSONObject, id: String): Map<String, String>? = numbers(answer).takeIf { it.size > 1 && about(answer, id) }
 
     /** ARM's [answer] is about [id]: anything else is a fault, and asked again next time */
-    fun about(answer: JSONObject, id: String): Boolean = numbers(answer)[id.substringBefore(':')] == id.substringAfter(':')
+    fun about(answer: JSONObject, id: String): Boolean =
+        numbers(answer)[id.substringBefore(':')] == id.substringAfter(':') && LISTS.values.all { answer.isNull(it) || whole(answer.opt(it)) != null }
 
     private fun numbers(answer: JSONObject): Map<String, String> =
         LISTS.entries.mapNotNull { (base, name) ->
-            val number = (if (answer.isNull(name)) null else answer.opt(name) as? Number)?.takeIf { it.toDouble() == it.toLong().toDouble() }
-            number?.let { base to it.toLong().toString() }
+            (if (answer.isNull(name)) null else whole(answer.opt(name)))?.let { base to it }
         }.toMap()
+
+    private fun whole(value: Any?): String? =
+        (value as? Number)?.takeIf { it.toDouble() == it.toLong().toDouble() }?.toLong()?.toString()
 
     /**
      * [meta] is the title ARM has under [id]: an anime number in common, and none that differs. Another number than
@@ -101,6 +104,16 @@ object VeraTitleIdentity {
     }
 
     private fun against(own: Map<String, String>, list: Map<String, String>) = list.any { (base, number) -> base in own && own[base] != number }
+
+    /**
+     * Every addon has answered [id] and there's nothing for ARM to choose: one answered for the id itself, or all name
+     * the same number in an anime database. A shared IMDb id alone isn't enough, the wrong show can carry it.
+     */
+    fun agreed(answers: List<JSONObject>, id: String): Boolean {
+        if (answers.size < 2 || answers.any { direct(it, id) }) return true
+        val first = ids(answers[0]).filterKeys { it in LISTS && it != id.substringBefore(':') }
+        return answers.drop(1).all { a -> same(answers[0], a) && ids(a).any { (base, number) -> first[base] == number } }
+    }
 
     /** The answers the page may use, as places in [answers] (the addons' order). [list]: what ARM said, if it did */
     fun usable(answers: List<JSONObject>, id: String, list: Map<String, String>? = null): List<Int> {

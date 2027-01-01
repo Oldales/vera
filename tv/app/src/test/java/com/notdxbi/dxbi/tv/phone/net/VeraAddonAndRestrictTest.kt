@@ -1786,6 +1786,8 @@ class VeraAddonAndRestrictTest {
                 }
                 p.startsWith("/wrong/") -> jsonResp(200, """{"meta":{"id":"kitsu:13510","type":"series","name":"Beyblade Burst God","videos":[${episodes("kitsu:13510", 51)}]}}""")
                 p.startsWith("/right/") -> jsonResp(200, """{"meta":{"id":"kitsu:48322","type":"series","name":"The One Piece","videos":[${episodes("kitsu:48322", 7)}]}}""")
+                p.startsWith("/rightImdb/") -> jsonResp(200, """{"meta":{"id":"kitsu:48322","imdb_id":"tt5","type":"series","name":"The One Piece","videos":[${episodes("kitsu:48322", 7)}]}}""")
+                p.startsWith("/wrongImdb/") -> jsonResp(200, """{"meta":{"id":"anilist:999","imdb_id":"tt5","type":"series","name":"Another","videos":[${episodes("anilist:999", 51)}]}}""")
                 else -> jsonResp(404, "{}")
             }
         }.use { srv ->
@@ -1808,6 +1810,10 @@ class VeraAddonAndRestrictTest {
 
             // (everyone has answered and they don't agree: ARM's word is waited for, and the wrong one doesn't win by being first)
             assertEquals("The One Piece", ask("wrong", "right", page = false).first)
+
+            // (also when they share an IMDb id, and the wrong one has more episodes)
+            VeraHttp.initApiCacheDir(tmp.newFolder("hang_http_imdb"))
+            assertEquals("The One Piece", ask("rightImdb", "wrongImdb", page = false).first)
 
             // (a fault isn't believed for the week its answers are kept)
             VeraHttp.initApiCacheDir(tmp.newFolder("hang_http_fault"))

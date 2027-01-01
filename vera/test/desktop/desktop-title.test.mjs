@@ -285,7 +285,7 @@ test("desktop: a stream that plays gives a title its Play back, one filmed in a 
     const list = (source) => {
         const row = { source, querySelector: () => null, hasAttribute: () => false };
         handler("refreshSources", {
-            live: () => true, sourceId: "tt1", sourceReady: "tt1", sourceRows: [], quickPlay: { videoOf: () => ({ videoId: "tt1" }) },
+            live: () => true, sourceId: "tt1", sourceReady: "tt1", sourceRows: [row], quickPlay: { videoOf: () => ({ videoId: "tt1" }) },
             location: { hash: "" }, $: () => sources, dpage: { streamItems: () => [row] }, available: () => true, root: {}, extra,
             streamTools: { data: (el) => ({ source: el.source }) }, classifyStreamState, render: () => drawn++, option: () => "row", focus() {},
         })();

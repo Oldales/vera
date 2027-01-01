@@ -1393,6 +1393,11 @@ struct TitleView: View {
         var facts = Hasher()
         for v in d?.videos ?? [] { facts.combine(v.season); facts.combine(v.released); facts.combine(v.upcoming) }
         for s in current?.items ?? [] { facts.combine(s.source); facts.combine(s.clip); facts.combine(s.pending) }
+        facts.combine(d?.title?.year)
+        facts.combine(about?.status)
+        facts.combine(about?.released)
+        for key in ["status", "theatricalDate", "onlineDate"] { facts.combine(about?.release?.text(key)) }
+        facts.combine(about?.release?.bool("theatricalConfirmed"))
         let found = "\(facts.finalize())-\(current == nil)-\(current?.settled ?? false)"
         return "\(pageKey)-\(started)-\(d?.videos.count ?? -1)-\(d?.status ?? fitting?.status ?? "")-\(d?.released ?? "")-\(about != nil)-\(found)"
     }

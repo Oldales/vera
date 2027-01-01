@@ -219,7 +219,8 @@ def classifyMovieRelease
           if td > today then
             if streams == .camOnly then .inTheaters true
             else .upcoming (some td)
-          else if status == .upcomingStatus then
+          -- (a release on the list is over by now: only the status is behind)
+          else if status == .upcomingStatus && !theatricalConfirmed then
             if streams == .camOnly then .inTheaters true
             else .upcoming none
           else if theatricalConfirmed && today - td <= RECENT_THEATRICAL_DAYS then
@@ -398,8 +399,7 @@ def comingFilm (f : ComingFacts) (verdict : Option ReleaseVerdict) (confirmed : 
   if f.started || f.streams == .hasUsable || f.streams == .camOnly then none
   else match verdict with
     | some (.upcoming (some d)) => if f.placeholder && !confirmed then some (later f) else some (.day d)
-    -- (a release that's on the list is over by then, so only the status is behind)
-    | some (.upcoming none) => if confirmed then none else some (later f)
+    | some (.upcoming none) => some (later f)
     | some _ => if f.saidNotOut && !confirmed then some (later f) else none
     | none => if f.saidNotOut || ahead f then some (later f) else none
 
@@ -440,8 +440,11 @@ theorem confirmed_release_keeps_play (f : ComingFacts) : comingFilm f (some .onl
   simp [comingFilm]
 
 /-- Nor does a status that's behind take Play from a film whose release, from that list, is over. -/
-theorem stale_status_keeps_play (f : ComingFacts) : comingFilm f (some (.upcoming none)) true = none := by
-  simp [comingFilm]
+theorem stale_status_keeps_play (f : ComingFacts) (today td : Int) (status : TmdbStatus) (s : StreamState) (h : td ≤ today) :
+    comingFilm f (some (classifyMovieRelease today status (some td) true none s)) true = none := by
+  have h1 : ¬ today < td := by omega
+  by_cases h2 : today - td ≤ RECENT_THEATRICAL_DAYS <;> cases s <;> cases status <;>
+    simp [classifyMovieRelease, comingFilm, h1, h2]
 
 /-- An episode's day is the one in UTC, as `today` is: `minutes` past midnight on the day as written, `offset` minutes
     ahead of UTC there. -/

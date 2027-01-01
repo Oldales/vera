@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.net
 
 import com.notdxbi.dxbi.tv.ranking.VeraTitleIdentity
+import com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -45,7 +46,7 @@ internal class VeraMetaKeep(private val disk: VeraDiskCache) {
             objects(meta, "videos") { v ->
                 pick(v, VIDEO).also { o -> v.optJSONObject("seriesInfo")?.let { o.put("seriesInfo", pick(it, listOf("season", "episode"))) }
                     // (only without a date: with one, the day says it, also once it has passed)
-                    if (v.isNull("released") && v.optBoolean("upcoming")) o.put("upcoming", true)
+                    if (v.optBoolean("upcoming") && VeraTitleMetadata.parseIsoDays(v.optString("released")) == null) o.put("upcoming", true)
                 }
             }?.let { out.put("videos", it) }
             return out

@@ -137,6 +137,40 @@ def usableBy (known : Option Known) (l : List Answer) : List Answer :=
 def sure (known : Option Known) (a : Answer) : Bool :=
   a.direct || (match known with | some k => listed k a | none => false)
 
+/-- Translated answers that all name the first one's number in an anime database (not the asked one: a wrong answer
+    repeats that) leave nothing to choose. A shared IMDb id alone is no such word: the wrong show can carry it. -/
+def agreed (anime : Nat → Bool) (asked : Nat) : List Answer → Bool
+  | [] => true
+  | a :: rest => rest.all fun b => (a.ids.any fun p => p.1 != asked && anime p.1 && b.ids.contains p) && !clash a b
+
+/-- Everyone has answered while ARM is still looking: only then the page needn't wait for it. -/
+def mayClose (anime : Nat → Bool) (asked : Nat) (l : List Answer) : Bool := l.any (·.direct) || agreed anime asked l
+
+/-- Closed without ARM and without a direct answer, every answer is used: none was dropped or chosen over another. -/
+theorem closed_early_drops_nobody (anime : Nat → Bool) (asked : Nat) (l : List Answer)
+    (hd : l.any (·.direct) = false) (h : mayClose anime asked l = true) : usable l = l := by
+  simp only [mayClose, hd, Bool.false_or] at h
+  have hn : l.find? (·.direct) = none := by
+    rw [List.find?_eq_none]
+    intro a ha
+    have := List.any_eq_false.mp hd a ha
+    simpa using this
+  cases l with
+  | nil => simp [usable]
+  | cons a rest =>
+    simp only [usable, hn]
+    congr 1
+    rw [List.filter_eq_self]
+    intro b hb
+    have hb' := List.all_eq_true.mp h b hb
+    simp only [Bool.and_eq_true] at hb'
+    obtain ⟨hs, hc⟩ := hb'
+    simp only [same, Bool.and_eq_true]
+    refine ⟨?_, hc⟩
+    obtain ⟨p, hp, hq⟩ := List.any_eq_true.mp hs
+    simp only [Bool.and_eq_true] at hq
+    exact List.any_eq_true.mpr ⟨p, hp, hq.2⟩
+
 theorem silent_list_changes_nothing (l : List Answer) : usableBy none l = usable l := rfl
 
 /-- A direct answer still decides, whatever the list says. -/
@@ -211,6 +245,8 @@ example : usable [munchkin, munchkinKitsu] = [munchkin, munchkinKitsu] := by dec
 /-- Alone, a translated answer is all there is. -/
 example : usable [munchkinKitsu] = [munchkinKitsu] := by decide
 /-- ARM's answer for mal:57557. The right show under Kitsu's id needn't wait, Beyblade does, and comes second to it. -/
+example : mayClose (· != 0) 2 [⟨false, [(1, 48322), (0, 5)]⟩, ⟨false, [(3, 999), (0, 5)]⟩] = false := by decide
+example : mayClose (· != 0) 2 [⟨false, [(1, 48322), (0, 5)]⟩, ⟨false, [(1, 48322)]⟩] = true := by decide
 def armPiece : Known := ⟨2, [(2, 57557), (1, 48322)]⟩
 def onePieceKitsu : Answer := ⟨false, [(1, 48322)]⟩
 example : sure (some armPiece) onePieceKitsu = true := by decide
