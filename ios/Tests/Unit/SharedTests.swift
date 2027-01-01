@@ -55,6 +55,7 @@ final class SharedTests: XCTestCase {
         _ = shared.split(_:wait:) as (String, Bool) async -> SplitAnswer
         _ = shared.splitEpisode(of:_:) as (String, String) async -> SplitEpisode?
         _ = shared.releaseBadge(_:streams:settled:) as (TitleAbout, [StreamOption]?, Bool) async -> ReleaseBadge?
+        _ = shared.coming(_:type:status:about:streams:settled:) as (Details, String, String?, TitleAbout?, [StreamOption]?, Bool) async -> String?
         _ = shared.sorted(_:by:quality:provider:ready:) as ([StreamOption], StreamOrder, String?, String?, Bool) async -> [StreamOption]
         _ = shared.person as (PersonRef) async -> PersonInfo?
         _ = shared.studio(_:id:name:) as (TitleBrand.Kind, Int?, String) async -> StudioInfo?

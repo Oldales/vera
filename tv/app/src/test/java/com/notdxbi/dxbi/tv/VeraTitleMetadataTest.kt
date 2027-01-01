@@ -212,4 +212,64 @@ class VeraTitleMetadataTest {
         assertFalse(VeraHttp.pageFetchAllowed("https://v3.sg.media-imdb.com/suggestion/i/interstellar.json?foo=bar"))
         assertFalse(VeraHttp.pageFetchAllowed("https://v3.sg.media-imdb.com/other/path.json"))
     }
+
+    // (the same cases as `comingWhen` in vera/test/search/title-metadata.test.mjs)
+    @Test
+    fun aTitleThatIsntOutSaysWhenItComes() {
+        val now = "2027-01-01"
+        fun ep(released: String?, upcoming: Boolean = false, season: Int? = 1) = VeraTitleMetadata.EpisodeFact(season, released, upcoming)
+        fun film(
+            status: String? = null, released: String? = null, year: String? = null, release: VeraTitleMetadata.ReleaseInfo? = null,
+            streams: VeraTitleMetadata.StreamState = VeraTitleMetadata.StreamState.PENDING, started: Boolean = false,
+        ) = VeraTitleMetadata.comingWhen("movie", status, released, year, release = release, streamState = streams, started = started, todayIso = now)
+        fun show(status: String? = null, released: String? = null, year: String? = null, vararg episodes: VeraTitleMetadata.EpisodeFact) =
+            VeraTitleMetadata.comingWhen("series", status, released, year, episodes.toList(), todayIso = now)
+        fun unsure(date: String?) = VeraTitleMetadata.ReleaseInfo(theatricalDate = date)
+
+        // Kaiju No. 8: The Final Mission, as its addon has it: January 1st stands for "2027"
+        val kaiju = "2027-01-01T00:00:00.000Z"
+        assertEquals("2027", film("Not yet aired", kaiju, "2027", unsure("2027-01-01")))
+        assertEquals("2027", film("Not yet aired", kaiju, "2027"))
+        assertEquals("2028", film("Not yet aired", "2028-01-01", null, unsure("2028-01-01")))
+        assertEquals("", film("Not yet aired", "2026-01-01", "2026", unsure("2026-01-01")))
+        assertNull("something to play was found", film("Not yet aired", kaiju, "2027", unsure("2027-01-01"), VeraTitleMetadata.StreamState.HAS_USABLE))
+        assertNull("it's on the phone", film("Not yet aired", kaiju, "2027", unsure("2027-01-01"), started = true))
+
+        assertEquals("2027-03-05", film(release = VeraTitleMetadata.ReleaseInfo("Post Production", "2027-03-05", null, true)))
+        assertEquals("2027-03-05", film(released = "2027-03-05T00:00:00.000Z", release = unsure("2027-03-05")))
+        assertEquals("a January 1st from a list of releases is one", "2028-01-01", film(release = VeraTitleMetadata.ReleaseInfo(null, "2028-01-01", null, true)))
+        assertNull("in theaters", film("Upcoming", release = VeraTitleMetadata.ReleaseInfo("Released", "2026-12-20", "2027-01-14", true)))
+        assertNull("out, and an addon that's behind", film("Upcoming", release = VeraTitleMetadata.ReleaseInfo("Released", "2026-05-01", "2026-08-01", true)))
+        assertNull("in theaters, and a status that's behind", film(release = VeraTitleMetadata.ReleaseInfo("Post Production", "2026-12-29", null, true)))
+        assertNull(film("Released", "2008-07-18", "2008", unsure("2008-07-18")))
+        assertNull("nothing known", film())
+
+        assertEquals("2027-01-09", show("Not yet aired", null, "2027-", ep("2027-01-16T15:00:00.000Z", true), ep("2027-01-09T15:00:00.000Z", true)))
+        assertEquals("2027-01-09", show(episodes = arrayOf(ep("2027-01-09", true), ep(null, true))))
+        assertEquals("a recap that's out isn't the show", "2027-01-09", show(episodes = arrayOf(ep("2026-12-20", season = 0), ep("2027-01-09", true))))
+        assertNull("in the middle of a season", show("Upcoming", episodes = arrayOf(ep("2026-12-25"), ep("2027-01-08", true))))
+        assertNull("out today", show(episodes = arrayOf(ep("2027-01-01T18:00:00.000Z", true))))
+        assertNull("the 2nd in Japan, out already", show(episodes = arrayOf(ep("2027-01-02T00:05:00+09:00", true))))
+        assertEquals("2027-01-02", show(episodes = arrayOf(ep("2027-01-01T20:00:00-05:00", true))))
+        assertEquals("2028", show(released = "2028-01-01T00:00:00+09:00"))
+        assertNull("no such time: the day as it's written", show(episodes = arrayOf(ep("2027-01-01T99:99:00-99:99", true))))
+        val japan = "2027-01-02T00:05:00+09:00"
+        assertNull(film(released = japan, release = VeraTitleMetadata.extractMovieRelease(null, japan)))
+        val newYear = "2028-01-01T00:00:00+09:00"
+        assertEquals("2028", film(released = newYear, release = VeraTitleMetadata.extractMovieRelease(null, newYear)))
+        val behind = VeraTitleMetadata.ReleaseInfo("Post Production", "2026-12-29", null, true)
+        assertEquals(VeraTitleMetadata.ReleaseKind.IN_THEATERS, VeraTitleMetadata.classifyMovieRelease(behind, now).kind)
+        assertNull("no dates at all", show(episodes = arrayOf(ep(null), ep(null))))
+        assertNull("no dates for one of them", show(episodes = arrayOf(ep(null), ep("2027-02-01", true))))
+        assertEquals("", show("Upcoming", episodes = arrayOf(ep(null), ep(null))))
+        assertEquals("2028", show(year = "2028-"))
+        assertEquals("2027-07-04", show(released = "2027-07-04T00:00:00.000Z"))
+        assertEquals("2027", show("Planned", null, "2027"))
+        assertNull(show("Continuing", "2025-01-10", "2025-"))
+
+        assertEquals("Coming Jan 9", VeraTitleMetadata.comingLabel("2027-01-09", now))
+        assertEquals("Coming Mar 5, 2028", VeraTitleMetadata.comingLabel("2028-03-05", now))
+        assertEquals("Coming 2027", VeraTitleMetadata.comingLabel("2027", now))
+        assertEquals("Coming soon", VeraTitleMetadata.comingLabel("", now))
+    }
 }

@@ -11,12 +11,33 @@ struct TitlePlayRow: View {
     var progress: Double?
     /** The question how it was, for what can be rated by whoever is watching */
     var thumbs: ThumbVisit?
+    /** "Coming Jan 9": it isn't out, and that takes Play's place */
+    var coming: String?
     var onPlay: () -> Void
     var onRestart: () -> Void
 
     private var words: String { TitleWords.playWords(label, thumbs: thumbs?.showing == true, resuming: progress != nil) }
 
     var body: some View {
+        Group {
+            if let coming { comingPill(coming) } else { buttons }
+        }
+        .padding(.horizontal, VeraSpace.gutter)
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
+    }
+
+    /** Play's size, in a quiet colour, and nothing to tap */
+    private func comingPill(_ words: String) -> some View {
+        Text(words).veraFont(.control).lineLimit(1).minimumScaleFactor(0.6)
+            .foregroundStyle(Dx.secondary)
+            .padding(.horizontal, VeraSpace.lg)
+            .frame(maxWidth: .infinity, minHeight: VeraSize.button)
+            .background(Dx.fill, in: .capsule)
+            .overlay(Capsule().strokeBorder(Dx.border))
+    }
+
+    private var buttons: some View {
         // (each brings its own space: the thumbs aren't always there)
         HStack(spacing: 0) {
             Button {
@@ -45,9 +66,6 @@ struct TitlePlayRow: View {
         }
         .disabled(!ready)
         .opacity(ready ? 1 : 0.45)
-        .padding(.horizontal, VeraSpace.gutter)
-        .frame(maxWidth: 520)
-        .frame(maxWidth: .infinity)
     }
 }
 

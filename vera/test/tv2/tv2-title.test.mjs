@@ -1047,3 +1047,34 @@ test("collection shelf handles posterless stubs (.no-art), aria-current, and kee
     assert.equal(mod.model.collection, null, "2-item collection collapses when 1 item is hidden");
     assert.equal(mod.ui.row, "mlt", "focus moves to mlt instead of snapping back to top");
 });
+
+test("a title that isn't out has its date where Play is, and OK on it starts nothing", async () => {
+    const rules = await import("../../core/title-metadata.js");
+    const p = page({ hash: "#/detail/series/mal%3A1" });
+    for (const k of ["extractMovieRelease", "classifyMovieRelease", "formatReleaseBadge", "comingWhen", "comingLabel"]) p.ctx[k] = rules[k];
+    const next = String(new Date().getFullYear() + 1);
+    const show = (videos, lib = null) => p.mod.buildModel({ type: "series", id: "mal:1", meta: { id: "mal:1", type: "series", name: "Later", videos }, lib }, {}, {});
+    const soon = show([{ id: "mal:1:1", season: 1, episode: 1, released: `${next}-03-05T00:00:00.000Z`, upcoming: true }]);
+    assert.equal(soon.coming, `Coming Mar 5, ${next}`);
+    const html = p.mod.html(soon, { season: 1 });
+    assert.match(html, /vt-play vt-soon"[^>]*aria-disabled="true"[^>]*data-k="top:0" data-act="play"><span>Coming Mar 5/);
+    assert.equal(show([{ id: "mal:1:1", season: 1, episode: 1, released: "2020-01-01T00:00:00.000Z" }]).coming, "");
+    assert.equal(show([{ id: "mal:1:1", season: 1, episode: 1, released: `${next}-03-05`, upcoming: true, watched: true }]).coming, "", "seen already");
+
+    assert.equal(show([{ id: "mal:1:1", season: 1, episode: 1, released: `${next}-03-05`, upcoming: true, progress: 0.4 }]).coming, "", "begun");
+    const at = (progress) => p.mod.signature({ id: "mal:1", videos: [{ id: "mal:1:1", progress }] }, null);
+    assert.notEqual(at(0), at(0.4), "the page is built again for it");
+    const out = (upcoming) => p.mod.signature({ id: "mal:1", videos: [{ id: "mal:1:1", upcoming }] }, null);
+    assert.notEqual(out(true), out(false), "and when its first episode comes out");
+    const film = (released, lib = null, extra = {}) => p.mod.buildModel({ type: "movie", id: "tt1", meta: { id: "tt1", type: "movie", name: "Film", released }, lib }, extra, {});
+    assert.equal(film(`${next}-03-05`, { state: { timeOffset: 20000, duration: 7200000 } }).coming, "", "20 seconds of it");
+    assert.equal(film(`${next}-03-05`, null, { streamState: "hasUsable" }).coming, "", "there's something to play");
+    assert.equal(film(`${next}-03-05`).coming, `Coming Mar 5, ${next}`);
+    assert.equal(film(`${next}-03-05`).releaseBadge, null, "not said twice");
+    assert.equal(film("2008-07-18").coming, "");
+
+    p.mod.model = soon;
+    assert.equal(p.mod.topAction("play", null), true);
+    assert.equal(p.ctx.quickPlay.ensured, 0);
+    assert.match(String(p.calls.toasts.at(-1)), /Not out yet/);
+});

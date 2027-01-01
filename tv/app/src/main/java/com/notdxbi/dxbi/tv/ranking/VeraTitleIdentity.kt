@@ -14,12 +14,17 @@ import org.json.JSONObject
  * by `VeraAnimeRulesTest`.
  *
  * IMDb ids are left alone: every addon speaks those, so they aren't translated.
+ *
+ * ARM, a public list of anime ids, says which numbers belong to one ([list]). A translated answer that agrees with it
+ * ([listed]) needn't wait for the other addons, one of which may hang.
  */
 object VeraTitleIdentity {
     /** On a title's details: the ids it goes by ("mal:57557"), kept with the saved page, the one it answered under first ([note]) */
     const val KEY = "veraIds"
 
     private val IMDB = Regex("^tt\\d+$")
+    private val ANIME = Regex("^(mal|kitsu|anilist|anidb):(\\d+)$")
+    private val LISTS = mapOf("mal" to "myanimelist", "kitsu" to "kitsu", "anilist" to "anilist", "anidb" to "anidb")
     private val NUMBERED = Regex("^(kitsu|mal|anilist|anidb|tmdb|tvdb):(\\d+)$")
     private val NUMBERED_VIDEO = Regex("^(kitsu|mal|anilist|anidb):(\\d+)(?::\\d+){1,2}$")
     private val FIELDS = listOf(
@@ -69,8 +74,56 @@ object VeraTitleIdentity {
         return both.isNotEmpty() && both.all { x[it] == y[it] }
     }
 
-    /** The answers the page may use, as places in [answers] (the addons' order) */
-    fun usable(answers: List<JSONObject>, id: String): List<Int> {
+    /** Where ARM has [id]: its name there and the number. Null for one it doesn't list */
+    fun listPlace(id: String): Pair<String, String>? =
+        ANIME.find(id)?.let { LISTS.getValue(it.groupValues[1]) to it.groupValues[2] }
+
+    /** ARM's answer for [id]: its numbers in the anime databases. Null when it isn't about [id], or names no other one */
+    fun list(answer: JSONObject, id: String): Map<String, String>? = numbers(answer).takeIf { it.size > 1 && about(answer, id) }
+
+    /** ARM's [answer] is about [id]: anything else is a fault, and asked again next time */
+    fun about(answer: JSONObject, id: String): Boolean =
+        numbers(answer)[id.substringBefore(':')] == id.substringAfter(':') && LISTS.values.all { answer.isNull(it) || whole(answer.opt(it)) != null }
+
+    private fun numbers(answer: JSONObject): Map<String, String> =
+        LISTS.entries.mapNotNull { (base, name) ->
+            (if (answer.isNull(name)) null else whole(answer.opt(name)))?.let { base to it }
+        }.toMap()
+
+    private fun whole(value: Any?): String? =
+        (value as? Number)?.takeIf { it.toDouble() == it.toLong().toDouble() }?.toLong()?.toString()
+
+    /**
+     * [meta] is the title ARM has under [id]: an anime number in common, and none that differs. Another number than
+     * [id]'s own: a wrong translation can repeat that one.
+     */
+    fun listed(meta: JSONObject, list: Map<String, String>?, id: String): Boolean {
+        val own = ids(meta)
+        val both = list?.keys?.filter { it in own } ?: return false
+        return both.any { it != id.substringBefore(':') } && !against(own, list)
+    }
+
+    private fun against(own: Map<String, String>, list: Map<String, String>) = list.any { (base, number) -> base in own && own[base] != number }
+
+    /**
+     * Every addon has answered [id] and there's nothing for ARM to choose: one answered for the id itself, or all have
+     * the same anime numbers (`mayClose`). One number in common isn't enough: a wrong show can carry it next to its own.
+     */
+    fun agreed(answers: List<JSONObject>, id: String): Boolean {
+        if (answers.size < 2 || answers.any { direct(it, id) }) return true
+        val asked = id.substringBefore(':') to id.substringAfter(':')
+        return answers.map { a -> ids(a).filter { (base, number) -> base in LISTS && base to number != asked } }.distinct().size == 1
+    }
+
+    /** The answers the page may use, as places in [answers] (the addons' order). [list]: what ARM said, if it did */
+    fun usable(answers: List<JSONObject>, id: String, list: Map<String, String>? = null): List<Int> {
+        if (list != null && answers.none { direct(it, id) }) {
+            val listed = answers.firstOrNull { listed(it, list, id) }
+            if (listed != null) return answers.indices.filter { listed(answers[it], list, id) || same(listed, answers[it]) && !against(ids(answers[it]), list) }
+            // (ARM contradicts it: not while another may be right. When it's all there is, it stays: ARM can be wrong too)
+            val rest = answers.indices.filter { !against(ids(answers[it]), list) }
+            if (rest.isNotEmpty() && rest.size < answers.size) return usable(rest.map { answers[it] }, id).map { rest[it] }
+        }
         val first = answers.indexOfFirst { direct(it, id) }
         val sure = answers.getOrNull(if (first >= 0) first else 0) ?: return emptyList()
         return answers.indices.filter { i -> answers[i] === sure || (first >= 0 && direct(answers[i], id)) || same(sure, answers[i]) }

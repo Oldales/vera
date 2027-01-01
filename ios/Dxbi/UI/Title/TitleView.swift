@@ -65,6 +65,10 @@ struct TitleView: View {
     /** Where a season pack's files belong. nil inside: asked, and it couldn't be read */
     @State private var pack: Kept<[PackFile]?>?
     @State private var badge: Kept<ReleaseBadge?>?
+    /** "Coming Jan 9": it isn't out, and that takes Play's place */
+    @State private var comingAt: Kept<String?>?
+    /** The day in UTC, as the releases are: a page left open over midnight has Play again for what comes out then */
+    @State private var today = Int(Date().timeIntervalSince1970 / 86_400)
     /** nil inside: asked, and nobody could say */
     @State private var more: Kept<MoreLike?>?
     /** The trailers on their own: they're here well before `more` */
@@ -564,11 +568,26 @@ struct TitleView: View {
                 guard !Task.isCancelled else { return }
                 found = Kept(page: page, value: Dictionary(answer.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
             }
-            .task(id: "\(pageKey)-\(aboutKnown)-\(current?.items.count ?? -1)-\(current?.settled ?? false)") {
+            .task(id: "\(pageKey)-\(aboutKnown)-\(releaseKey)") {
                 guard ref.type == "movie", let about else { return }
                 let page = pageKey
                 let answer = await VeraShared.shared.releaseBadge(about, streams: current?.items, settled: current?.settled ?? false)
                 if !Task.isCancelled { badge = Kept(page: page, value: answer) }
+            }
+            .task(id: isHere) {
+                while isHere, !Task.isCancelled {
+                    let now = Date().timeIntervalSince1970
+                    today = Int(now / 86_400)
+                    try? await Task.sleep(for: .seconds(86_401 - now.truncatingRemainder(dividingBy: 86_400)))
+                }
+            }
+            .task(id: comingKey) {
+                let page = pageKey
+                guard isHere, !started, let d = playable else { return comingAt = nil }
+                let answer = await VeraShared.shared.coming(
+                    d, type: ref.type, status: d.status ?? fitting?.status, about: about, streams: current?.items, settled: current?.settled ?? false
+                )
+                if !Task.isCancelled { comingAt = Kept(page: page, value: answer) }
             }
             .task(id: askKey) { await readMore() }
             .task(id: askKey) {
@@ -777,7 +796,8 @@ struct TitleView: View {
                     certification: about?.certification,
                     ratings: ratings,
                     ratingsShown: DetailAnswerRules.ratingsRevealed(aboutAnswered: aboutKnown, scoresAnswered: mine(reviews) != nil, timedOut: ratingsWaited == pageKey),
-                    badge: mine(badge) ?? nil,
+                    // (not said twice: "Coming ..." is on the button then)
+                    badge: (mine(badge) ?? nil).flatMap { coming != nil && $0.upcoming ? nil : $0 },
                     failed: failed
                 )
                 if failed {
@@ -875,6 +895,7 @@ struct TitleView: View {
             ready: ready || saved?.state == .done,
             progress: resuming ? resumeProgress : nil,
             thumbs: mine(thumbs),
+            coming: coming,
             onPlay: { start(next?.id) },
             onRestart: { start(next?.id, fromStart: true) }
         )
@@ -885,7 +906,7 @@ struct TitleView: View {
             // (Downloads never open on a kids profile, nor before the page has said who's watching)
             downloads: stremio.viewer?.kids == false,
             download: saved,
-            canDownload: ready && (!episodic || next != nil) && next?.upcoming != true,
+            canDownload: ready && (!episodic || next != nil) && next?.upcoming != true && coming == nil,
             starting: askedHere && stremio.libraryLane.downloadBusy != nil,
             onList: { whenLive { toggleInList() } },
             onCategory: { sheet = .category },
@@ -1368,6 +1389,33 @@ struct TitleView: View {
 
     /** What Continue Watching has of it, for the button until the page's own answer */
     private var kept: Continue? { stremio.continueWatching.first { $0.title.id == id } }
+
+    private var coming: String? { started ? nil : mine(comingAt) ?? nil }
+    /** They're in it, have seen it or have it here: whatever its dates say, there's something to play */
+    private var started: Bool {
+        kept != nil || resuming || finished || title.watched || saved(nextVideo?.id)?.state == .done
+            || playable?.videos.contains { $0.watched || ($0.progress ?? 0) > 0 } == true
+    }
+    /** The release and the streams as they are now: what's in them, not only how many, since both can change in place */
+    private var releaseKey: Int {
+        var facts = Hasher()
+        for key in ["status", "theatricalDate", "onlineDate"] { facts.combine(about?.release?.text(key)) }
+        facts.combine(about?.release?.bool("theatricalConfirmed"))
+        for s in current?.items ?? [] { facts.combine(s.source); facts.combine(s.clip); facts.combine(s.pending) }
+        facts.combine(current == nil)
+        facts.combine(current?.settled)
+        facts.combine(today)
+        return facts.finalize()
+    }
+    private var comingKey: String {
+        let d = playable
+        var facts = Hasher()
+        for v in d?.videos ?? [] { facts.combine(v.season); facts.combine(v.released); facts.combine(v.upcoming) }
+        facts.combine(d?.title?.year)
+        facts.combine(about?.status)
+        facts.combine(about?.released)
+        return "\(pageKey)-\(started)-\(d?.videos.count ?? -1)-\(d?.status ?? fitting?.status ?? "")-\(d?.released ?? "")-\(about != nil)-\(facts.finalize())-\(releaseKey)"
+    }
 
     private var resuming: Bool {
         guard let d = playable else { return (kept?.progress ?? 0) > 0 }

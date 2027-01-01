@@ -8,6 +8,8 @@ import {
   classifyStreamState,
   classifyMovieRelease,
   formatReleaseBadge,
+  comingWhen,
+  comingLabel,
   normalizeBrandBase,
   normalizeCompanyBase,
   brandFamilyKey,
@@ -247,4 +249,59 @@ test("selectBrandPills suppresses same-brand studio echoes on series Network row
   ]);
   assert.equal(film.heading, "Production");
   assert.deepEqual(film.pills.map((x) => x.name), ["Cartoon Network Studios", "Warner Bros. Pictures"]);
+});
+
+// (the same cases as `aTitleThatIsntOutSaysWhenItComes` in VeraTitleMetadataTest.kt)
+test("a title that isn't out says when it comes", () => {
+  const now = "2027-01-01";
+  const ep = (released, upcoming = false, season = 1) => ({ season, released, upcoming });
+  const film = (o = {}) => comingWhen({ type: "movie", ...o }, now);
+  const show = (o = {}) => comingWhen({ type: "series", ...o }, now);
+  const unsure = (d) => ({ status: null, theatricalDate: d, onlineDate: null, theatricalConfirmed: false });
+
+  // Kaiju No. 8: The Final Mission, as its addon has it: January 1st stands for "2027"
+  const kaiju = { status: "Not yet aired", released: "2027-01-01T00:00:00.000Z", year: "2027", release: unsure("2027-01-01") };
+  assert.equal(film(kaiju), "2027");
+  assert.equal(film({ ...kaiju, release: null }), "2027");
+  assert.equal(film({ status: "Not yet aired", released: "2028-01-01", release: unsure("2028-01-01") }), "2028");
+  assert.equal(film({ status: "Not yet aired", released: "2026-01-01", year: "2026", release: unsure("2026-01-01") }), "");
+  assert.equal(film({ ...kaiju, streamState: "hasUsable" }), null);
+  assert.equal(film({ ...kaiju, started: true }), null);
+
+  assert.equal(film({ release: { status: "Post Production", theatricalDate: "2027-03-05", onlineDate: null, theatricalConfirmed: true } }), "2027-03-05");
+  assert.equal(film({ released: "2027-03-05T00:00:00.000Z", release: unsure("2027-03-05") }), "2027-03-05");
+  assert.equal(film({ release: { theatricalDate: "2028-01-01", onlineDate: null, theatricalConfirmed: true } }), "2028-01-01");
+  assert.equal(film({ status: "Upcoming", release: { status: "Released", theatricalDate: "2026-12-20", onlineDate: "2027-01-14", theatricalConfirmed: true } }), null);
+  assert.equal(film({ status: "Upcoming", release: { status: "Released", theatricalDate: "2026-05-01", onlineDate: "2026-08-01", theatricalConfirmed: true } }), null);
+  assert.equal(film({ release: { status: "Post Production", theatricalDate: "2026-12-29", onlineDate: null, theatricalConfirmed: true } }), null);
+  assert.equal(film({ status: "Released", released: "2008-07-18", year: "2008", release: unsure("2008-07-18") }), null);
+  assert.equal(film(), null);
+
+  assert.equal(show({ status: "Not yet aired", year: "2027-", episodes: [ep("2027-01-16T15:00:00.000Z", true), ep("2027-01-09T15:00:00.000Z", true)] }), "2027-01-09");
+  assert.equal(show({ episodes: [ep("2027-01-09", true), ep(null, true)] }), "2027-01-09");
+  assert.equal(show({ episodes: [ep("2026-12-20", false, 0), ep("2027-01-09", true)] }), "2027-01-09");
+  assert.equal(show({ status: "Upcoming", episodes: [ep("2026-12-25"), ep("2027-01-08", true)] }), null);
+  assert.equal(show({ episodes: [ep("2027-01-01T18:00:00.000Z", true)] }), null);
+  assert.equal(show({ episodes: [ep("2027-01-02T00:05:00+09:00", true)] }), null);
+  assert.equal(show({ episodes: [ep("2027-01-01T20:00:00-05:00", true)] }), "2027-01-02");
+  assert.equal(show({ released: "2028-01-01T00:00:00+09:00" }), "2028");
+  assert.equal(show({ episodes: [ep("2027-01-01T99:99:00-99:99", true)] }), null);
+  const japan = "2027-01-02T00:05:00+09:00", newYear = "2028-01-01T00:00:00+09:00";
+  assert.equal(film({ released: japan, release: extractMovieRelease(null, japan) }), null);
+  assert.equal(film({ released: newYear, release: extractMovieRelease(null, newYear) }), "2028");
+  const behind = { status: "Post Production", theatricalDate: "2026-12-29", onlineDate: null, theatricalConfirmed: true };
+  assert.equal(classifyMovieRelease(behind, { todayIso: now }).kind, "inTheaters");
+  assert.equal(show({ episodes: [ep(null), ep(null)] }), null);
+  assert.equal(show({ episodes: [ep(null), ep("2027-02-01", true)] }), null);
+  assert.equal(show({ status: "Upcoming", episodes: [ep(null), ep(null)] }), "");
+  assert.equal(show({ episodes: [ep("2026-12-20", false, null)] }), null, "episodes without a season count");
+  assert.equal(show({ year: "2028-" }), "2028");
+  assert.equal(show({ released: "2027-07-04T00:00:00.000Z" }), "2027-07-04");
+  assert.equal(show({ status: "Planned", year: "2027" }), "2027");
+  assert.equal(show({ status: "Continuing", released: "2025-01-10", year: "2025-" }), null);
+
+  assert.equal(comingLabel("2027-01-09", now), "Coming Jan 9");
+  assert.equal(comingLabel("2028-03-05", now), "Coming Mar 5, 2028");
+  assert.equal(comingLabel("2027", now), "Coming 2027");
+  assert.equal(comingLabel("", now), "Coming soon");
 });
