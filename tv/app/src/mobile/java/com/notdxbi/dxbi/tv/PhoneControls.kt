@@ -433,7 +433,8 @@ class PhoneControls(
         locked = false
         unlockShown = false
         onUnlock()
-        show()
+        // (an Up next card that waited behind the lock comes first: in the last seconds the buttons would hide it until the end)
+        if (upNextOverlay == null) show()
     }
 
     private val autoHide = Runnable { if (page == null) hide() }
