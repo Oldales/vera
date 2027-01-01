@@ -67,6 +67,8 @@ struct TitleView: View {
     @State private var badge: Kept<ReleaseBadge?>?
     /** "Coming Jan 9": it isn't out, and that takes Play's place */
     @State private var comingAt: Kept<String?>?
+    /** The day in UTC, as the releases are: a page left open over midnight has Play again for what comes out then */
+    @State private var today = Int(Date().timeIntervalSince1970 / 86_400)
     /** nil inside: asked, and nobody could say */
     @State private var more: Kept<MoreLike?>?
     /** The trailers on their own: they're here well before `more` */
@@ -571,6 +573,13 @@ struct TitleView: View {
                 let page = pageKey
                 let answer = await VeraShared.shared.releaseBadge(about, streams: current?.items, settled: current?.settled ?? false)
                 if !Task.isCancelled { badge = Kept(page: page, value: answer) }
+            }
+            .task(id: isHere) {
+                while isHere, !Task.isCancelled {
+                    let now = Date().timeIntervalSince1970
+                    today = Int(now / 86_400)
+                    try? await Task.sleep(for: .seconds(86_401 - now.truncatingRemainder(dividingBy: 86_400)))
+                }
             }
             .task(id: comingKey) {
                 let page = pageKey
@@ -1395,7 +1404,7 @@ struct TitleView: View {
         for s in current?.items ?? [] { facts.combine(s.source); facts.combine(s.clip); facts.combine(s.pending) }
         facts.combine(current == nil)
         facts.combine(current?.settled)
-        facts.combine(Int(Date().timeIntervalSince1970 / 86_400))
+        facts.combine(today)
         return facts.finalize()
     }
     private var comingKey: String {

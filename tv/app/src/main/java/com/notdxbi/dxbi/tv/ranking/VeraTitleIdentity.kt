@@ -106,16 +106,13 @@ object VeraTitleIdentity {
     private fun against(own: Map<String, String>, list: Map<String, String>) = list.any { (base, number) -> base in own && own[base] != number }
 
     /**
-     * Every addon has answered [id] and there's nothing for ARM to choose: one answered for the id itself, or all name
-     * the same number in an anime database. A shared IMDb id alone isn't enough, the wrong show can carry it. With no
-     * anime number in any of them ARM has nothing to compare.
+     * Every addon has answered [id] and there's nothing for ARM to choose: one answered for the id itself, or all have
+     * the same anime numbers (`mayClose`). One number in common isn't enough: a wrong show can carry it next to its own.
      */
     fun agreed(answers: List<JSONObject>, id: String): Boolean {
         if (answers.size < 2 || answers.any { direct(it, id) }) return true
         val asked = id.substringBefore(':') to id.substringAfter(':')
-        if (answers.all { a -> ids(a).all { (base, number) -> base !in LISTS || base to number == asked } }) return true
-        val first = ids(answers[0]).filterKeys { it in LISTS && it != id.substringBefore(':') }
-        return answers.drop(1).all { a -> same(answers[0], a) && ids(a).any { (base, number) -> first[base] == number } }
+        return answers.map { a -> ids(a).filter { (base, number) -> base in LISTS && base to number != asked } }.distinct().size == 1
     }
 
     /** The answers the page may use, as places in [answers] (the addons' order). [list]: what ARM said, if it did */

@@ -391,7 +391,14 @@ internal fun VeraFilmPage(
     var storyTiled by remember(title.type, title.id) { mutableStateOf(false) }
     SideEffect { if (storyPending && title.description == null) storyTiled = true }
 
-    val releaseBadge = remember(title.type, about?.release, streamState) {
+    // (a page left open over midnight: what comes out then has Play again)
+    val today by androidx.compose.runtime.produceState(VeraTitleMetadata.todayIsoUtc()) {
+        while (true) {
+            delay(86_400_000L - System.currentTimeMillis() % 86_400_000L + 1_000L)
+            value = VeraTitleMetadata.todayIsoUtc()
+        }
+    }
+    val releaseBadge = remember(today, title.type, about?.release, streamState) {
         if (title.type != "movie") null
         else {
             val verdict = VeraTitleMetadata.classifyMovieRelease(about?.release, streamState = streamState)
@@ -400,7 +407,6 @@ internal fun VeraFilmPage(
     }
     LaunchedEffect(releaseBadge) { onReleaseBadge(releaseBadge) }
     val savedCopy = download.item?.done == true
-    val today = VeraTitleMetadata.todayIsoUtc()
     val coming = remember(today, details, about?.release, about?.released, about?.status, streamState, ready, finished, isResuming, knownContinue, savedCopy) {
         if (!ready || details == null) null
         else VeraTitleMetadata.comingWhen(
