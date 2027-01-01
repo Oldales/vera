@@ -452,7 +452,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.webkit:webkit:1.12.1")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
     implementation("androidx.media3:media3-exoplayer:1.9.5")
     implementation("androidx.media3:media3-exoplayer-hls:1.9.5")
     implementation("androidx.media3:media3-exoplayer-dash:1.9.5")
