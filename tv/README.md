@@ -163,7 +163,7 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    The viewer's languages are, in this order: this title's own pick, the one they picked last whatever they watched (`VeraPlayerPrefs.lastAudio`, per profile, on this phone only;
    it never chooses what plays), the two audio languages in the settings, and the phone's.
    When three places can't tell whether a copy fits, it goes on listening (below) and loads the first one that does (`hearEarly`, `BorrowMixSpec.lean` section 7). It only reads while 30 seconds
-   of video are loaded, and 300 MB of both files at most (`EARLY_BYTES`). Nothing is heard, shown or said of it, found or not. A tap meanwhile ends it after the place or the copy it's at and goes on from
+   of video are loaded, and 300 MB of both files at most (`EARLY_BYTES`), and it leaves 60 requests of each host for what they do ask for (`BorrowPace.EARLY`). Nothing is heard, shown or said of it, found or not. A tap meanwhile ends it after the place or the copy it's at and goes on from
    what was found.
 5. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place

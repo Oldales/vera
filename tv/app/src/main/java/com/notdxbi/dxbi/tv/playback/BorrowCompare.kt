@@ -156,9 +156,9 @@ internal class BorrowCompare(
     }
 
     /** Whether a copy that's listened to is in pieces, going by every place that was found of it. true: it is, and it's known how it goes at [fromMs]. */
-    suspend fun apart(copy: BorrowSpare, videoMs: Long, fromMs: Long, tillMs: Long, mostMs: Long): Boolean {
+    suspend fun apart(copy: BorrowSpare, videoMs: Long, fromMs: Long, tillMs: Long, mostMs: Long, leaves: Long = BorrowPace.LOW): Boolean {
         if (copy.pieces?.begun != true) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), found(copy), wary = true)
-        val known = pieces(copy, videoMs, fromMs, tillMs, mostMs, BorrowPace.LOW)
+        val known = pieces(copy, videoMs, fromMs, tillMs, mostMs, leaves)
         // (cut short it isn't tried again either: listening goes on, and that may tell)
         if (!spent) copy.apart = true
         goesOn(copy, videoMs)
@@ -180,8 +180,8 @@ internal class BorrowCompare(
     }
 
     /** Listens to one more place of a copy that couldn't be told ([BorrowListen]). false: it couldn't be read just now. */
-    suspend fun listen(copy: BorrowSpare, videoMs: Long, mostMs: Long): Boolean =
-        attempt(copy, mostMs, BorrowPace.LOW, false, { "listened: $it, ${copy.listen?.looked} places" }) { film, theirs, both, stop ->
+    suspend fun listen(copy: BorrowSpare, videoMs: Long, mostMs: Long, leaves: Long = BorrowPace.LOW): Boolean =
+        attempt(copy, mostMs, leaves, false, { "listened: $it, ${copy.listen?.looked} places" }) { film, theirs, both, stop ->
             if (theirs == null) false
             else (copy.listen ?: BorrowListen(videoMs, BorrowFitRules.pieceMs(both), both, copy.hits.toMap()).also { copy.listen = it; copy.known.pieceMs = BorrowFitRules.pieceMs(both) })
                 .step(proof.ask(film!!, theirs, stop), stop)

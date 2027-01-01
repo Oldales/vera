@@ -673,7 +673,7 @@ class BorrowedAudio(
      * More places of [copy] until it's known how it goes with the video. [BorrowFit.Unsure]: it can't be told. What plays goes first, and
      * [goesOn] says whether anybody still wants to know. It ends at [till].
      */
-    private suspend fun hearOut(compare: BorrowCompare, copy: BorrowSpare, till: Long, lowMs: Long = BorrowRules.FILM_LOW_MS, goesOn: () -> Boolean): BorrowFit? {
+    private suspend fun hearOut(compare: BorrowCompare, copy: BorrowSpare, till: Long, lowMs: Long = BorrowRules.FILM_LOW_MS, leaves: Long = BorrowPace.LOW, goesOn: () -> Boolean): BorrowFit? {
         // (what it waits for can take a while, and whoever asked may be gone sooner)
         suspend fun rest(mostMs: Long) { val end = minOf(till, now() + mostMs); while (now() < end && goesOn()) delay(WAIT_STEP_MS) }
         while (goesOn() && stillAllowed()) {
@@ -687,13 +687,13 @@ class BorrowedAudio(
             val busy = asking?.isActive == true || failoverJob?.isActive == true || spareJob?.isActive == true
             // (near its end the video has little left to load)
             val low = filmBufMs < lowMs && exo.isLoading
-            if (busy || low || paceLeft(copy) < LOOK_NEEDS) rest(TICK_MS)
+            if (busy || low || paceLeft(copy) < leaves + LOOK_TAKES) rest(TICK_MS)
             else if (apart) {
                 val at = exo.currentPosition
-                compare.apart(copy, exo.duration, at, at + PIECES_AHEAD_MS, minOf(PRIME_MS, left))
+                compare.apart(copy, exo.duration, at, at + PIECES_AHEAD_MS, minOf(PRIME_MS, left), leaves)
                 // (it is, though maybe not known yet where the viewer is: [placed])
                 if (copy.fit === BorrowFit.Moves) return BorrowFit.Moves
-            } else if (!compare.listen(copy, exo.duration, PRIME_MS)) rest(SPARE_LATER_MS)
+            } else if (!compare.listen(copy, exo.duration, PRIME_MS, leaves)) rest(SPARE_LATER_MS)
         }
         return null
     }
@@ -868,8 +868,9 @@ class BorrowedAudio(
         val compare = compare ?: return null
         val till = now() + LISTEN_MS
         for (copy in of.all.take(LISTEN_COPIES)) {
-            val fit = hearOut(compare, copy, till, BorrowMixRules.EARLY_AHEAD_MS, ::worksEarly) ?: return null
-            if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy, till)) return anyway(BorrowUnsure(of.language, copy, copy.fit!!), of.language) { PRIME_MS }
+            val fit = hearOut(compare, copy, till, BorrowMixRules.EARLY_AHEAD_MS, BorrowPace.EARLY, ::worksEarly) ?: return null
+            // (they wait for it by now: finding out more, where that's still needed, is theirs)
+            if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && (if (aheadAsked) way(copy) != null else placed(compare, copy, till))) return anyway(BorrowUnsure(of.language, copy, copy.fit!!), of.language) { PRIME_MS }
         }
         return null
     }
@@ -1873,7 +1874,8 @@ class BorrowedAudio(
         const val MOST_SPARES = 2
         /** What comparing a spare mostly takes of a host, and one look at a copy that plays */
         const val SPARE_NEEDS = BorrowPace.LOW + 12 * BorrowPace.ONE
-        const val LOOK_NEEDS = BorrowPace.LOW + 4 * BorrowPace.ONE
+        const val LOOK_TAKES = 4 * BorrowPace.ONE
+        const val LOOK_NEEDS = BorrowPace.LOW + LOOK_TAKES
         const val SPARE_MOST_MS = 300_000L
         const val FILM_WAIT_MS = 2_000L
         const val WAIT_STEP_MS = 100L

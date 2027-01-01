@@ -605,6 +605,8 @@ class BorrowPace(private val nowMs: () -> Long) {
         /** What's compared while a sound plays, with enough of that loaded, may use most of the reserve. Loading goes on in one stream then, which
          *  asks for nothing, so there's more again a moment later. Waiting for more than the reserve could be for ever: a second of an MKV's sound can take a request. */
         const val LOW = 5 * ONE
+        /** What nobody asked for leaves this much: enough to compare a copy in another language at once, and to load it */
+        const val EARLY = 60 * ONE
         /** A stream that is open goes on until there are this many again, or each new one would end it and the next would open another */
         const val ENOUGH = 2 * RESERVE
 
