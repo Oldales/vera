@@ -2526,6 +2526,7 @@ const veraDiaryContract = (() => {
     DROPPED_MS: 30 * 86400000,
     HARD_DELETE_MS: 30 * 86400000,        // after hideViewer
     STORY_MIN_WATCHES: 10,
+    STORY_FIRST: 2027,                    // the first year with one: 2026 had the diary for its last days only
     STORY_FROM: "12-01",
     STORY_TO: "01-15",
     NAME_CHARS: 100,

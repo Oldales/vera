@@ -54,7 +54,7 @@ export function createVeraStats(host) {
   parts.history = createStatsHistory(host, parts);
   parts.story = createStatsStory(host, parts);
   parts.opinions = createStatsOpinions(host, parts);
-  const C = veraDiaryContract, { HIDDEN_TITLES, STORY_FROM, STORY_TO } = C.NUMBERS, ALL = "all";
+  const C = veraDiaryContract, { HIDDEN_TITLES, STORY_FIRST, STORY_FROM, STORY_TO } = C.NUMBERS, ALL = "all";
   const OK = Object.freeze({ ok: true }), FAILED = Object.freeze({ ok: false, reason: "failed" }), FULL = Object.freeze({ ok: false, reason: "full" });
   let era = 0, pulling = false, page = null;
 
@@ -108,7 +108,8 @@ export function createVeraStats(host) {
   /** The year whose story can be out today, or 0. */
   const storyYear = (now) => {
     const [year, day] = [Number(veraStatsCount.dayOf(now).slice(0, 4)), veraStatsCount.dayOf(now).slice(5)];
-    return day >= STORY_FROM ? year : day <= STORY_TO ? year - 1 : 0;
+    const told = day >= STORY_FROM ? year : day <= STORY_TO ? year - 1 : 0;
+    return told >= STORY_FIRST ? told : 0;
   };
   // Without sync no answer of the server says when to copy a profile's likes
   const copyLikes = () => { if (!parts.sync.state().on) parts.opinions.copyOnce(host.viewers().current().id); };

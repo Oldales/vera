@@ -343,7 +343,7 @@ describe("the diary's line", () => {
     assert.deepEqual([n.META_AT_ONCE, n.META_PER_MINUTE, n.RECLASSIFY_PER_LAUNCH], [2, 30, 20]);
     assert.deepEqual([n.MIN_WATCH_SECONDS, n.JOIN_MS], [300, 600000]);
     assert.deepEqual([n.GAVE_UP_MS, n.DROPPED_MS, n.HARD_DELETE_MS].map((ms) => ms / 86400000), [7, 30, 30]);
-    assert.deepEqual([n.STORY_FROM, n.STORY_TO, n.STORY_MIN_WATCHES], ["12-01", "01-15", 10]);
+    assert.deepEqual([n.STORY_FIRST, n.STORY_FROM, n.STORY_TO, n.STORY_MIN_WATCHES], [2027, "12-01", "01-15", 10]);
   });
 });
 

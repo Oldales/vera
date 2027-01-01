@@ -14,6 +14,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
   (`yearOf` in `vera/stats/import.js`, `vera/stats/summary.js`, `WatchDiarySpec.lean` section 11).
 - **Your stats: one genre has one name (all apps):** addons call one genre "Sci-Fi" or "Science Fiction", and TMDB has "Sci-Fi & Fantasy" for
   shows, so its hours were split over several lines. They count together now (`GENRE_NAMES` in `vera/stats/summary.js`).
+- **Your year in slides starts with 2027 (Android phone and tablet):** the slides are made of plays with a day and a time, and the new history only has those of
+  2026's last days. The first story comes out on 1 December 2027 (`STORY_FIRST` in `vera/stats/contract.js`).
 
 ## 2.38.635
 
