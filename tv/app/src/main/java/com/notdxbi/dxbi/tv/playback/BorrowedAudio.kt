@@ -699,11 +699,11 @@ class BorrowedAudio(
     }
 
     /** Whether one that was cut, or runs at another speed, can be played where the viewer is. That's found out by [till] or not at all. */
-    private suspend fun placed(compare: BorrowCompare, copy: BorrowSpare, till: Long): Boolean {
+    private suspend fun placed(compare: BorrowCompare, copy: BorrowSpare, till: Long, leaves: Long = BorrowPace.RESERVE): Boolean {
         val exo = exo ?: return false
         if (!looksOn(copy)) return false
         val left = minOf(PRIME_MS, till - now())
-        if (left > 0) exo.currentPosition.let { compare.pieces(copy, exo.duration, it, it + PIECES_AHEAD_MS, left) }
+        if (left > 0) exo.currentPosition.let { compare.pieces(copy, exo.duration, it, it + PIECES_AHEAD_MS, left, leaves) }
         return way(copy) != null
     }
 
@@ -869,8 +869,8 @@ class BorrowedAudio(
         val till = now() + LISTEN_MS
         for (copy in of.all.take(LISTEN_COPIES)) {
             val fit = hearOut(compare, copy, till, BorrowMixRules.EARLY_AHEAD_MS, BorrowPace.EARLY, ::worksEarly) ?: return null
-            // (they wait for it by now: finding out more, where that's still needed, is theirs)
-            if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && (if (aheadAsked) way(copy) != null else placed(compare, copy, till))) return anyway(BorrowUnsure(of.language, copy, copy.fit!!), of.language) { PRIME_MS }
+            // (one in pieces can need another look where they are, and by now they may wait for it: then it's theirs)
+            if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && !aheadAsked && placed(compare, copy, till, BorrowPace.EARLY)) return anyway(BorrowUnsure(of.language, copy, copy.fit!!), of.language) { PRIME_MS }
         }
         return null
     }
