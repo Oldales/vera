@@ -885,6 +885,14 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onPlaybackStateChanged(state: Int) {
                 keepScreen()
+                if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
+                    val clip = extras?.standIn(exo.duration)
+                    if (clip != null) {
+                        exo.stop()
+                        veraPlayerFailed(PlaybackException(clip.message, clip, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+                        return
+                    }
+                }
                 if (state == Player.STATE_READY) pushValidSkips(exo.duration)
                 if (state == Player.STATE_ENDED) {
                     // Guests keep the player open until the host changes the episode or they leave.
@@ -990,7 +998,10 @@ class PlayerActivity : AppCompatActivity() {
                 veraPlayerFailed(error)
             }
 
-            fun veraPlayerFailed(error: PlaybackException) {
+            fun veraPlayerFailed(failure: PlaybackException) {
+                // (a notice clip comes as a failed load: told as what it is, a server that sent something else)
+                val clip = com.notdxbi.dxbi.tv.playback.VeraStandIn.of(failure)
+                val error = if (clip == null) failure else PlaybackException(clip.message, clip, PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)
                 veraLogCode = error.errorCode
                 // Vera: kept on the phone at once (the offer may stay open, or no page may be there for a download)
                 VeraCrashLog.record(this@PlayerActivity, "player", "failed", null, error.errorCode,
@@ -1002,10 +1013,10 @@ class PlayerActivity : AppCompatActivity() {
                     stats = extras?.failureStats())
                 // Vera: from here the position isn't where the viewer got to (its close says what to keep)
                 handler.removeCallbacks(reportProgress)
-                lastError = (if (torrent) TorrentEngine.failed() else null) ?: describe(error)
+                lastError = (if (torrent) TorrentEngine.failed() else null) ?: clip?.why?.words ?: describe(error)
                 // A phone: a format this player can't handle may play in another app. Handed on, it
                 // closes without an error (the page would otherwise move on to another stream)
-                val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream) &&
+                val retryCode = if (clip == null && extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream) &&
                     !veraServerSaidNo(stream, error.errorCode, error.cause, veraOnline())) "ERROR_CODE_IO_VERA_BANDWIDTH"
                     else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT || veraServerGone(stream, error.errorCode, error.cause, veraOnline()) }
                 // Give Vera's untried streams the first chance before stopping for a choice.

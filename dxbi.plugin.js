@@ -24831,7 +24831,7 @@ const VERA_LOG_PLAYER_CODES = {
 // (REV 88) How a streamed playback went (vera/android/VeraPlayback.kt): fixed words only
 const VERA_LOG_CAUSES = ["timeout", "connection reset", "connection refused", "no DNS", "cut off", "HTTP 408", "HTTP 429",
   "HTTP 5xx", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 410", "HTTP 416", "HTTP other", "range ignored", "TLS", "unreadable",
-  "no network", "other"];
+  "notice clip", "no network", "other"];
 const VERA_LOG_NETWORKS = ["wifi", "mobile data", "ethernet", "vpn", "no network", "other"];
 const VERA_LOG_OUTCOMES = ["recovered", "reopened", "gave up", "closed while reconnecting", "closed before start"];
 // (Track A) How a stream was picked, and what decided it (the step of veraPick.compare/stages that put it first, or why a
@@ -82725,6 +82725,13 @@ function createMoods(deps = {}) {
       } catch (_) { return false; }
     },
     veraTraitsOfLabel: (text) => veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
+    // The title's own running time in seconds, 0 when it isn't known
+    veraRuntimeOf(meta, videoId, type) {
+      if (typeof veraRuntimeSec !== "function") return 0;
+      const videos = meta && Array.isArray(meta.videos) ? meta.videos : [];
+      const r = veraRuntimeSec(meta, videos.find((v) => v && v.id === videoId), type);
+      return r.runtimeKnown ? r.runtimeSec : 0;
+    },
     veraSoundOfLabel: (text) => veraSoundOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
     // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
     // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).

@@ -242,6 +242,9 @@ export function createPayloadHelper({
         outline: profile.subtitlesOutlineColor,
         opacity: profile.subtitlesOpacity,
       },
+      // (a small clip that says why there's no video is told from the video by these: VeraStandIn.kt, StandInSpec.lean)
+      veraSize: Math.max(0, Math.round(Number(stream.behaviorHints?.videoSize) || 0)),
+      veraRuntime: api.streams.runtimeOf?.(meta, videoId, skipType) || 0,
       url,
       resolvedUrl: veraResolvedOk ? veraResolvedRaw : "",
       mimeType: veraStreamMime || "",

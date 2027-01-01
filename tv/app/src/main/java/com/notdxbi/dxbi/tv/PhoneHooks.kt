@@ -269,6 +269,8 @@ interface PlayerHooks {
     fun failed(error: androidx.media3.common.PlaybackException, close: (androidx.media3.common.PlaybackException) -> Unit): Boolean = false
     fun failureStats(): Map<String, Any>? = null
     fun bandwidthFailed(): Boolean = false
+    /** Vera: the video that came is a small clip that says why there's none, by its length (VeraStandIn) */
+    fun standIn(durationMs: Long): Throwable? = null
     fun closing(positionMs: Long, durationMs: Long) {}
     /** Vera: the player rebuilds its video at the same place (a subtitle that came later): not a stall */
     fun reloading() {}

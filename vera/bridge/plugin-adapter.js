@@ -72,6 +72,7 @@ export function createPluginAdapter({ win: window = globalThis } = {}) {
     traitsOfLabel: (label) => {
       try { return window.__dxbi?.veraTraitsOfLabel?.(label) || []; } catch (_) { return []; }
     },
+    runtimeOf: (meta, videoId, type) => window.__dxbi?.veraRuntimeOf?.(meta, videoId, type) || 0,
     soundOfLabel: (label) => window.__dxbi?.veraSoundOfLabel?.(label) || "",
     resolvedUrl: (url) => {
       const dx = window.__dxbi;

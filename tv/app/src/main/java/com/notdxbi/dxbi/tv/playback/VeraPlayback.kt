@@ -203,16 +203,33 @@ internal class VeraPlayback(
                 }
                 val curResolved = host.activeResolvedHint(url)?.toHttpUrlOrNull()
                 if (health.fileSizeBytes <= 0 && ((own != null && request.url == own) || (curResolved != null && request.url == curResolved))) {
-                    health.fileSizeBytes = when (response.code) {
+                    val total = when (response.code) {
                         206 -> response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
                         200 -> response.body?.contentLength() ?: -1L
                         else -> -1L
                     }
+                    // (before its first picture, and before a resume could land past its end, which counts as watched)
+                    val start = { runCatching { response.peekBody(512L).string() }.getOrElse { response.close(); throw it } }
+                    if (VeraStandIn.bySize(total, listedBytes, titled, response.header("Content-Type"), start)) {
+                        val why = VeraStandIn.whyOf(response.request.url.encodedPath)
+                        response.close()
+                        android.util.Log.i("VeraPlayback", "a notice clip of $total bytes instead of the video: $why")
+                        throw VeraStandIn(why)
+                    }
+                    health.fileSizeBytes = total
                 }
                 response
             }
             .build().also { client = it }
     }
+
+    // (what the addon listed and what the page knows of the title: VeraStandIn)
+    private val listedBytes = stream.optLong("veraSize", 0L)
+    private val titled = stream.optString("metaType") in setOf("movie", "series", "anime")
+
+    /** The video that came is a notice clip, by its length: only for a server that didn't say how big the file is */
+    fun standIn(durationMs: Long): VeraStandIn? =
+        if (streaming && VeraStandIn.byLength(health.fileSizeBytes > 0, durationMs, stream.optLong("veraRuntime", 0L))) VeraStandIn(VeraStandIn.Why.UNKNOWN) else null
 
     /** Wraps the online data source to count main-stream wire bytes and TTFB (sidecar subtitles pass through untouched) */
     fun dataSource(online: DataSource.Factory): DataSource.Factory =
@@ -697,6 +714,7 @@ internal enum class VeraCause(val word: String, val transient: Boolean = false, 
     RANGE("range ignored", refused = true),
     TLS("TLS", fatal = true),
     UNREADABLE("unreadable", fatal = true),
+    CLIP("notice clip", fatal = true),
     OFFLINE("no network", transient = true),
     OTHER("other"),
 }
@@ -729,6 +747,7 @@ internal fun veraCause(error: Throwable): VeraCause {
                 else -> if (code in 500..599) VeraCause.HTTP_5XX else VeraCause.HTTP_OTHER
             }
             is VeraRangeIgnored -> return VeraCause.RANGE
+            is VeraStandIn -> return VeraCause.CLIP
             is ParserException -> return VeraCause.UNREADABLE
             is HttpDataSource.CleartextNotPermittedException -> return VeraCause.TLS
             is javax.net.ssl.SSLHandshakeException, is javax.net.ssl.SSLPeerUnverifiedException,

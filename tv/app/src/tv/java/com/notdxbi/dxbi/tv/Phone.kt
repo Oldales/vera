@@ -291,6 +291,7 @@ private class TvPlayerHooks(private val host: PlayerHost, stream: JSONObject) : 
     override fun failed(error: PlaybackException, close: (PlaybackException) -> Unit): Boolean = borrowed?.failed(error) == true || veraPlayback.failed(error, close)
     override fun failureStats(): Map<String, Any>? = veraPlayback.withFailure()
     override fun bandwidthFailed(): Boolean = veraPlayback.gaveUpOnBandwidth()
+    override fun standIn(durationMs: Long): Throwable? = veraPlayback.standIn(durationMs)
     override fun closing(positionMs: Long, durationMs: Long) = veraPlayback.closing(positionMs, durationMs)
     override fun reloading() = veraPlayback.reloading()
     override val waiting: Boolean get() = veraPlayback.waiting

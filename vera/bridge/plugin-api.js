@@ -316,6 +316,13 @@
       } catch (_) { return false; }
     },
     veraTraitsOfLabel: (text) => veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
+    // The title's own running time in seconds, 0 when it isn't known
+    veraRuntimeOf(meta, videoId, type) {
+      if (typeof veraRuntimeSec !== "function") return 0;
+      const videos = meta && Array.isArray(meta.videos) ? meta.videos : [];
+      const r = veraRuntimeSec(meta, videos.find((v) => v && v.id === videoId), type);
+      return r.runtimeKnown ? r.runtimeSec : 0;
+    },
     veraSoundOfLabel: (text) => veraSoundOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
     // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
     // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).

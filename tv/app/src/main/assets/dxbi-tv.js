@@ -256,6 +256,7 @@ const PLUGIN_PLAYBACK_API = Object.freeze({
     "veraStreamRates",
     "veraTraitsOfLabel",
     "veraSoundOfLabel",
+    "veraRuntimeOf",
     "veraResolvedUrl",
     "veraStreamMime",
     "veraQualityLink",
@@ -2093,6 +2094,7 @@ function createPluginAdapter({ win: window = globalThis } = {}) {
     traitsOfLabel: (label) => {
       try { return window.__dxbi?.veraTraitsOfLabel?.(label) || []; } catch (_) { return []; }
     },
+    runtimeOf: (meta, videoId, type) => window.__dxbi?.veraRuntimeOf?.(meta, videoId, type) || 0,
     soundOfLabel: (label) => window.__dxbi?.veraSoundOfLabel?.(label) || "",
     resolvedUrl: (url) => {
       const dx = window.__dxbi;
@@ -3367,6 +3369,9 @@ function createPayloadHelper({
         outline: profile.subtitlesOutlineColor,
         opacity: profile.subtitlesOpacity,
       },
+      // (a small clip that says why there's no video is told from the video by these: VeraStandIn.kt, StandInSpec.lean)
+      veraSize: Math.max(0, Math.round(Number(stream.behaviorHints?.videoSize) || 0)),
+      veraRuntime: api.streams.runtimeOf?.(meta, videoId, skipType) || 0,
       url,
       resolvedUrl: veraResolvedOk ? veraResolvedRaw : "",
       mimeType: veraStreamMime || "",
@@ -4389,7 +4394,9 @@ function createRetryCloseController({
       const retryCancelled = cancelled() || !online();
       if (veraTo && !retryCancelled) {
         api.streams.retried(veraTo);
-        toast(closing.veraUsedMirror ? "Trying the same file on another server…" : `That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
+        // (its server said no, or sent something else: that's not this device's doing)
+        const linkFailed = /^ERROR_CODE_IO_(?:BAD_HTTP_STATUS|FILE_NOT_FOUND|INVALID_HTTP_CONTENT_TYPE)$/.test(veraFailed);
+        toast(closing.veraUsedMirror ? "Trying the same file on another server…" : linkFailed ? "That stream isn't working right now. Trying the next one…" : `That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
       } else if (!retryCancelled && !veraResumed && VERA_OFFER_ELSEWHERE.has(veraFailed) && !closing.torrent && !(api.viewer && typeof api.viewer.isKids === "function" && api.viewer.isKids())) {
         if (tok) endTransition();
         try {
