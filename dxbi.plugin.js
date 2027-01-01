@@ -82731,10 +82731,10 @@ function createMoods(deps = {}) {
       const videos = meta && Array.isArray(meta.videos) ? meta.videos : [];
       const video = videos.find((v) => v && v.id === videoId);
       // (a special may run two minutes: how long the series' episodes run says nothing about it. Its season may be given in
-      // other ways: views.js)
+      // other ways, or wrongly: epNum in views.js)
       const season = [video && video.season, video && video.seriesInfo && video.seriesInfo.season, (/:(\d+):\d+$/.exec(videoId || "") || [])[1]]
-        .find((s) => s != null && s !== "");
-      const special = season !== undefined && Number(season) === 0;
+        .map((s) => (typeof s === "string" ? (s.trim() ? Number(s) : NaN) : s)).find((n) => Number.isInteger(n) && n >= 0);
+      const special = season === 0;
       const r = veraRuntimeSec(special ? { type: meta && meta.type } : meta, video, type);
       return r.runtimeKnown ? r.runtimeSec : 0;
     },

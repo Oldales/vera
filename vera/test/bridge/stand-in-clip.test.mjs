@@ -97,7 +97,7 @@ describe("a notice clip instead of the video", () => {
     const videos = [{ id: "tt99999902:0:1", season: 0 }, { id: "tt99999902:0:2", season: 0, runtime: "50 min" }, { id: "tt99999902:1:1", season: 1 }, { id: "tt99999902:1:2", season: 1, runtime: "7 min" }];
     const show = { id: "tt99999902", type: "series", runtime: "45 min", videos };
     assert.deepEqual(videos.map((v) => veraRuntimeOf(show, v.id, "series")), [0, 3000, 2700, 420]);
-    for (const v of [{ id: "tt99999902:0:1", season: "0" }, { id: "x1", seriesInfo: { season: 0 } }, { id: "tt99999902:0:3" }]) {
+    for (const v of [{ id: "tt99999902:0:1", season: "0" }, { id: "x1", seriesInfo: { season: 0 } }, { id: "tt99999902:0:3" }, { id: "tt99999902:0:4", season: -1 }, { id: "tt99999902:0:5", season: "Specials" }]) {
       assert.equal(veraRuntimeOf({ ...show, videos: [v] }, v.id, "series"), 0, JSON.stringify(v));
     }
     assert.equal(veraRuntimeOf({ ...show, videos: [] }, "tt99999902:2:4", "series"), 2700);

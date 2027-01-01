@@ -419,8 +419,7 @@ internal class VeraPlayback(
         retryTracker.reset()
         host.consumeResolvedHint(url)
         poolExecutor.execute { client?.connectionPool?.evictAll() }
-        filmPlaceMs = exo.currentPosition
-        exo.seekTo(exo.currentPosition)
+        exo.seekTo(exo.currentPosition) // (and with it filmPlaceMs)
         exo.prepare()
     }
 
@@ -575,6 +574,8 @@ internal class VeraPlayback(
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            // (where the viewer wants to be, also when what loads there is a clip)
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) filmPlaceMs = newPosition.positionMs
             if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
                 syncDuration()
                 execute(health.onSeek())
