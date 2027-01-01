@@ -85,22 +85,35 @@ theorem aiostreams_clip_by_length : byLength false 120000 2700 = true := by deci
 
 /-! ## Section 3: what a clip does -/
 
-/-- What the player says at its close. -/
+/-- What the player says at its close. [place], [length]: in milliseconds. -/
 structure Close where
   ended : Bool
   failed : Bool
+  place : Nat
+  length : Nat
 
-/-- A clip closes as a failure, never as an end, wherever the video was to start. -/
-def closeOf (clip reachedEnd : Bool) : Close :=
-  if clip then { ended := false, failed := true } else { ended := reachedEnd, failed := false }
+/-- A clip closes as a failure, never as an end, at the place the video was to start from: where the player stands in the
+    clip ([at_], cut to the clip's own end) says nothing about the film, and neither does the clip's length. -/
+def closeOf (clip reachedEnd : Bool) (start at_ length : Nat) : Close :=
+  if clip then { ended := false, failed := true, place := start, length := 0 }
+  else { ended := reachedEnd, failed := false, place := at_, length := length }
 
 /-- `veraFinished` (`vera/stats/finished.js`): an error is never finished. -/
 def marksWatched (c : Close) : Bool := !c.failed && c.ended
 
-theorem clip_is_never_watched (reachedEnd : Bool) : marksWatched (closeOf true reachedEnd) = false := by
+theorem clip_is_never_watched (reachedEnd : Bool) (s a l : Nat) :
+    marksWatched (closeOf true reachedEnd s a l) = false := by
   simp [marksWatched, closeOf]
 
-theorem real_video_is_as_before (reachedEnd : Bool) : marksWatched (closeOf false reachedEnd) = reachedEnd := by
+/-- The next stream starts where this one was to: a film left at 30 minutes doesn't go on at the clip's 1:59. -/
+theorem clip_keeps_the_place (reachedEnd : Bool) (s a l : Nat) : (closeOf true reachedEnd s a l).place = s := by
+  simp [closeOf]
+
+theorem real_video_is_as_before (reachedEnd : Bool) (s a l : Nat) :
+    marksWatched (closeOf false reachedEnd s a l) = reachedEnd ∧ (closeOf false reachedEnd s a l).place = a := by
   simp [marksWatched, closeOf]
+
+/-! The length is looked at as soon as the player knows it, before the clip can play: until then a close has no length
+    (0), and nothing without a length is finished. -/
 
 end StandIn

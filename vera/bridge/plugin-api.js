@@ -320,7 +320,9 @@
     veraRuntimeOf(meta, videoId, type) {
       if (typeof veraRuntimeSec !== "function") return 0;
       const videos = meta && Array.isArray(meta.videos) ? meta.videos : [];
-      const r = veraRuntimeSec(meta, videos.find((v) => v && v.id === videoId), type);
+      const video = videos.find((v) => v && v.id === videoId);
+      // (a special may run two minutes: how long the series' episodes run says nothing about it)
+      const r = veraRuntimeSec(video && video.season === 0 ? { type: meta.type } : meta, video, type);
       return r.runtimeKnown ? r.runtimeSec : 0;
     },
     veraSoundOfLabel: (text) => veraSoundOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),

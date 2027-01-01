@@ -5,6 +5,7 @@ import { afterEach, describe, test } from "node:test";
 import { endPlaybacks, pagePlayback } from "../page-playback.mjs";
 import { failureKind, isGoneLinkError, isResumeLinkError } from "../../bridge/playback-session.js";
 import { createLinkProber } from "../../picker/route-health.js";
+import { veraRuntimeSec } from "../../picker/core.js";
 import { readFileSync } from "node:fs";
 import { androidKtPath } from "../repo.mjs";
 
@@ -86,6 +87,19 @@ describe("a notice clip instead of the video", () => {
     assert.equal(a.veraSize, 5e9);
     assert.equal(a.veraRuntime, 2700);
     assert.deepEqual(asked, [["tt99999901", "tt99999901", "movie"]]);
+  });
+
+  test("a special doesn't get the running time of the series", () => {
+    const source = readFileSync(new URL("../../bridge/plugin-api.js", import.meta.url), "utf8");
+    const at = source.indexOf("veraRuntimeOf(meta, videoId, type) {");
+    const body = source.slice(at, source.indexOf("\n    },", at) + 6);
+    const { veraRuntimeOf } = new Function("veraRuntimeSec", `return { ${body} };`)(veraRuntimeSec);
+    const videos = [{ id: "tt99999902:0:1", season: 0 }, { id: "tt99999902:0:2", season: 0, runtime: "50 min" }, { id: "tt99999902:1:1", season: 1 }, { id: "tt99999902:1:2", season: 1, runtime: "7 min" }];
+    const show = { id: "tt99999902", type: "series", runtime: "45 min", videos };
+    assert.deepEqual(videos.map((v) => veraRuntimeOf(show, v.id, "series")), [0, 3000, 2700, 420]);
+    assert.equal(veraRuntimeOf({ type: "movie", runtime: "90 min" }, "tt99999901", "movie"), 5400);
+    assert.equal(veraRuntimeOf({ type: "movie" }, "tt99999901", "movie"), 0, "a guess doesn't count");
+    assert.equal(veraRuntimeOf(null, "tt99999901", "movie"), 0);
   });
 
   test("the link check before Play goes by the same size", () => {

@@ -34,6 +34,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
@@ -883,16 +884,15 @@ class PlayerActivity : AppCompatActivity() {
                 ownText.playing = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             }
 
+            // (as soon as the length is known: a clip that still loads could be closed at its end, which counts as watched)
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                val clip = (if (closed) null else extras?.standIn(exo.duration)) ?: return
+                exo.stop()
+                veraPlayerFailed(PlaybackException(clip.message, clip, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 keepScreen()
-                if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
-                    val clip = extras?.standIn(exo.duration)
-                    if (clip != null) {
-                        exo.stop()
-                        veraPlayerFailed(PlaybackException(clip.message, clip, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
-                        return
-                    }
-                }
                 if (state == Player.STATE_READY) pushValidSkips(exo.duration)
                 if (state == Player.STATE_ENDED) {
                     // Guests keep the player open until the host changes the episode or they leave.
@@ -1026,7 +1026,8 @@ class PlayerActivity : AppCompatActivity() {
                         if (elsewhere) finishWith(positionMs = 0L.takeIf { veraPlaybackId.isNotEmpty() })
                         else finishWith(error = lastError, veraFailed = retryCode)
                     }) return
-                finishWith(error = lastError, veraFailed = retryCode)
+                // (where a clip stands says nothing of the film: the next stream starts where this one was to)
+                finishWith(error = lastError, veraFailed = retryCode, positionMs = if (clip == null) null else startMs.coerceAtLeast(0L), notice = clip != null)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1643,7 +1644,7 @@ class PlayerActivity : AppCompatActivity() {
     internal fun matchesPlaybackId(pid: String): Boolean =
         pid.isEmpty() || pid == veraPlaybackId
 
-    private fun finishWith(ended: Boolean = false, error: String? = null, next: Boolean = false, positionMs: Long? = null, durationMs: Long? = null, veraFailed: String? = null) {
+    private fun finishWith(ended: Boolean = false, error: String? = null, next: Boolean = false, positionMs: Long? = null, durationMs: Long? = null, veraFailed: String? = null, notice: Boolean = false) {
         if (closed) return
         closed = true
         if (PlaybackBus.player === this) PlaybackBus.player = null
@@ -1651,7 +1652,7 @@ class PlayerActivity : AppCompatActivity() {
         handler.removeCallbacksAndMessages(null)
         if (::controls.isInitialized) controls.release()
         val exo = player
-        val duration = durationMs?.takeIf { it > 0 } ?: exo?.duration?.takeIf { it != C.TIME_UNSET } ?: 0L
+        val duration = if (notice) 0L else durationMs?.takeIf { it > 0 } ?: exo?.duration?.takeIf { it != C.TIME_UNSET } ?: 0L
         val posNow = positionMs ?: exo?.currentPosition ?: 0L
         // (Vera: where this player's credits start, its own skip times', told with the close: closed past them is
         // finished, marked watched, but not "ended": a Quality pick in the credits still switches, and no Player Ended)
