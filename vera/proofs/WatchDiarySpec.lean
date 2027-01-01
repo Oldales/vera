@@ -1635,6 +1635,43 @@ theorem every_second_once (before line : Nat) (lines : List Nat) :
     exact frozen_never_moves before _
   rw [this]; rfl
 
+/-! Of a title the running old stats also say how much of it was in which year (`y` in `vera/stats/legacy.js`), the frozen total
+    doesn't. But the lines only add to the year of the first one and later ones, so the years before it are still right, and
+    that year has what is left of the frozen total (`yearsOf` in `vera/stats/import.js`). -/
+
+/-- The seconds of the years before `n`. -/
+def yearsTo (by_ : Nat → Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => yearsTo by_ n + by_ n
+
+/-- `cut`: the year of the first line. -/
+def frozenIn (frozen : Nat) (running : Nat → Nat) (cut year : Nat) : Nat :=
+  if year < cut then running year else if year = cut then frozen - yearsTo running cut else 0
+
+theorem years_same (a b : Nat → Nat) (n : Nat) (h : ∀ y, y < n → a y = b y) : yearsTo a n = yearsTo b n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp only [yearsTo, ih fun y hy => h y (by omega), h n (by omega)]
+
+/-- However much the lines added to the running ones since, each year gets what it had when the first line began. -/
+theorem frozen_years_exact (before running : Nat → Nat) (cut year : Nat) (same : ∀ y, y < cut → running y = before y)
+    (h : year ≤ cut) : frozenIn (yearsTo before (cut + 1)) running cut year = before year := by
+  unfold frozenIn
+  split
+  · exact same year (by assumption)
+  · have hy : year = cut := by omega
+    simp only [hy, ite_true, yearsTo, years_same running before cut same]
+    omega
+
+/-- All years together are the frozen total: none of it is lost or counted twice. -/
+theorem frozen_years_add_up (frozen : Nat) (running : Nat → Nat) (cut : Nat) (h : yearsTo running cut ≤ frozen) :
+    yearsTo (frozenIn frozen running cut) (cut + 1) = frozen := by
+  have : yearsTo (frozenIn frozen running cut) cut = yearsTo running cut :=
+    years_same _ _ cut fun y hy => by simp [frozenIn, hy]
+  simp only [yearsTo, this]
+  simp [frozenIn]
+  omega
+
 /-! What waits while the page sleeps is noted with only the last tick of a playback (`note` in `vera/stats/recorder.js`). `tick`:
     the seconds so far and the count they are from; a count that is lower than before began again. -/
 

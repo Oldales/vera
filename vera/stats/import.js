@@ -36,7 +36,8 @@ import { veraSeriesMerge } from "./series-merge.js";
 //     its own first line, and none up to and with the day of the last Delete all.
 //   legacyLines(viewer, rows?) -> Promise<line[]>
 //     The old per-title totals as estimated lines, made while reading and never stored, as they were before each device's
-//     first line. Ids with a row tombstone are left out, and all titles of a device whose old stats began on the day of
+//     first line, with years { 2026: seconds }: how much of it was in which year (WatchDiarySpec, frozen_years_exact), left out
+//     when no device can say. Ids with a row tombstone are left out, and all titles of a device whose old stats began on the day of
 //     deletedAt or before it.
 //     The totals don't say what is 18+, so adult is (WatchDiarySpec, oldTitleClass) "adult" when a row of the title here or
 //     its details say so, else "clean" when one of those does, else "legacy": with 18+ off such a title is left out, though
@@ -300,6 +301,14 @@ export function createStatsImport(host, parts) {
       return days;
     },
     async legacyLines(viewer, given) {
+      const yearsOf = (copy, id, seconds) => {
+        const running = Object.entries(copy.titles?.[id]?.y || {}).map(([year, s]) => [Number(year), Math.round(Number(s) || 0)]).filter(([, s]) => s > 0);
+        if (!copy.old) return running;
+        // (the running ones have what the lines count too, but never in a year before the first line's)
+        const cut = Number(copy.old.day.slice(0, 4)), earlier = running.filter(([year]) => year < cut);
+        if (!running.length && new Date(Number(copy.since) || 0).getFullYear() !== cut) return [];
+        return [...earlier, [cut, seconds - earlier.reduce((sum, [, s]) => sum + s, 0)]].filter(([, s]) => s > 0);
+      };
       const { until, copies } = await oldOf(viewer), titles = new Map();
       for (const copy of copies) {
         if (until && host.dayKey(new Date(Number(copy.since) || 0)) <= until) continue;
@@ -307,7 +316,9 @@ export function createStatsImport(host, parts) {
           const { n, type, s } = { ...copy.titles?.[id], ...said }; // (a shared copy has a name once: legacy.js, share)
           if (!type || !(s > 0)) continue;
           const one = titles.get(id) || { id, type, name: "", seconds: 0 };
-          titles.set(id, { ...one, name: one.name || nameOf(n), seconds: one.seconds + Math.round(s) });
+          const years = { ...one.years };
+          for (const [year, own] of yearsOf(copy, id, Math.round(s))) years[year] = (years[year] || 0) + own;
+          titles.set(id, { ...one, name: one.name || nameOf(n), seconds: one.seconds + Math.round(s), ...(Object.keys(years).length && { years }) });
         }
       }
       const salt = await parts.store.meta("salt") || "", said = await parts.store.meta(OLD_TITLES) || {};
@@ -316,12 +327,12 @@ export function createStatsImport(host, parts) {
         if (live(row) && row.titleId && row.adult !== "legacy" && classes.get(row.titleId) !== "adult") classes.set(row.titleId, row.adult);
       }
       const out = [];
-      for (const { id, type, name, seconds } of titles.values()) {
+      for (const { id, type, name, seconds, years } of titles.values()) {
         const rawId = C.rawLegacy(id);
         if (gone.has(await C.opaqueId(salt, rawId))) continue;
         const { adult: found, tries, ...facts } = said[id] || {}, own = classes.get(id);
         out.push({
-          id: rawId, rawId, viewer, titleId: id, type, name, ...facts, day: "", start: 0, end: 0, seconds, finished: false, source: "estimated",
+          id: rawId, rawId, viewer, titleId: id, type, name, ...facts, day: "", start: 0, end: 0, seconds, ...(years && { years }), finished: false, source: "estimated",
           adult: own === "adult" || found === "adult" ? "adult" : own || found || "legacy", editedAt: 0,
         });
       }

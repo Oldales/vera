@@ -122,6 +122,27 @@ describe("the page's answers", () => {
     assert.deepEqual([off.off, off.totals.films, (await dev.stats.statsHistory({})).off], [true, 1, true]);
   });
 
+  test("what was watched in Vera before the diary is in its year with its title, people and genre, not only its hours", async () => {
+    const title = (id, type, s) => ({ n: NAMES[id], type, p: "", s, y: { 2025: 1000, 2026: s - 1000 }, last: T - 9 * DAY });
+    const dev = await device({
+      old: [{
+        v: 1, since: T - 400 * DAY, days: { "2025-12-20": 2000, "2026-11-20": 12000, [dayOf(T - DAY)]: 2400 }, hours: {}, genres: {},
+        titles: { [OTHER]: title(OTHER, "movie", 8000), [SHOW]: title(SHOW, "series", 6000), [FILM]: { n: NAMES[FILM], type: "movie", s: 2400, y: { 2026: 2400 } } },
+        old: { day: dayOf(T - DAY), titles: { [OTHER]: { s: 8000 }, [SHOW]: { s: 6000 } } },
+      }],
+    }).start();
+    await dev.watched(FILM, T - DAY);
+    const year = () => dev.stats.statsV3({ year: 2026 });
+    assert.deepEqual((await year()).topTitles.map((one) => one.id), [FILM], "not before something says that they aren't 18+");
+    // (what their lookup keeps: import.test.mjs)
+    const facts = (genre, name) => ({ adult: "clean", year: 1994, genres: [genre], cast: [name], directors: ["Two"] });
+    await dev.store.setMeta("old-titles", { [OTHER]: facts("Crime", "One"), [SHOW]: facts("Drama", "Three") });
+    const { totals, topTitles, people, genres } = await year();
+    assert.deepEqual(topTitles.map((one) => [one.id, one.seconds]), [[OTHER, 7000], [SHOW, 5000], [FILM, 2400]]);
+    assert.equal(topTitles.reduce((sum, one) => sum + one.seconds, 0), totals.seconds, "every hour of the year has its title");
+    assert.deepEqual([people.actors.map((one) => one.name), genres.map((one) => [one.name, one.seconds])], [["One", "Three"], [["Drama", 7400], ["Crime", 7000]]]);
+  });
+
   test("History in parts: no row twice and none missing, the rest only with the first", async () => {
     const dev = await device().start(), all = C.NUMBERS.HISTORY_ROWS + 30;
     for (let i = 0; i < all; i++) await dev.watched(`tt${88000000 + i}`, T - DAY - i * H);

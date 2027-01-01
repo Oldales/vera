@@ -28,8 +28,8 @@ const line = (title, at, seconds, { finished = true, clock = seconds, ...more } 
   assert.deepEqual(contract.validateLine(made), { ok: true }, `${title.name} ${at}`);
   return made;
 };
-const undated = (title, seconds, more = {}) => ({
-  ...line(title, "2026-01-01T00:00", seconds, more), day: "", start: 0, end: 0, source: "estimated",
+const undated = (title, seconds, { years, ...more } = {}) => ({
+  ...line(title, "2026-01-01T00:00", seconds, more), day: "", start: 0, end: 0, source: "estimated", ...(years && { years }),
 });
 // As api.js hands them over: once from the line, once from the title's own row
 const opinions = (title, ...given) => given.flatMap(([opinion, at]) => {
@@ -175,6 +175,24 @@ describe("the stats' rules", () => {
     assert.deepEqual([all.totals, all.topTitles], [without.totals, without.topTitles], "they count nowhere else");
   });
 
+  rule("summary", "a year has the old titles of that year, not only their hours", () => {
+    const [a, b, c] = [show("tt1", "A"), film("tt2", "B", { year: 1994, genres: ["Crime"], cast: ["One"], directors: ["Two"] }), film("tt3", "C")];
+    const old = (title, years) => undated(title, Object.values(years).reduce((x, y) => x + y), { finished: false, years });
+    const diary = {
+      lines: [line(a, "2026-12-30T20:00", 600, episode(2))], now: ms("2026-12-31T12:00"),
+      legacyDays: { "2025-05-01": 1000, "2026-11-20": 5000 },
+      imports: [undated(b, 9000)],
+      legacy: [old(a, { 2026: 1000 }), old(b, { 2025: 1000, 2026: 4000 }), undated(c, 50, { finished: false })],
+    };
+    const now = stats(diary), then = stats({ ...diary, year: 2025 }), all = stats({ ...diary, year: "all" });
+    assert.deepEqual(only(now.topTitles, "name", "seconds", "count", "estimated"), [["B", 4000, 0, true], ["A", 1600, 1, true]]);
+    assert.deepEqual([now.totals.seconds, "estimatedSeconds" in now.totals], [5600, false], "the old days have their time already");
+    assert.deepEqual([only(now.genres, "name", "seconds"), now.decades], [[["Crime", 4000]], [{ decade: 1990, films: 1 }]]);
+    assert.deepEqual([only(now.people.actors, "name", "seconds"), only(now.people.directors, "name", "estimated")], [[["One", 4000]], [["Two", true]]]);
+    assert.deepEqual(only(then.topTitles, "name", "seconds"), [["B", 1000]]);
+    assert.deepEqual(only(all.topTitles, "name", "seconds"), [["B", 9000], ["A", 1600], ["C", 50]], "one whose years aren't known is in All time only");
+  });
+
   rule("summary", "each label is from the newest row of the title that has it", () => {
     const rows = {
       lines: [
@@ -283,7 +301,9 @@ describe("the story's rules", () => {
   });
 
   rule("story", "its hours have the old days too, and its plays only what was a line", () => {
-    const { slides, plays } = story({ lines: ten, legacyDays: { "2026-01-15": 5, "2026-02-01": 40, "2025-12-31": 9 } });
+    const before = undated(film("tt77", "Before the diary"), 9000, { finished: false, years: { 2026: 9000 } });
+    const { titles, slides, plays } = story({ lines: ten, legacy: [before], legacyDays: { "2026-01-15": 5, "2026-02-01": 40, "2025-12-31": 9 } });
+    assert.equal(titles.some((one) => one.id === "tt77"), false, "its slides are made of plays, and an old title has none");
     assert.deepEqual([slides[1].seconds, plays.reduce((all, one) => all + one.seconds, 0)], [345, 300]);
   });
 

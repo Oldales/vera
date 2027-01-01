@@ -112,7 +112,7 @@
               </div>
             </div>
           </div>
-          <p class="dxe-note">Stats stay on this PC (saved with Vera's data, per viewer). Only time spent actually playing counts.</p>
+          <p class="dxe-note">Stats are kept per viewer, and sync with your other devices while sync is on. Only time spent actually playing counts.</p>
         </div>`;
     },
   } : { close() {} };
