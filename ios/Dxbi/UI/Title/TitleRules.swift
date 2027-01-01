@@ -30,7 +30,7 @@ enum TitleIdentity {
             return d
         case .other:
             guard var d = own else { return core }
-            d.videoId = core.videoId
+            (d.metaId, d.videoId) = (id, core.videoId)
             d.streamsKey = core.streamsKey
             return d
         }

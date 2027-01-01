@@ -1773,6 +1773,7 @@ class VeraAddonAndRestrictTest {
                 200,
                 """{"metas":[{"id":"mal:63136","type":"movie","name":"Kaiju","status":"Not yet aired","released":"2027-01-01T00:00:00.000Z"},
                     {"id":"tt17069148","type":"series","name":"Sakamoto","status":"Continuing","released":"2025-01-10T15:00:00.000Z"},
+                    {"id":"tt17069148","type":"series","name":"Sakamoto, twice","status":"Continuing"},
                     {"id":"tt9","type":"series","name":"Far","released":"2999-01-01T00:00:00.000Z"}]}""",
             )
         }.use { srv ->
@@ -1789,8 +1790,11 @@ class VeraAddonAndRestrictTest {
             val open = RulesSnapshot("v", "V", "", 0, unlocked = false, canAllow = true, hidden = emptySet(), allowed = emptySet())
             val page = client.loadDiscover(addon.transportUrl, "anime", "mal.airing", emptyList(), skip = 0, rules = open, expectedViewer = "v", supportsSkip = true)
             assertEquals(listOf("Sakamoto"), page.items.map { it.optString("name") })
-            assertEquals("the addon's own page size", 3, page.rawCount)
+            assertEquals("the addon's own page size", 4, page.rawCount)
             assertTrue(page.nextPage)
+            // (known by its name alone)
+            val named = client.loadDiscover(addon.transportUrl, "anime", "list.7", emptyList(), skip = 0, rules = open, expectedViewer = "v", supportsSkip = true, name = "Airing Now")
+            assertEquals(listOf("Sakamoto"), named.items.map { it.optString("name") })
         }
     }
 }

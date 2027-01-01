@@ -7,7 +7,7 @@ is one entry of 220 episodes, and its S2 E1 is episode 36.
 
 `VeraSkipNumbers` in
 `tv/app/src/main/java/com/notdxbi/dxbi/tv/ranking/VeraSkipNumbers.kt` and
-`veraRunOn` in `dxbi.plugin.js` mirror this file; `VeraSkipNumbersTest` and
+`veraRunOn` in `dxbi.plugin.js` mirror this file; `VeraAnimeRulesTest` and
 `vera/test/picker/skip-anime.test.mjs` check the same shows.
 
 * The seasons without an entry of their own are counted through: the position of
@@ -15,7 +15,7 @@ is one entry of 220 episodes, and its S2 E1 is episode 36.
 * The entries that hold the run are walked in order (`place`).
 * `fits` decides first whether both sides count the same episodes: the totals are
   equal, or, when the last entry is still airing, what has aired differs by at
-  most `slack`. Otherwise there are no times, rather than another episode's.
+  most `slack` (its planned total says nothing then). Otherwise there are no times, rather than another episode's.
 * While the last entry is airing it gets `slack` more places (`rooms`), so this
   week's episode has one before the count is asked for again.
 -/

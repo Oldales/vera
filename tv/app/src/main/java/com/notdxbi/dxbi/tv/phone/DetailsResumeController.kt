@@ -157,6 +157,8 @@ internal fun mergeDetails(
             // (where they left off in another title isn't this one's)
             val resumed = coreDetails?.takeIf { !otherTitle }
             return base.copy(
+                // (the page that was asked for, also when its details came under the same title's id elsewhere)
+                metaId = curId,
                 videoId = aliasedVideoId(target, coreDetails?.videoId ?: target?.videoId ?: base.videoId),
                 title = base.title?.copy(inLibrary = inLib),
                 resumeVideoId = resumed?.resumeVideoId ?: cont?.videoId,

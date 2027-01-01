@@ -17,7 +17,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -370,6 +369,7 @@ class VeraAddonClient(
         expectedViewer: String?,
         supportsSkip: Boolean,
         forceNetwork: Boolean = false,
+        name: String? = null,
     ): DiscoverResult {
         val markedPage = extra.any { it.first == "genre" && adultGenre(it.second) }
         val allowAdult = rules != null && rules.viewerId == expectedViewer && rules.kidsAge <= 0 && rules.adultContent
@@ -388,7 +388,7 @@ class VeraAddonClient(
             policy = VeraHttp.VeraCachePolicy(maxAgeSeconds = 600, staleOnErrorSeconds = 3600),
             forceNetwork = forceNetwork,
             timeoutMs = 15_000,
-            airingNow = VeraAiringNow.isRow(catalogId, null),
+            airingNow = VeraAiringNow.isRow(catalogId, name),
         )
         if (parsed.state != Load.Ready) {
             return DiscoverResult(Load.Err, emptyList(), nextPage = false, emptyList())
@@ -534,12 +534,8 @@ class VeraAddonClient(
                     }
                     if (meta != null) {
                         answers.set(index, meta)
+                        // (under another database's id it may be another title: it waits until all have answered)
                         if (VeraTitleIdentity.direct(meta, id)) winner.complete(addon to meta)
-                        else metaFetchScope.launch {
-                            // (under another database's id: it may be another title, so the others get a moment first)
-                            delay(TRANSLATED_WAIT_MS)
-                            winner.complete(addon to meta)
-                        }
                     }
                     meta
                 }
@@ -1151,20 +1147,16 @@ class VeraAddonClient(
         val items = ArrayList<JSONObject>(metas.length())
         val seenKeys = HashSet<String>(metas.length())
         val today = if (airingNow) VeraSeriesMerge.isoOfDay(VeraSeriesMerge.todayEpochDay()) else ""
-        var early = 0
         for (i in 0 until metas.length()) {
             val raw = metas.optJSONObject(i) ?: continue
-            if (airingNow && !VeraAiringNow.isOut(raw, today)) {
-                early++
-                continue
-            }
+            if (airingNow && !VeraAiringNow.isOut(raw, today)) continue
             val item = previewJson(raw)
             val type = if (item.isNull("type")) "" else item.optString("type", "")
             val id = if (item.isNull("id")) "" else item.optString("id", "")
             if (type.isNotBlank() && id.isNotBlank() && !seenKeys.add("$type:$id")) continue
             items.add(item)
         }
-        return ParsedCatalog(Load.Ready, items, errorCode = null, unexpectedResponse = false, sent = items.size + early)
+        return ParsedCatalog(Load.Ready, items, errorCode = null, unexpectedResponse = false, sent = metas.length())
     }
 
     private fun skeletonRow(index: Int, ref: AddonCatalogRef): RawCatalogRow = RawCatalogRow(
@@ -1277,8 +1269,6 @@ class VeraAddonClient(
         private val PLACEHOLDER_RE = Regex("missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster", RegexOption.IGNORE_CASE)
         /** Series title page: how long after the first meta answer the other addons still count (REV 205) */
         const val SERIES_WAIT_MS = 2_000L
-        /** An answer under another id than the one asked for may be another title: how long one for the id itself is waited for */
-        const val TRANSLATED_WAIT_MS = 5_000L
         /** Set on a merged show's meta when its name came from an addon other than Cinemeta (display only) */
         const val MERGED_NAME_KEY = "veraMergedName"
 

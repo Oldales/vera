@@ -17416,7 +17416,7 @@ const partyRules = {
       try {
         return await this.veraSegmentsOf(media);
       } finally {
-        if (net.failed > 0 && net.answered === 0 && given && typeof given === "object") given.veraTransient = true;
+        if (((net.failed > 0 && net.answered === 0) || net.again) && given && typeof given === "object") given.veraTransient = true;
       }
     },
 
@@ -17484,6 +17484,7 @@ const partyRules = {
           mal = await this.veraMal(media.metaId, season, episode);
         } catch (_) {
           net.failed++;
+          net.again = true; // (which episode it is isn't known: TheIntroDB having nothing doesn't settle it)
           return [];
         }
         if (!mal) { net.answered++; return []; }
@@ -17506,6 +17507,7 @@ const partyRules = {
       const left = Math.max(0, 3000 - (Date.now() - (media.veraT0 || Date.now())));
       const first = await Promise.race([more, new Promise((r) => setTimeout(() => r(late), left))]);
       if (first !== late) return out.concat(first);
+      net.again = true; // (not settled yet)
       more.then((m) => { if (m.length) this.cache.set(String(media.videoId), out.concat(m)); }, () => {});
       return out;
     },
@@ -17569,8 +17571,11 @@ const partyRules = {
         const last = counts[run.mals[run.mals.length - 1]];
         if (!position || !last || sizes.includes(0)) continue;
         const so = sizes.reduce((a, b) => a + b, 0);
-        if (last.total && so + last.total === all.length) sizes.push(last.total);
-        else if (last.aired != null && Math.abs(so + last.aired - all.filter((v) => v.aired).length) <= slack) sizes.push(last.aired + slack);
+        // (while it's airing only what came out counts: the planned total can match by chance)
+        if (last.aired != null) {
+          if (Math.abs(so + last.aired - all.filter((v) => v.aired).length) > slack) continue;
+          sizes.push(last.aired + slack);
+        } else if (last.total && so + last.total === all.length) sizes.push(last.total);
         else continue;
         for (let i = 0; i < sizes.length; i++) {
           if (position <= sizes[i]) return { id: run.mals[i], episode: position };
@@ -63819,6 +63824,22 @@ const veraSearchLibrary = {
     return null;
   },
 
+  // An "airing now" list leaves out what isn't out yet. The same rule as VeraAiringNow.kt (AiringNowSpec.lean)
+  airingNow: {
+    isRow(id, name) {
+      const words = `${id} ${name || ""}`.toLowerCase().replace(/_/g, " ");
+      return /\bairing\b/.test(words) && !/upcoming|\bsoon\b|\bnext\b|\bnot\b/.test(words);
+    },
+    // What the card says counts first: its date can be a stand-in (1 January for "some time in 2027")
+    isOut(t, today) {
+      const said = String(t.status ?? "").trim().toLowerCase();
+      if (["not yet aired", "upcoming", "not yet released", "unreleased", "tba"].includes(said)) return false;
+      if (["continuing", "currently airing", "ended", "finished airing", "released", "returning series"].includes(said)) return true;
+      const day = /^\d{4}-\d{2}-\d{2}/.exec(String(t.released ?? ""));
+      return !day || day[0] <= today;
+    },
+  },
+
   async catalogPage(cat, f, page, viewer) {
     if (page > 1 && !cat.paging) return { items: [], more: false };
     const [base, type, id] = cat.key.split("|");
@@ -63866,17 +63887,23 @@ const veraSearchLibrary = {
     const earlier = new Set(Object.entries(state.pages).filter(([p]) => Number(p) < page).flatMap(([, ids]) => [...ids]));
     const count = items.length;
     const mine = new Set();
+    const today = veraSearchLibrary.airingNow.isRow(id, cat.name) ? new Date().toISOString().slice(0, 10) : null;
+    let early = 0;
     items = items.filter((t) => {
       if (!t || !t.id) return false;
       const id = t.type + ":" + t.id;
       if (earlier.has(id) || mine.has(id)) return false;
       mine.add(id);
+      if (today && !veraSearchLibrary.airingNow.isOut(t, today)) {
+        early++;
+        return false;
+      }
       if (!allowAdult && typeof this.isAdultItem === "function" && this.isAdultItem(t)) return false;
       return true;
     });
     state.pages[page] = mine;
     state.at[page + 1] = skip + count;
-    const more = cat.paging && count > 0 && items.length > 0;
+    const more = cat.paging && count > 0 && items.length + early > 0;
     if (!more) state.end = page;
     return { items, more };
   },

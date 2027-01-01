@@ -583,6 +583,9 @@ class DetailsResumeControllerTest {
         assertNull("where they left off in Beyblade", page.resumeVideoId)
         assertEquals(0L, page.resumeMs)
         assertFalse("its list button would add Beyblade", page.coreReady)
+        // (the same title under another database's id, which has the most episodes: still the page that was asked for)
+        val elsewhere = meta("kitsu:48322", "The One Piece", "kitsu:48322:1")
+        assertEquals("mal:57557", read(beyblade, VeraAddonClient.NativeMetaResult(Load.Ready, elsewhere, "a"))?.metaId)
         assertEquals(1, page.streams.size)
 
         // (the core's right answer, or the same title under another id, is the page as before)

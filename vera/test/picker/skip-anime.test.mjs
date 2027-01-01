@@ -192,7 +192,22 @@ describe("Skip intro for anime on IMDb ids (patch section 18)", { skip }, () => 
     }
     assert.ok(cache.size);
   });
+  test("while a show airs, its planned total matching by chance settles nothing", async () => {
+    const { skip: s } = plugin();
+    const was = [SHOWN[NARUTO], ANILIST[20]];
+    try {
+      [SHOWN[NARUTO], ANILIST[20]] = [[[12, 12], 14], [24, 11]];
+      assert.equal(await s.veraMal(NARUTO, 2, 1), null, "14 out here, 10 there");
+    } finally {
+      [SHOWN[NARUTO], ANILIST[20]] = was;
+    }
+  });
   test("a count that can't be had isn't kept as nothing found", async () => {
+    // (TheIntroDB answering "nothing" doesn't settle it: which episode it is isn't known)
+    for (const host of ["arm.haglund.dev", "v3-cinemeta.strem.io", "graphql.anilist.co"]) {
+      const p = plugin({ busy: [host] });
+      assert.equal((await p.skip.veraFetch(series(NARUTO, 2, 2))).keep, false, host);
+    }
     for (const host of ["v3-cinemeta.strem.io", "graphql.anilist.co"]) {
       const p = plugin({ down: ["api.theintrodb.org"], busy: [host] });
       const got = await p.skip.veraFetch(series(NARUTO, 2, 1));

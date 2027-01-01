@@ -146,6 +146,10 @@ class VeraAnimeRulesTest {
         assertEquals(Target(21, 1182), find(one, shown(1154, 30, aired = 1179), counts, 2, 28))
         assertNull("too far ahead", find(one, shown(1154, 30, aired = 1179), counts, 2, 29))
         assertNull("the two count differently", find(one, shown(1154, 30, aired = 1170), counts, 2, 24))
+        // (24 planned on both sides, and 14 out here against 10 there: its planned total says nothing)
+        val planned = mapOf(21 to Count(24, 10))
+        assertNull(find(one, shown(12, 12, aired = 14), planned, 2, 1))
+        assertEquals(Target(21, 12), find(one, shown(11, 13, aired = 11), planned, 2, 1))
     }
 
     @Test

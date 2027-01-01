@@ -1319,7 +1319,8 @@ internal fun VeraFilmPage(
                         if (watched) VeraUiIcons.Check else VeraUiIcons.CheckCircle,
                         MoreSheetRows.watchedLabel(watched),
                         accentTint = watched,
-                        enabled = ready,
+                        // (the core marks the title it has open, which isn't this one until it's ready)
+                        enabled = coreReady,
                     ) {
                         moreSheet = false
                         val target = !watched

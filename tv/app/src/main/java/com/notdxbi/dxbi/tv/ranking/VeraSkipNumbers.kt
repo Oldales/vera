@@ -24,7 +24,7 @@ object VeraSkipNumbers {
 
     /** The runs [season] may be counted in, the likeliest first. Empty: it has its own entry, or nothing to go by */
     fun runs(entries: List<Entry>, season: Int): List<Run> {
-        val filed = entries.mapNotNull { it.season }.filter { it >= 1 }.toSortedSet()
+        val filed = entries.mapNotNull { it.season }.filter { it >= 1 }.distinct().sorted()
         if (season < 1 || season in filed) return emptyList()
         val before = filed.lastOrNull { it < season }
         val until = filed.firstOrNull { it > season } ?: Int.MAX_VALUE
@@ -44,9 +44,10 @@ object VeraSkipNumbers {
         val earlier = run.entries.dropLast(1).map { counts[it]?.total ?: return null }
         val last = counts[run.entries.last()] ?: return null
         val before = earlier.sum()
+        // (while it's airing only what came out counts: the planned total can match by chance)
         val room = when {
+            last.aired != null -> if (kotlin.math.abs(before + last.aired - all.count { it.aired }) <= SLACK) last.aired + SLACK else return null
             last.total != null && before + last.total == all.size -> last.total
-            last.aired != null && kotlin.math.abs(before + last.aired - all.count { it.aired }) <= SLACK -> last.aired + SLACK
             else -> return null
         }
         for ((i, n) in (earlier + room).withIndex()) {

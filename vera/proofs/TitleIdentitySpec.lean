@@ -8,7 +8,7 @@ the first logo it saw, so it mixed both shows.
 
 The Kotlin object `VeraTitleIdentity` in
 `tv/app/src/main/java/com/notdxbi/dxbi/tv/ranking/VeraTitleIdentity.kt` mirrors
-this file and `VeraTitleIdentityTest` checks the recorded answers.
+this file and `VeraAnimeRulesTest` checks the recorded answers.
 
 * An answer is **direct** when it carries the id that was asked for. Any other
   answer was translated to another database's id by its addon, which can go wrong.
@@ -18,6 +18,8 @@ this file and `VeraTitleIdentityTest` checks the recorded answers.
   an IMDb id, so a shared number alone is not enough.
 * With a direct answer, a translated one only counts when it is the same title.
   With none, the first answer stands, and others count when they are the same.
+  "None" is only known once every addon has answered or failed, so a translated
+  answer waits for that, and a direct one is the page at once.
 -/
 
 namespace TitleIdentity
