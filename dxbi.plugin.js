@@ -24090,7 +24090,7 @@ const syncPack = {
   // ---------------------------------------------------------------------------
 
   // (Vera: never to dx.bi's report relay; vera/sync/log-client.js sends them)
-  const VERA_LOG_VERSION = "2.38.635";
+  const VERA_LOG_VERSION = "2.38.636";
 /* VERA:BEGIN vera/sync/log-redact.js */
 // Shared by the page and Worker. Redact before shortening any diagnostic.
 const VERA_LOG_SECRET_FIELD = /(?:authorization|cookie|key|token|secret|password|passphrase|passwd|credentials?|config)$|^(?:pass|pwd|pw)$/i;
@@ -30983,6 +30983,7 @@ function createStatsLists(host, _parts) {
 // Labels: the lines of one title can differ (another addon, a lookup that failed). name, year, genres, cast and directors
 // come each from the newest row of the title that has it, in any year: its lines by start, then an import (covered or not),
 // then an old title. Missing, "" and [] are not having it. An opinion's name is only for a title without any of those.
+// One genre has one name, whatever the addon called it: "Science Fiction" is "Sci-Fi", and TMDB's pairs for shows are both.
 // What the three builds share.
 //   dayOf(ms) -> "YYYY-MM-DD" on this device's clock
 //   byTitle(a, b)                       equal ones in a list: by name as plain text, then by id
@@ -31021,6 +31022,9 @@ const veraStatsCount = (() => {
   // ---- Titles and opinions ----
 
   const LABELS = ["name", "year", "genres", "cast", "directors"];
+  const GENRE_NAMES = new Map([
+    ["Science Fiction", ["Sci-Fi"]], ["Sci-Fi & Fantasy", ["Sci-Fi", "Fantasy"]], ["Action & Adventure", ["Action", "Adventure"]], ["War & Politics", ["War", "Politics"]],
+  ]);
   const labels = ({ lines, imports, covered, legacy, opinions }) => {
     const known = new Map();
     const has = (value) => (Array.isArray(value) ? value.length > 0 : !!value);
@@ -31037,6 +31041,7 @@ const veraStatsCount = (() => {
     read([...imports, ...covered].sort(written), LABELS);
     read([...legacy].sort(written), LABELS);
     read([...opinions].sort((a, b) => b.opinionAt - a.opinionAt || text(a.name, b.name)), ["name"]);
+    for (const label of known.values()) if (label.genres) label.genres = [...new Set(label.genres.flatMap((name) => GENRE_NAMES.get(name) || [name]))];
     return (id) => known.get(id);
   };
 

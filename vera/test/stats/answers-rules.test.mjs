@@ -374,6 +374,11 @@ describe("the story's rules", () => {
     assert.equal(left({ tt1: 3 }, seen("tt1", 3, "01")), undefined, "seen to the end");
   });
 
+  rule("summary", "one genre under two addons' names is one genre", () => {
+    const [a, b, c] = [film("tt1", "A", { genres: ["Science Fiction", "Drama"] }), film("tt2", "B", { genres: ["Sci-Fi"] }), show("tt3", "C", { genres: ["Sci-Fi & Fantasy", "Sci-Fi", "Action & Adventure"] })];
+    const lines = [line(a, "2026-03-01T10:00", 60), line(b, "2026-03-02T10:00", 70), line(c, "2026-03-03T10:00", 100, episode(1))];
+    assert.deepEqual(only(stats({ lines }).genres, "name", "seconds"), [["Sci-Fi", 230], ["Action", 100], ["Adventure", 100], ["Fantasy", 100], ["Drama", 60]]);
+  });
   rule("story", "its genres count how many titles each has", () => {
     const [a, b] = [film("tt1", "A", { genres: ["Drama", "War"] }), film("tt2", "B", { genres: ["Drama"] })];
     assert.deepEqual(slide({ lines: [...ten, line(a, "2026-03-01T10:00", 60), line(b, "2026-03-02T10:00", 70)] }, "genres"), {

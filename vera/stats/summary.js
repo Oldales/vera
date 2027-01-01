@@ -33,6 +33,7 @@
 // Labels: the lines of one title can differ (another addon, a lookup that failed). name, year, genres, cast and directors
 // come each from the newest row of the title that has it, in any year: its lines by start, then an import (covered or not),
 // then an old title. Missing, "" and [] are not having it. An opinion's name is only for a title without any of those.
+// One genre has one name, whatever the addon called it: "Science Fiction" is "Sci-Fi", and TMDB's pairs for shows are both.
 import { veraDiaryContract } from "./contract.js";
 
 // What the three builds share.
@@ -73,6 +74,9 @@ export const veraStatsCount = (() => {
   // ---- Titles and opinions ----
 
   const LABELS = ["name", "year", "genres", "cast", "directors"];
+  const GENRE_NAMES = new Map([
+    ["Science Fiction", ["Sci-Fi"]], ["Sci-Fi & Fantasy", ["Sci-Fi", "Fantasy"]], ["Action & Adventure", ["Action", "Adventure"]], ["War & Politics", ["War", "Politics"]],
+  ]);
   const labels = ({ lines, imports, covered, legacy, opinions }) => {
     const known = new Map();
     const has = (value) => (Array.isArray(value) ? value.length > 0 : !!value);
@@ -89,6 +93,7 @@ export const veraStatsCount = (() => {
     read([...imports, ...covered].sort(written), LABELS);
     read([...legacy].sort(written), LABELS);
     read([...opinions].sort((a, b) => b.opinionAt - a.opinionAt || text(a.name, b.name)), ["name"]);
+    for (const label of known.values()) if (label.genres) label.genres = [...new Set(label.genres.flatMap((name) => GENRE_NAMES.get(name) || [name]))];
     return (id) => known.get(id);
   };
 
