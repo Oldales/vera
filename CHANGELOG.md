@@ -6,6 +6,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **The Up Next card keeps off a short episode's ending (all apps):** when nobody knows where the credits start, the card comes a set time before the end. In an 11-minute cartoon that was 50 seconds,
+  often the last scene, and the next episode could start before the story was over. Under 20 minutes the card now comes later: about 19 seconds before the end of an 11-minute episode. From 20 minutes on, and
+  where the credits are known, nothing changes. Credits said to start before 60% of a video don't count any more (it was half): that is mostly the time of one episode on a file that holds two
+  (`veraNextCardWindowSec` and `VERA_CREDITS_FROM` in `vera/core/episodes.js`, `PhoneHooks.kt`, `PlayerControlsModel.swift`, `PlayerControlsSpec.lean`, `WatchDiarySpec.lean`).
 - **A "downloading" clip isn't taken for the film any more (Android phone, tablet and TV):** an addon whose debrid service hasn't got a file sends a small clip that says so (AIOStreams' runs
   two minutes). Play already skipped those, but not a stream you tapped yourself, one you went on with from Continue Watching, or one that took over 6 seconds to answer. Such a clip played like the film, and when it
   ended the title was marked watched; going on at 30 minutes landed past its end at once. Now the player stops it before its first picture. Vera's own pick goes to the next stream from the same

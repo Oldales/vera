@@ -1012,7 +1012,7 @@ def finishedAt (t dur : Nat) (ended error : Bool) (credits : List Nat) : Bool :=
   else if ended then true
   else if dur = 0 ∨ t = 0 then false
   else if 9 * dur ≤ 10 * t then true
-  else credits.any fun c => decide (dur < 2 * c) && decide (c + 5000 ≤ dur) && decide (dur < 2 * t) &&
+  else credits.any fun c => decide (3 * dur < 5 * c) && decide (c + 5000 ≤ dur) && decide (dur < 2 * t) &&
     decide (c ≤ t + min 10000 (dur / 50))
 
 theorem error_never_finishes (t dur : Nat) (e : Bool) (cs : List Nat) : finishedAt t dur e true cs = false := rfl
