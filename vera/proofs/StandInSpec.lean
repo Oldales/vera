@@ -92,10 +92,13 @@ structure Close where
   place : Nat
   length : Nat
 
-/-- A clip closes as a failure, never as an end, at the place the video was to start from: where the player stands in the
-    clip ([at_], cut to the clip's own end) says nothing about the film, and neither does the clip's length. -/
-def closeOf (clip reachedEnd : Bool) (start at_ length : Nat) : Close :=
-  if clip then { ended := false, failed := true, place := start, length := 0 }
+/-- The film's own place: where it last was ([filmAt], `filmPlaceMs`), or where it was to start when it never played. -/
+def filmPlace (start : Nat) (filmAt : Option Nat) : Nat := filmAt.getD start
+
+/-- A clip closes as a failure, never as an end, at the film's own place ([film]): where the player stands in the clip
+    ([at_], cut to the clip's own end) says nothing about the film, and neither does the clip's length. -/
+def closeOf (clip reachedEnd : Bool) (film at_ length : Nat) : Close :=
+  if clip then { ended := false, failed := true, place := film, length := 0 }
   else { ended := reachedEnd, failed := false, place := at_, length := length }
 
 /-- `veraFinished` (`vera/stats/finished.js`): an error is never finished. -/
@@ -104,6 +107,10 @@ def marksWatched (c : Close) : Bool := !c.failed && c.ended
 theorem clip_is_never_watched (reachedEnd : Bool) (s a l : Nat) :
     marksWatched (closeOf true reachedEnd s a l) = false := by
   simp [marksWatched, closeOf]
+
+/-- After 30 minutes the connection drops and the link has only a clip left: the next stream goes on at 30 minutes. -/
+theorem reconnect_keeps_the_place (s p a l : Nat) (e : Bool) : (closeOf true e (filmPlace s (some p)) a l).place = p := by
+  simp [closeOf, filmPlace]
 
 /-- The next stream starts where this one was to: a film left at 30 minutes doesn't go on at the clip's 1:59. -/
 theorem clip_keeps_the_place (reachedEnd : Bool) (s a l : Nat) : (closeOf true reachedEnd s a l).place = s := by

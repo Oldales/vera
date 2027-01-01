@@ -82730,8 +82730,12 @@ function createMoods(deps = {}) {
       if (typeof veraRuntimeSec !== "function") return 0;
       const videos = meta && Array.isArray(meta.videos) ? meta.videos : [];
       const video = videos.find((v) => v && v.id === videoId);
-      // (a special may run two minutes: how long the series' episodes run says nothing about it)
-      const r = veraRuntimeSec(video && video.season === 0 ? { type: meta.type } : meta, video, type);
+      // (a special may run two minutes: how long the series' episodes run says nothing about it. Its season may be given in
+      // other ways: views.js)
+      const season = [video && video.season, video && video.seriesInfo && video.seriesInfo.season, (/:(\d+):\d+$/.exec(videoId || "") || [])[1]]
+        .find((s) => s != null && s !== "");
+      const special = season !== undefined && Number(season) === 0;
+      const r = veraRuntimeSec(special ? { type: meta && meta.type } : meta, video, type);
       return r.runtimeKnown ? r.runtimeSec : 0;
     },
     veraSoundOfLabel: (text) => veraSoundOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),

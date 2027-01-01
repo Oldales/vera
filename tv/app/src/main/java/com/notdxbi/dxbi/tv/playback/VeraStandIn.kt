@@ -71,3 +71,21 @@ internal class VeraStandIn(val why: Why) : IOException("a notice clip instead of
             generateSequence(error) { e -> e.cause?.takeIf { it !== e } }.take(10).firstNotNullOfOrNull { it as? VeraStandIn }
     }
 }
+
+/**
+ * One playback's answers to its own link. Each is looked at, not only the first: after a lost connection the link may have only
+ * a clip left. [listedBytes], [runtimeSec]: 0 when not known.
+ */
+internal class VeraStandInAnswers(private val listedBytes: Long, private val titled: Boolean, private val runtimeSec: Long) {
+    // (the newest answer said how big the file is)
+    @Volatile private var sizeTold = false
+
+    /** True when the answer is a notice clip. [total]: the whole file's size, 0 or less when the server doesn't say */
+    fun clip(total: Long, contentType: String?, start: () -> String): Boolean {
+        if (VeraStandIn.bySize(total, listedBytes, titled, contentType, start)) return true
+        sizeTold = total > 0L
+        return false
+    }
+
+    fun clipByLength(durationMs: Long): Boolean = VeraStandIn.byLength(sizeTold, durationMs, runtimeSec)
+}

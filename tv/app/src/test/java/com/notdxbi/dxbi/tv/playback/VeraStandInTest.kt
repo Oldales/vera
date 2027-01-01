@@ -53,6 +53,18 @@ class VeraStandInTest {
         assertFalse("its length isn't known", VeraStandIn.byLength(false, Long.MIN_VALUE + 1, 45 * 60L))
     }
 
+    @Test fun aLinkThatHadTheFilmMayHaveOnlyAClipAfterALostConnection() {
+        val answers = VeraStandInAnswers(5_000_000_000L, true, 90 * 60L)
+        assertFalse(answers.clip(5_000_000_000L, "video/mp4") { "" })
+        assertFalse("the film", answers.clipByLength(120_000L))
+        assertTrue("told by its size", answers.clip(29_947L, "video/mp4") { "" })
+        assertFalse("no size this time", answers.clip(-1L, "video/mp4") { "" })
+        assertTrue("so its length tells", answers.clipByLength(120_000L))
+        assertFalse("the film again", answers.clipByLength(90 * 60_000L))
+        assertFalse(answers.clip(5_000_000_000L, "video/mp4") { "" })
+        assertFalse(answers.clipByLength(120_000L))
+    }
+
     @Test fun theClipsNameSaysWhy() {
         mapOf(
             "/static/downloading.mp4" to Why.DOWNLOADING, "/videos/downloading_v3.mp4" to Why.DOWNLOADING, "/a/MEDIA_NOT_CACHED_YET.mp4" to Why.DOWNLOADING,

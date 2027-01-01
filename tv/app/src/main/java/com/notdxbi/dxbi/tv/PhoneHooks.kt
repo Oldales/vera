@@ -278,6 +278,8 @@ interface PlayerHooks {
     fun bandwidthFailed(): Boolean = false
     /** Vera: the video that came is a small clip that says why there's none, by its length (VeraStandIn) */
     fun standIn(durationMs: Long): Throwable? = null
+    /** Vera: where the film itself last was, null before it played: what such a clip closes at */
+    val filmPlaceMs: Long? get() = null
     fun closing(positionMs: Long, durationMs: Long) {}
     /** Vera: the player rebuilds its video at the same place (a subtitle that came later): not a stall */
     fun reloading() {}

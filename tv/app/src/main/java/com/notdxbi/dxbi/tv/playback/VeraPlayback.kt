@@ -202,21 +202,22 @@ internal class VeraPlayback(
                     throw VeraRangeIgnored()
                 }
                 val curResolved = host.activeResolvedHint(url)?.toHttpUrlOrNull()
-                if (health.fileSizeBytes <= 0 && ((own != null && request.url == own) || (curResolved != null && request.url == curResolved))) {
+                if ((own != null && request.url == own) || (curResolved != null && request.url == curResolved)) {
                     val total = when (response.code) {
                         206 -> response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
                         200 -> response.body?.contentLength() ?: -1L
                         else -> -1L
                     }
-                    // (before its first picture, and before a resume could land past its end, which counts as watched)
+                    // (before its first picture, and before a resume could land past its end, which counts as watched. Each answer:
+                    // after a lost connection the link may have only a clip left)
                     val start = { runCatching { response.peekBody(512L).string() }.getOrElse { response.close(); throw it } }
-                    if (VeraStandIn.bySize(total, listedBytes, titled, response.header("Content-Type"), start)) {
+                    if (response.isSuccessful && answers.clip(total, response.header("Content-Type"), start)) {
                         val why = VeraStandIn.whyOf(response.request.url.encodedPath)
                         response.close()
                         android.util.Log.i("VeraPlayback", "a notice clip of $total bytes instead of the video: $why")
                         throw VeraStandIn(why)
                     }
-                    health.fileSizeBytes = total
+                    if (health.fileSizeBytes <= 0) health.fileSizeBytes = total
                 }
                 response
             }
@@ -224,12 +225,15 @@ internal class VeraPlayback(
     }
 
     // (what the addon listed and what the page knows of the title: VeraStandIn)
-    private val listedBytes = stream.optLong("veraSize", 0L)
-    private val titled = stream.optString("metaType") in setOf("movie", "series", "anime")
+    private val answers = VeraStandInAnswers(stream.optLong("veraSize", 0L), stream.optString("metaType") in setOf("movie", "series", "anime"), stream.optLong("veraRuntime", 0L))
+
+    /** Where the film itself last was, null before it played: a notice clip that comes after a lost connection has a place of its own */
+    var filmPlaceMs: Long? = null
+        private set
 
     /** The video that came is a notice clip, by its length: only for a server that didn't say how big the file is */
     fun standIn(durationMs: Long): VeraStandIn? =
-        if (streaming && VeraStandIn.byLength(health.fileSizeBytes > 0, durationMs, stream.optLong("veraRuntime", 0L))) VeraStandIn(VeraStandIn.Why.UNKNOWN) else null
+        if (streaming && answers.clipByLength(durationMs)) VeraStandIn(VeraStandIn.Why.UNKNOWN) else null
 
     /** Wraps the online data source to count main-stream wire bytes and TTFB (sidecar subtitles pass through untouched) */
     fun dataSource(online: DataSource.Factory): DataSource.Factory =
@@ -415,6 +419,7 @@ internal class VeraPlayback(
         retryTracker.reset()
         host.consumeResolvedHint(url)
         poolExecutor.execute { client?.connectionPool?.evictAll() }
+        filmPlaceMs = exo.currentPosition
         exo.seekTo(exo.currentPosition)
         exo.prepare()
     }
@@ -517,6 +522,7 @@ internal class VeraPlayback(
         override fun run() {
             if (closed) return
             val exo = exo ?: return
+            if (exo.playbackState == Player.STATE_READY) filmPlaceMs = exo.currentPosition
             val pip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode
             val res = health.onTick(
                 PlaybackHealthEngine.TickInput(

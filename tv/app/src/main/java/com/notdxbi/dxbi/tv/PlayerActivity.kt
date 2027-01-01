@@ -1026,8 +1026,8 @@ class PlayerActivity : AppCompatActivity() {
                         if (elsewhere) finishWith(positionMs = 0L.takeIf { veraPlaybackId.isNotEmpty() })
                         else finishWith(error = lastError, veraFailed = retryCode)
                     }) return
-                // (where a clip stands says nothing of the film: the next stream starts where this one was to)
-                finishWith(error = lastError, veraFailed = retryCode, positionMs = if (clip == null) null else startMs.coerceAtLeast(0L), notice = clip != null)
+                // (where a clip stands says nothing of the film: the next stream starts where the film was, or was to start)
+                finishWith(error = lastError, veraFailed = retryCode, positionMs = if (clip == null) null else (extras?.filmPlaceMs ?: startMs).coerceAtLeast(0L), notice = clip != null)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
