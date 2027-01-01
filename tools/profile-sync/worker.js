@@ -2408,16 +2408,15 @@ async function keepLogs(request, env, account) {
 //     story        the year whose December story is ready, on that year's page and on this year's. It can have fewer than ten
 //                  slides, and how many isn't known here: the card doesn't say a number
 //     totals       { seconds, estimatedSeconds?, films, episodes, streak?, longestStreak }. films and episodes: the counts of
-//                  topTitles added up. seconds: the lines and the old days, and in "all" what the imports add to them:
-//                  that is estimatedSeconds. An old title is never added, the old days have its time. So once there are old
+//                  topTitles added up. seconds: the lines and the old days, and what the imports of that year, in
+//                  "all" every one, add to them: that is estimatedSeconds. An old title is never added, the old days have its time. So once there are old
 //                  days, topTitles and habits don't add up to seconds.
 //                  streak, in days, not on a finished year: up to today, or yesterday while today has nothing, also over New
 //                  Year. longestStreak: within the year, and never less than streak. A day counts from 60 s, an old one too
 //     chart        { days: [{ day, seconds, before }] }, the last 30, oldest first; before: the same date a year earlier.
 //                  A finished year: { months: [12 numbers] }. Lines and old days
 //     topTitles    [{ ...title, count, seconds, estimated? }], all of them, most seconds first. seconds: its lines and
-//                  what its old total has of that year, in "all" the longer of its import and its old total (WatchDiarySpec,
-//                  beforeDiary). Everything below that
+//                  the longer of its import and its old total, both of that year only (WatchDiarySpec, beforeDiary). Everything below that
 //                  is only an id is in here, so the page takes its name from here and leaves out an id that isn't
 //     liked        [title], newest first: the last opinion given that year is a like. A title doesn't need a line for it
 //     people       { actors, directors }: [{ name, seconds, titles: [id], estimated? }], three each, those with the most
@@ -2435,8 +2434,8 @@ async function keepLogs(request, env, account) {
 //                  the year of its last line (last: that line's day). seconds: of that line only. watched: how many different
 //                  episodes were finished, in any year, the imports too, so one seen three times is one, and no specials.
 //                  aired: as in summary.js
-//     Imports count in "all" only, old titles also in the years they were watched in, and both only in topTitles, people,
-//     genres and decades (and imports in dropped's watched). Never in the chart, a streak or habits.
+//     Imports and old titles count in "all" and in the year they were watched in, when it is known, and only in totals,
+//     topTitles, people, genres and decades (and imports in dropped's watched). Never in the chart, a streak or habits.
 //   statsHistory({ before? })              before: next of the answer above it. HISTORY_ROWS rows at a time
 //     { ...state, rows, days, next }, and without before also { watches, since, imported, hidden }
 //     rows         [{ ...title, day, seconds, opinion?, rating, lines }], one per title and day, newest day first, in a day the

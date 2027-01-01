@@ -19,9 +19,10 @@
 //   legacy       [line], the old titles (legacyLines in import.js): one line for each title, with its seconds, not finished, and
 //                years { 2026: seconds } when it is known: a year's page has those of that year.
 //                Kept apart from imports because they never add to a total: legacyDays has their time
-//   imports      [line], the imported ones that no "vera" line covers (imported in import.js). Each is one film or episode
-//   covered      [line], the imported ones that a "vera" line does cover. Only dropped and the labels look at them: they add
-//                no time and no count anywhere
+//   imports      [line], the imported ones that no "vera" line covers (imported in import.js). Each is one film or episode, with
+//                years like an old title's when the library says when: a year's page counts those
+//   covered      [line], the imported ones that a "vera" line does cover, with years too. In "all" only dropped and the labels
+//                look at them. A year counts one when its line is of another year, so a film played again stays where it was
 //   opinions     [{ id, type, name, opinion, opinionAt, adult }] of the titles' own rows and of lines, clears too, filtered
 //                alike: adult is the class of the row it is on. So one opinion is mostly in here twice, with one opinionAt
 //   aired        { showId: episodes that came out at least DROPPED_MS ago }, no specials, of a merged show all of them. A show
@@ -206,7 +207,7 @@ export const veraStatsCount = (() => {
   const byTime = (a, b) => b.seconds - a.seconds || text(a.name, b.name);
 
   const count = (input) => {
-    const { lines, legacyDays, imports, legacy, opinions, now, year, weekStart } = input;
+    const { lines, legacyDays, imports, covered, legacy, opinions, now, year, weekStart } = input;
     const today = dayOf(now), thisYear = yearOf(today), all = year === "all", goesOn = all || year === thisYear;
     const inYear = (day) => all || yearOf(day) === year;
     const label = labels(input), title = (id) => ({ id, type: label(id).type, name: label(id).name });
@@ -218,8 +219,11 @@ export const veraStatsCount = (() => {
     }
     const daysKnown = [...new Set([...everyDay.keys(), ...lines.map((line) => line.day)])].sort();
     const days = new Map([...everyDay].filter(([day]) => inYear(day)).sort(([a], [b]) => text(a, b)));
-    const old = all ? legacy : legacy.filter((row) => row.years?.[year] > 0).map((row) => ({ ...row, seconds: row.years[year] }));
-    const { titles, estimated } = topTitles(mine, all ? imports : [], old, title);
+    const thatYear = (rows) => rows.filter((row) => row.years?.[year] > 0).map((row) => ({ ...row, seconds: row.years[year] }));
+    const own = new Set(mine.flatMap((line) => [line.titleId, JSON.stringify([line.titleId, videoOf(line)])]));
+    const without = (row) => !own.has(row.videoId || row.episode != null ? JSON.stringify([row.titleId, videoOf(row)]) : row.titleId);
+    const { titles, estimated } = all ? topTitles(mine, imports, legacy, title)
+      : topTitles(mine, thatYear([...imports, ...covered.filter(without)]), thatYear(legacy), title);
     const [films, shows] = [titles.filter(isFilm), titles.filter((top) => !isFilm(top))];
 
     const runs = runsOf(days), current = runsOf(everyDay).find((run) => run.includes(dayNumber(today)) || run.at(-1) === dayNumber(today) - 1);

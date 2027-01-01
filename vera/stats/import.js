@@ -25,6 +25,9 @@ import { veraSeriesMerge } from "./series-merge.js";
 //     covered the others. Two devices, or two viewers that are one now, can have chosen differently for one series: the form with
 //     more time counts then, and the episodes of two that are the same (WatchDiarySpec, one_form and longer_form_counts).
 //     Both empty: nothing imported, or removed, also when another device's lines are still coming in.
+//     Of both, years { 2026: seconds } when the library says in which year it was watched: a film's last play, and a series only
+//     when it was added and last played in one year (WatchDiarySpec, one_year_holds_all). Read each time, never stored. Without
+//     it an import counts in All time only. Of a title that was imported twice only one form has it.
 //     A line covers an import of its title when both have the same
 //     video (veraDiaryContract.videoOf), or the import has no videoId and no episode, after parts.series put them under one
 //     show (series-merge.js, asMerged).
@@ -217,6 +220,18 @@ export function createStatsImport(host, parts) {
     const own = merged(row), videos = seen.get(own.titleId);
     return !!videos && (wholeTitle(row) || videos.has(C.videoOf(own)));
   };
+  /** (row) -> the year an import was watched in, or null, as the current viewer's library has it. */
+  const yearOf = (viewer) => {
+    const current = host.viewers().current(), own = host.stremio().on();
+    if (current?.id !== viewer || (own && !current.stremioId)) return () => null;
+    const library = host.viewerLibrary().raw(own ? current.stremioId : undefined), year = (ms) => new Date(ms).getFullYear();
+    return (row) => {
+      const item = library.get(row.titleId), played = Date.parse(item?.state?.lastWatched), added = Date.parse(item?._ctime);
+      if (!(played > 0)) return null;
+      const last = year(Math.min(played, row.editedAt)); // (played again since: not what was imported)
+      return row.type === "movie" || (added > 0 && year(added) === last) ? last : null;
+    };
+  };
   const seenOf = (lines) => {
     const seen = new Map();
     for (const row of lines.map(merged)) seen.set(row.titleId, (seen.get(row.titleId) || new Set()).add(C.videoOf(row)));
@@ -277,8 +292,14 @@ export function createStatsImport(host, parts) {
       const lines = (rows || await parts.store.lines(viewer)).filter(live), seen = seenOf(lines.filter((row) => row.source === "vera"));
       if (await parts.sync.marker(viewer, C.MARKERS.REMOVED)) return { counted: [], covered: [] };
       const imports = lines.filter((row) => row.source === "estimated"), open = imports.filter((row) => !isCovered(row, seen)), less = twice(open);
-      const counted = new Set(open.filter((row) => !less.has(row)));
-      return { counted: [...counted], covered: imports.filter((row) => !counted.has(row)) };
+      const counted = new Set(open.filter((row) => !less.has(row))), titles = new Set([...counted].map((row) => row.titleId));
+      const again = twice(imports), year = imports.length ? yearOf(viewer) : null;
+      const once = (row) => counted.has(row) || (isCovered(row, seen) && !again.has(row) && !(wholeTitle(row) && titles.has(row.titleId)));
+      const dated = (row) => {
+        const own = once(row) ? year(row) : null;
+        return own === null ? row : { ...row, years: { [own]: row.seconds } };
+      };
+      return { counted: [...counted].map(dated), covered: imports.filter((row) => !counted.has(row)).map(dated) };
     },
     async remove(viewer) {
       const mine = era, alive = () => era === mine;

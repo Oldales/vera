@@ -26499,16 +26499,15 @@ function veraLogText(kind, code, details) {
 //     story        the year whose December story is ready, on that year's page and on this year's. It can have fewer than ten
 //                  slides, and how many isn't known here: the card doesn't say a number
 //     totals       { seconds, estimatedSeconds?, films, episodes, streak?, longestStreak }. films and episodes: the counts of
-//                  topTitles added up. seconds: the lines and the old days, and in "all" what the imports add to them:
-//                  that is estimatedSeconds. An old title is never added, the old days have its time. So once there are old
+//                  topTitles added up. seconds: the lines and the old days, and what the imports of that year, in
+//                  "all" every one, add to them: that is estimatedSeconds. An old title is never added, the old days have its time. So once there are old
 //                  days, topTitles and habits don't add up to seconds.
 //                  streak, in days, not on a finished year: up to today, or yesterday while today has nothing, also over New
 //                  Year. longestStreak: within the year, and never less than streak. A day counts from 60 s, an old one too
 //     chart        { days: [{ day, seconds, before }] }, the last 30, oldest first; before: the same date a year earlier.
 //                  A finished year: { months: [12 numbers] }. Lines and old days
 //     topTitles    [{ ...title, count, seconds, estimated? }], all of them, most seconds first. seconds: its lines and
-//                  what its old total has of that year, in "all" the longer of its import and its old total (WatchDiarySpec,
-//                  beforeDiary). Everything below that
+//                  the longer of its import and its old total, both of that year only (WatchDiarySpec, beforeDiary). Everything below that
 //                  is only an id is in here, so the page takes its name from here and leaves out an id that isn't
 //     liked        [title], newest first: the last opinion given that year is a like. A title doesn't need a line for it
 //     people       { actors, directors }: [{ name, seconds, titles: [id], estimated? }], three each, those with the most
@@ -26526,8 +26525,8 @@ function veraLogText(kind, code, details) {
 //                  the year of its last line (last: that line's day). seconds: of that line only. watched: how many different
 //                  episodes were finished, in any year, the imports too, so one seen three times is one, and no specials.
 //                  aired: as in summary.js
-//     Imports count in "all" only, old titles also in the years they were watched in, and both only in topTitles, people,
-//     genres and decades (and imports in dropped's watched). Never in the chart, a streak or habits.
+//     Imports and old titles count in "all" and in the year they were watched in, when it is known, and only in totals,
+//     topTitles, people, genres and decades (and imports in dropped's watched). Never in the chart, a streak or habits.
 //   statsHistory({ before? })              before: next of the answer above it. HISTORY_ROWS rows at a time
 //     { ...state, rows, days, next }, and without before also { watches, since, imported, hidden }
 //     rows         [{ ...title, day, seconds, opinion?, rating, lines }], one per title and day, newest day first, in a day the
@@ -30391,6 +30390,9 @@ function createSeriesMergeClient(host, parts) {
 //     covered the others. Two devices, or two viewers that are one now, can have chosen differently for one series: the form with
 //     more time counts then, and the episodes of two that are the same (WatchDiarySpec, one_form and longer_form_counts).
 //     Both empty: nothing imported, or removed, also when another device's lines are still coming in.
+//     Of both, years { 2026: seconds } when the library says in which year it was watched: a film's last play, and a series only
+//     when it was added and last played in one year (WatchDiarySpec, one_year_holds_all). Read each time, never stored. Without
+//     it an import counts in All time only. Of a title that was imported twice only one form has it.
 //     A line covers an import of its title when both have the same
 //     video (veraDiaryContract.videoOf), or the import has no videoId and no episode, after parts.series put them under one
 //     show (series-merge.js, asMerged).
@@ -30583,6 +30585,18 @@ function createStatsImport(host, parts) {
     const own = merged(row), videos = seen.get(own.titleId);
     return !!videos && (wholeTitle(row) || videos.has(C.videoOf(own)));
   };
+  /** (row) -> the year an import was watched in, or null, as the current viewer's library has it. */
+  const yearOf = (viewer) => {
+    const current = host.viewers().current(), own = host.stremio().on();
+    if (current?.id !== viewer || (own && !current.stremioId)) return () => null;
+    const library = host.viewerLibrary().raw(own ? current.stremioId : undefined), year = (ms) => new Date(ms).getFullYear();
+    return (row) => {
+      const item = library.get(row.titleId), played = Date.parse(item?.state?.lastWatched), added = Date.parse(item?._ctime);
+      if (!(played > 0)) return null;
+      const last = year(Math.min(played, row.editedAt)); // (played again since: not what was imported)
+      return row.type === "movie" || (added > 0 && year(added) === last) ? last : null;
+    };
+  };
   const seenOf = (lines) => {
     const seen = new Map();
     for (const row of lines.map(merged)) seen.set(row.titleId, (seen.get(row.titleId) || new Set()).add(C.videoOf(row)));
@@ -30643,8 +30657,14 @@ function createStatsImport(host, parts) {
       const lines = (rows || await parts.store.lines(viewer)).filter(live), seen = seenOf(lines.filter((row) => row.source === "vera"));
       if (await parts.sync.marker(viewer, C.MARKERS.REMOVED)) return { counted: [], covered: [] };
       const imports = lines.filter((row) => row.source === "estimated"), open = imports.filter((row) => !isCovered(row, seen)), less = twice(open);
-      const counted = new Set(open.filter((row) => !less.has(row)));
-      return { counted: [...counted], covered: imports.filter((row) => !counted.has(row)) };
+      const counted = new Set(open.filter((row) => !less.has(row))), titles = new Set([...counted].map((row) => row.titleId));
+      const again = twice(imports), year = imports.length ? yearOf(viewer) : null;
+      const once = (row) => counted.has(row) || (isCovered(row, seen) && !again.has(row) && !(wholeTitle(row) && titles.has(row.titleId)));
+      const dated = (row) => {
+        const own = once(row) ? year(row) : null;
+        return own === null ? row : { ...row, years: { [own]: row.seconds } };
+      };
+      return { counted: [...counted].map(dated), covered: imports.filter((row) => !counted.has(row)).map(dated) };
     },
     async remove(viewer) {
       const mine = era, alive = () => era === mine;
@@ -30949,9 +30969,10 @@ function createStatsLists(host, _parts) {
 //   legacy       [line], the old titles (legacyLines in import.js): one line for each title, with its seconds, not finished, and
 //                years { 2026: seconds } when it is known: a year's page has those of that year.
 //                Kept apart from imports because they never add to a total: legacyDays has their time
-//   imports      [line], the imported ones that no "vera" line covers (imported in import.js). Each is one film or episode
-//   covered      [line], the imported ones that a "vera" line does cover. Only dropped and the labels look at them: they add
-//                no time and no count anywhere
+//   imports      [line], the imported ones that no "vera" line covers (imported in import.js). Each is one film or episode, with
+//                years like an old title's when the library says when: a year's page counts those
+//   covered      [line], the imported ones that a "vera" line does cover, with years too. In "all" only dropped and the labels
+//                look at them. A year counts one when its line is of another year, so a film played again stays where it was
 //   opinions     [{ id, type, name, opinion, opinionAt, adult }] of the titles' own rows and of lines, clears too, filtered
 //                alike: adult is the class of the row it is on. So one opinion is mostly in here twice, with one opinionAt
 //   aired        { showId: episodes that came out at least DROPPED_MS ago }, no specials, of a merged show all of them. A show
@@ -31134,7 +31155,7 @@ const veraStatsCount = (() => {
   const byTime = (a, b) => b.seconds - a.seconds || text(a.name, b.name);
 
   const count = (input) => {
-    const { lines, legacyDays, imports, legacy, opinions, now, year, weekStart } = input;
+    const { lines, legacyDays, imports, covered, legacy, opinions, now, year, weekStart } = input;
     const today = dayOf(now), thisYear = yearOf(today), all = year === "all", goesOn = all || year === thisYear;
     const inYear = (day) => all || yearOf(day) === year;
     const label = labels(input), title = (id) => ({ id, type: label(id).type, name: label(id).name });
@@ -31146,8 +31167,11 @@ const veraStatsCount = (() => {
     }
     const daysKnown = [...new Set([...everyDay.keys(), ...lines.map((line) => line.day)])].sort();
     const days = new Map([...everyDay].filter(([day]) => inYear(day)).sort(([a], [b]) => text(a, b)));
-    const old = all ? legacy : legacy.filter((row) => row.years?.[year] > 0).map((row) => ({ ...row, seconds: row.years[year] }));
-    const { titles, estimated } = topTitles(mine, all ? imports : [], old, title);
+    const thatYear = (rows) => rows.filter((row) => row.years?.[year] > 0).map((row) => ({ ...row, seconds: row.years[year] }));
+    const own = new Set(mine.flatMap((line) => [line.titleId, JSON.stringify([line.titleId, videoOf(line)])]));
+    const without = (row) => !own.has(row.videoId || row.episode != null ? JSON.stringify([row.titleId, videoOf(row)]) : row.titleId);
+    const { titles, estimated } = all ? topTitles(mine, imports, legacy, title)
+      : topTitles(mine, thatYear([...imports, ...covered.filter(without)]), thatYear(legacy), title);
     const [films, shows] = [titles.filter(isFilm), titles.filter((top) => !isFilm(top))];
 
     const runs = runsOf(days), current = runsOf(everyDay).find((run) => run.includes(dayNumber(today)) || run.at(-1) === dayNumber(today) - 1);
@@ -31245,8 +31269,8 @@ function createStatsHistory(_host, _parts) {
 // createStatsStory(host, parts)
 //   build(input, year) -> { year, ready, titles, plays, slides } | null     as statsStory in contract.js; input as in summary.js
 //     ready: at least STORY_MIN_WATCHES that year and today is between STORY_FROM and STORY_TO.
-//     Its numbers are those of createStatsSummary's build for that year, without the old titles: the slides are made of plays,
-//     and those have none.
+//     Its numbers are those of createStatsSummary's build for that year, without what is from before the diary: the slides
+//     are made of plays, and that has none.
 function createStatsStory(_host, _parts) {
   const { dayOf, byTitle, newest, inTime, groupBy, count } = veraStatsCount;
   const { STORY_MIN_WATCHES, STORY_FROM, STORY_TO } = veraDiaryContract.NUMBERS;
@@ -31307,9 +31331,12 @@ function createStatsStory(_host, _parts) {
     ];
   };
 
+  const undated = (rows) => rows.map((row) => ({ ...row, years: null }));
+
   return {
-    build(input, year) {
-      const today = dayOf(input.now), { model, extra } = count({ ...input, legacy: input.legacy.map((row) => ({ ...row, years: null })), year }), { topTitles, totals, people, genres } = model;
+    build(given, year) {
+      const input = { ...given, legacy: undated(given.legacy), imports: undated(given.imports), covered: undated(given.covered) };
+      const today = dayOf(input.now), { model, extra } = count({ ...input, year }), { topTitles, totals, people, genres } = model;
       const ready = extra.lines.length >= STORY_MIN_WATCHES && today >= `${year}-${STORY_FROM}` && today <= `${year + 1}-${STORY_TO}`;
       if (!ready) return { year, ready, titles: [], plays: [], slides: [] };
       const lines = [...extra.lines].sort(inTime), films = lines.filter((line) => line.type === "movie" && line.finished), [top] = topTitles;

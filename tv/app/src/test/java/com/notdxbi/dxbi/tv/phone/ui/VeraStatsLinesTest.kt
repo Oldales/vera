@@ -70,6 +70,8 @@ class VeraStatsLinesTest {
         assertEquals("5 titles · about 13h\u00A050m", StatsWords.person(all.directors[1]))
         val old = page("2025")
         assertEquals(listOf("That's 1 day and 6 hours of watching", "Counted from 18 October 2025, when Vera started"), StatsWords.totalLines(old))
+        // (what came before Vera in that year is in it too: it isn't only counted from there)
+        assertEquals(listOf("That's 1 day and 6 hours of watching", "Includes about 10h from before Vera, estimated"), StatsWords.totalLines(old.copy(estimatedSeconds = 36_000)))
         assertEquals(listOf("6", "23", "2 days"), StatsWords.tiles(old).map { it.first })
         assertEquals(10, StatsBars.highest(old.months))
         assertTrue(old.days.isEmpty())
@@ -93,7 +95,7 @@ class VeraStatsLinesTest {
         assertEquals("Delete all 3 from history", StatsWords.deleteAll(horses))
         assertEquals("Slow Horses episode 4 deleted from history", StatsWords.deleted(horses, horses.lines[0]))
         assertEquals("Heat deleted from history", StatsWords.deleted(row("Heat", "2026-12-20"), null))
-        assertEquals("Vera also added 5 titles from your Stremio library, about 130h. The times are estimates and only count in All time.", StatsWords.beforeVera(history))
+        assertEquals("Vera also added 5 titles from your Stremio library, about 130h. The times are estimates. What your library can't place in a year only counts in All time.", StatsWords.beforeVera(history))
         assertEquals(
             "Everything Vera has counted for this profile is deleted on all your devices: 159 watches since 18 October 2025, your likes and dislikes in History, and the titles from before Vera.",
             StatsWords.deleteEverything(history),
