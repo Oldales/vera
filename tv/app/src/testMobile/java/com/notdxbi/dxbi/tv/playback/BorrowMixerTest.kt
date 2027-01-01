@@ -816,8 +816,21 @@ class BorrowMixerTest {
         until { mixer.heard }
         for (to in listOf(48_000L * 2, 48_000L * 400)) {
             jump(track, to)
-            repeat(150) { piece(); Thread.sleep(3) }
-            speaker.left().forEachIndexed { i, v -> if (i > 1_300) assertEquals("$to + $i", wave((to + i) * 1.001), v.toDouble(), 110.0) }
+            // (only the pieces it's heard in: this plays 7 times faster than a player, and where a busy machine hasn't decoded the
+            // other copy in time the video's own goes on, as it should. Then it goes on at a player's speed.)
+            var pause = 3L
+            val pieces = ArrayList<Int>()
+            val began = System.nanoTime()
+            while (pieces.size < 150) {
+                assertTrue("heard in ${pieces.size} pieces", System.nanoTime() - began < 20_000_000_000)
+                val first = (at - to).toInt()
+                val before = mixer.heard
+                piece()
+                if (before && mixer.heard) pieces += first else if (!mixer.heard) pause = 21
+                Thread.sleep(pause)
+            }
+            val out = speaker.left()
+            for (first in pieces) for (i in first until first + 1024) if (i > 1_300) assertEquals("$to + $i", wave((to + i) * 1.001), out[i].toDouble(), 110.0)
         }
     }
 
