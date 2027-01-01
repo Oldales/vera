@@ -331,10 +331,10 @@ class BorrowOffsetTest {
     // ---- Whose it is
 
     private val stored = HashMap<String, String>()
-    private fun prefs(viewer: String = "a") = VeraPlayerPrefs(object : ContextWrapper(null) {
+    private fun prefs(viewer: String = "a", title: String = "tt1") = VeraPlayerPrefs(object : ContextWrapper(null) {
         override fun getApplicationContext(): Context = this
         override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = Kept(stored)
-    }, viewer, "tt1")
+    }, viewer, title)
     private fun timing(viewer: String = "a", video: String = "tt1:1:1", allowed: () -> Boolean = { true }) = BorrowTiming(prefs(viewer), video, allowed)
     private val spanish = BorrowLanguage("Spanish", "spa")
     private val latin = BorrowLanguage("Spanish", "spa", "419")
@@ -355,6 +355,16 @@ class BorrowOffsetTest {
         // Reset forgets it
         timing().run { plays(track(files = files).apply { move(begin(spanish, files) * 1000) }, spanish); reset(); assertEquals(0L, laterMs) }
         assertTrue(stored.toString(), stored.isEmpty())
+    }
+
+    /** Only for what's got ready early: a title's own pick stays its own */
+    @Test fun theLanguagePickedLastIsOneForEverythingTheyWatch() {
+        VeraTrackPrefsAdapter(prefs()).saveAudio("spa")
+        VeraTrackPrefsAdapter(prefs()).saveAudio(null)
+        val another = prefs(title = "tt2")
+        assertEquals("spa", another.lastAudio)
+        assertNull(another.audioLanguage)
+        assertNull("another viewer", prefs(viewer = "b").lastAudio)
     }
 
     @Test fun itGoesWithSignOut() {

@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Another language's sound is ready sooner (Android phone and tablet):** on Wi-Fi, Vera gets the language you're likely to want ready while you watch, now also when it has to listen longer
+  to know whether that copy fits. So a tap brings it on in about a second. Which language that is now counts the one you picked last, whatever you watched. Nothing shows or plays until you tap, and it
+  reads 300 MB a film at most. A tap nobody saw coming is quicker too: both files are read at once, and a copy that only needs a shift doesn't wait until Vera has checked whether it was cut
+  (35 to 19 s and 14.5 to 12.6 s for two test films in the emulator) (`BorrowedAudio.early`, `BorrowListen.asksPieces`, `BorrowCompare.begun`, `VeraPlayerPrefs.lastAudio`, `BorrowMixSpec.lean` section 7,
+  `BorrowSyncSpec.lean` section 6).
 - **The billboard is yours without a TMDB key (all apps):** Home's billboard only followed the viewer when a TMDB key was set. Its new films and shows now
   come from Vera's own catalog: three lists made once a day (films you can already stream, series, anime), or the live catalog where those can't be used. TMDB is
   only asked with a key, and only when the catalog has fewer than six. Profiles for children keep the plain billboard

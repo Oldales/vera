@@ -49,6 +49,8 @@ object BorrowMixRules {
     const val DRIFT_MS = 200
     const val EARLY_PLAYED_MS = 15_000L
     const val EARLY_AHEAD_MS = 30_000L
+    /** What getting it ready may read of both files, when it takes listening to tell whether it fits */
+    const val EARLY_BYTES = 300L shl 20
     /** A sound that isn't heard goes on loading for this long */
     const val WARM_MS = 60_000L
     const val WARM_MOBILE_MS = 10_000L
@@ -90,6 +92,10 @@ object BorrowMixRules {
             val code = VeraSubtitleStart.spoken(want)
             if (code.isEmpty()) null else others.firstOrNull { VeraSubtitleStart.spoken(it.code) == code }
         }
+
+    /** Whether the early look goes on listening to a copy that it couldn't tell. [allowed]: it's still this viewer's, [asked]: they picked it by now, which takes over
+     *  what's known. [spent]: [EARLY_BYTES] were read. */
+    fun worksOn(free: Boolean, allowed: Boolean, asked: Boolean, spent: Boolean): Boolean = free && allowed && !asked && !spent
 
     /** What's got ready early goes on loading. [asked]: the viewer wants it by now. */
     fun goesOn(free: Boolean, asked: Boolean): Boolean = free || asked

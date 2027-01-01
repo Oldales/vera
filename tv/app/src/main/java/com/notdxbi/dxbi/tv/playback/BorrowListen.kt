@@ -21,7 +21,10 @@ class BorrowListen(private val videoMs: Long, private val pieceMs: Long, private
     @Volatile var looked = 0
         private set
 
-    private fun third(place: Long) = (place * 3 / videoMs.coerceAtLeast(1)).toInt().coerceIn(0, 2)
+    /** Where something was found so far */
+    @Synchronized fun found(): Map<Long, Long> = TreeMap(hits)
+
+    private fun third(place: Long) = third(place, videoMs)
     private fun near(a: Long, b: Long) = abs(a - b) <= BorrowFitRules.SAME_MS
 
     /** `counted` in the proof, with [k] thousandths of another speed taken off */
@@ -34,7 +37,7 @@ class BorrowListen(private val videoMs: Long, private val pieceMs: Long, private
     private fun alike(of: Map<Long, Long>) = of.values.max() - of.values.min() <= BorrowFitRules.SAME_MS
 
     /** null: more places have to be looked at */
-    fun verdict(free: Boolean): BorrowFit? {
+    @Synchronized fun verdict(free: Boolean): BorrowFit? {
         val sure = counted()
         if (covers(sure)) return if (alike(sure)) BorrowFit.Fits(sure.values.sorted()[sure.size / 2]) else BorrowFit.Moves
         for (k in SPEEDS) counted(k).let { if (it.size >= SPEED_PLACES && covers(it) && alike(it)) return BorrowFit.Moves }
@@ -44,10 +47,10 @@ class BorrowListen(private val videoMs: Long, private val pieceMs: Long, private
     }
 
     /** What it's played by when the viewer doesn't want to wait */
-    fun guess(): Long? = (counted().values.ifEmpty { hits.values }).sorted().let { it.getOrNull((it.size - 1) / 2) }
+    @Synchronized fun guess(): Long? = (counted().values.ifEmpty { hits.values }).sorted().let { it.getOrNull((it.size - 1) / 2) }
 
     /** What was found, as [BorrowPieces] begins with it */
-    fun places(fit: BorrowFit): Map<Long, Long> = when (fit) {
+    @Synchronized fun places(fit: BorrowFit): Map<Long, Long> = when (fit) {
         is BorrowFit.Fits -> counted().mapValues { fit.offMs }
         else -> SPEEDS.firstOrNull { k -> counted(k).let { it.size >= SPEED_PLACES && covers(it) && alike(it) } }?.takeIf { !covers(counted()) }
             ?.let { k -> hits.filterKeys(counted(k)::containsKey) } ?: counted()
@@ -66,27 +69,38 @@ class BorrowListen(private val videoMs: Long, private val pieceMs: Long, private
 
     /** One more place. false: it was cut short, and that place is still to be looked at. Throws what reading throws. */
     fun step(ask: BorrowAsk, stop: () -> Boolean): Boolean {
-        val place = next() ?: return false
-        val sure = counted().keys.any { third(it) == third(place) }
-        val around = guess()
+        // (locked only where it reads or changes what's known: a look can take seconds, and the main thread asks for the [verdict] meanwhile)
+        val (place, sure, around) = synchronized(this) {
+            val next = next() ?: return false
+            Triple(next, counted().keys.any { third(it) == third(next) }, guess())
+        }
         var look = if (around != null) ask.look(place, pieceMs, BorrowFitRules.NARROW_MS, around) else null
         // (what was found in one place alone can have been chance, and a copy that was cut has another shift in this part)
         if (look?.offMs == null && !sure && !stop()) look = ask.look(place, pieceMs, BorrowFitRules.WIDE_MS, 0)
-        if (stop()) return false
-        asked += place
-        looked++
-        if (look?.heard == false) deaf = true
-        look?.offMs?.let { hits[place] = it }
+        synchronized(this) {
+            if (stop()) return false
+            asked += place
+            looked++
+            if (look?.heard == false) deaf = true
+            look?.offMs?.let { hits[place] = it }
+        }
         return true
     }
 
     /** The viewer wants it tried once more: at other places */
-    fun again() {
+    @Synchronized fun again() {
         round++
         looked = 0
     }
 
     companion object {
+        fun third(place: Long, videoMs: Long) = (place * 3 / videoMs.coerceAtLeast(1)).toInt().coerceIn(0, 2)
+
+        /** Whether a copy is in pieces takes dozens of looks to find out, and nothing else is found meanwhile. So it's only asked once two places disagree, or when
+         *  listening [ended] without an answer. [tried]: it was, for this copy. (`asksPieces` in the proof) */
+        fun asksPieces(found: Map<Long, Long>, tried: Boolean, ended: Boolean): Boolean =
+            !tried && found.isNotEmpty() && (found.values.max() - found.values.min() > BorrowFitRules.SAME_MS || ended)
+
         /** Which copy *Play anyway* is for: one that was found to be something else isn't offered, whichever was first, and one that's cut only
          *  when there's no other (`offers` in the proof) */
         fun offers(fits: List<BorrowFit?>): Int? =

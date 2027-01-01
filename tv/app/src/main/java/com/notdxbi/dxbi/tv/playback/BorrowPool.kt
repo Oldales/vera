@@ -57,15 +57,30 @@ internal class BorrowSpare(
     /** True when the spare must be read sequentially (single-piece host). */
     val sequentialOnly: Boolean = false,
 ) {
-    /** What comparing it with the video came to ([BorrowCompare]) */
+    /** What comparing it with the video came to ([BorrowCompare]). The same two files have one, however often they're opened. */
+    var known = BorrowKnown()
+    var fit get() = known.fit; set(v) { known.fit = v }
+    var pieces get() = known.pieces; set(v) { known.pieces = v }
+    var hits get() = known.hits; set(v) { known.hits = v }
+    var listen get() = known.listen; set(v) { known.listen = v }
+    var apart get() = known.apart; set(v) { known.apart = v }
+    var anyway get() = known.anyway; set(v) { known.anyway = v }
+}
+
+/** What's known of how a copy's sound goes with the video. Nothing of its file, link or index. */
+internal class BorrowKnown {
     var fit: BorrowFit? = null
     /** What's known of where it fits, and can be found out further ([BorrowCompare.more]) */
     var pieces: BorrowPieces? = null
     /** Where it was found, by place, when that wasn't enough to tell, and what listening on makes of it ([BorrowCompare.listen]) */
     var hits: Map<Long, Long> = emptyMap()
     var listen: BorrowListen? = null
+    /** It was asked whether it's in pieces ([BorrowListen.asksPieces]) */
+    var apart = false
     /** The viewer has it played although it can't be told whether it fits */
     var anyway = false
+    /** How much is compared at a place: it goes by both files' sounds, and the video's can be closed by the time it's asked for again */
+    var pieceMs: Long? = null
 }
 
 internal class BorrowOpenOutcome(

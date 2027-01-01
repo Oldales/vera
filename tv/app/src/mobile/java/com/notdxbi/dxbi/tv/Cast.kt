@@ -1219,7 +1219,7 @@ object Cast : CastActions {
         if (!run.chooseAudio(id)) return
         // (for its next episode too, as in the phone's player)
         val language = run.state.extras.audio.firstOrNull { it.id == id }?.language ?: return
-        video?.let { prefsOf(app, it).audioLanguage = language }
+        video?.let { prefsOf(app, it).apply { audioLanguage = language; lastAudio = language } }
     }
 
     /** The same episode from another stream, at the same place. After a failure nothing is on the TV any more: then it's asked again. */

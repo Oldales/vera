@@ -953,6 +953,9 @@ class BorrowMixerTest {
         assertFalse(early(free = false) || early(low = true) || early(playing = false) || early(played = 14_999) || early(ahead = 29_999) || early(done = true) || early(busy = true))
         assertTrue(BorrowMixRules.goesOn(free = true, asked = false) && BorrowMixRules.goesOn(free = false, asked = true))
         assertFalse("Wi-Fi went while it loaded", BorrowMixRules.goesOn(free = false, asked = false))
+        fun works(free: Boolean = true, allowed: Boolean = true, asked: Boolean = false, spent: Boolean = false) = BorrowMixRules.worksOn(free, allowed, asked, spent)
+        assertTrue("it listens on to one that couldn't be told", works())
+        assertFalse(works(free = false) || works(allowed = false) || works(asked = true) || works(spent = true))
         assertTrue(BorrowMixRules.warm(true, 59_999) && !BorrowMixRules.warm(true, 60_000) && !BorrowMixRules.warm(false, 10_000))
     }
 
