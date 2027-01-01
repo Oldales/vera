@@ -164,6 +164,8 @@ jobs:
           name: android-screens-part-${{ matrix.part }}
           path: ${{ runner.temp }}/pictures
           if-no-files-found: ignore
+          # (a part that runs again: the two would have one name, and "together" may take the failed one)
+          overwrite: true
           retention-days: 7
 
   together:
@@ -184,6 +186,7 @@ jobs:
         with:
           name: android-screens
           path: ${{ runner.temp }}/pictures
+          overwrite: true
           retention-days: 14
 
   # (also when a screen couldn't be opened: the page then names it, and the others are still current. Not when a part of
