@@ -137,7 +137,8 @@ function createDesktopTitle(assets) {
                 const meta = model.readyMeta(state);
                 if (!meta || !meta.name || (type === "series" && !meta.videos?.some(v => v.season != null))) return;
                 const lib = state.libraryItem;
-                const signature = JSON.stringify([meta.inLibrary, meta.watched, lib?.removed, lib?.temp, lib?.state, meta.videos?.map(v => [v.id, v.watched, v.progress])]);
+                const signature = JSON.stringify([meta.inLibrary, meta.watched, lib?.removed, lib?.temp, lib?.state, meta.videos?.map(v => [v.id, v.watched, v.progress, v.upcoming]),
+                    new Date().toISOString().slice(0, 10)]);
                 if (signature === lastState) return;
                 const first = !snap;
                 snap = { type, id, meta, lib };

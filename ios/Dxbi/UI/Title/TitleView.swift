@@ -566,7 +566,7 @@ struct TitleView: View {
                 guard !Task.isCancelled else { return }
                 found = Kept(page: page, value: Dictionary(answer.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }))
             }
-            .task(id: "\(pageKey)-\(aboutKnown)-\(current?.items.count ?? -1)-\(current?.settled ?? false)") {
+            .task(id: "\(pageKey)-\(aboutKnown)-\(releaseKey)") {
                 guard ref.type == "movie", let about else { return }
                 let page = pageKey
                 let answer = await VeraShared.shared.releaseBadge(about, streams: current?.items, settled: current?.settled ?? false)
@@ -1387,19 +1387,25 @@ struct TitleView: View {
         kept != nil || resuming || finished || title.watched || saved(nextVideo?.id)?.state == .done
             || playable?.videos.contains { $0.watched || ($0.progress ?? 0) > 0 } == true
     }
+    /** The release and the streams as they are now: what's in them, not only how many, since both can change in place */
+    private var releaseKey: Int {
+        var facts = Hasher()
+        for key in ["status", "theatricalDate", "onlineDate"] { facts.combine(about?.release?.text(key)) }
+        facts.combine(about?.release?.bool("theatricalConfirmed"))
+        for s in current?.items ?? [] { facts.combine(s.source); facts.combine(s.clip); facts.combine(s.pending) }
+        facts.combine(current == nil)
+        facts.combine(current?.settled)
+        facts.combine(Int(Date().timeIntervalSince1970 / 86_400))
+        return facts.finalize()
+    }
     private var comingKey: String {
         let d = playable
-        // (what's in them, not only how many: a date can move, and a stream's details come later)
         var facts = Hasher()
         for v in d?.videos ?? [] { facts.combine(v.season); facts.combine(v.released); facts.combine(v.upcoming) }
-        for s in current?.items ?? [] { facts.combine(s.source); facts.combine(s.clip); facts.combine(s.pending) }
         facts.combine(d?.title?.year)
         facts.combine(about?.status)
         facts.combine(about?.released)
-        for key in ["status", "theatricalDate", "onlineDate"] { facts.combine(about?.release?.text(key)) }
-        facts.combine(about?.release?.bool("theatricalConfirmed"))
-        let found = "\(facts.finalize())-\(current == nil)-\(current?.settled ?? false)"
-        return "\(pageKey)-\(started)-\(d?.videos.count ?? -1)-\(d?.status ?? fitting?.status ?? "")-\(d?.released ?? "")-\(about != nil)-\(found)"
+        return "\(pageKey)-\(started)-\(d?.videos.count ?? -1)-\(d?.status ?? fitting?.status ?? "")-\(d?.released ?? "")-\(about != nil)-\(facts.finalize())-\(releaseKey)"
     }
 
     private var resuming: Bool {

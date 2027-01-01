@@ -323,11 +323,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       signature(meta, lib) {
         const st = (lib && lib.state) || {};
         const vids = videosOf(meta);
-        let s = `${meta.id || ""}\x1f${meta.name || ""}\x1f${meta.logo || ""}\x1f${meta.background || ""}\x1f${vids.length}`;
+        let s = `${meta.id || ""}\x1f${meta.name || ""}\x1f${meta.logo || ""}\x1f${meta.background || ""}\x1f${vids.length}\x1f${new Date().toISOString().slice(0, 10)}`;
         if (lib) s += `\x1f${lib.removed ? 1 : 0},${lib.temp ? 1 : 0},${st.video_id || ""},${st.timeOffset || 0},${st.duration || 0},${st.timesWatched || 0},${st.flaggedWatched || 0},${st.watched || ""}`;
         for (let i = 0; i < vids.length; i++) {
           const v = vids[i];
-          s += `|${v && v.watched ? 1 : 0},${Math.ceil(Number(v && v.progress) || 0)}`;
+          s += `|${v && v.watched ? 1 : 0}${v && v.upcoming ? 1 : 0},${Math.ceil(Number(v && v.progress) || 0)}`;
         }
         return s;
       },

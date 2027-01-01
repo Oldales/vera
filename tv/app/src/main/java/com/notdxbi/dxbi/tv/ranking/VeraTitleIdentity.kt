@@ -107,10 +107,13 @@ object VeraTitleIdentity {
 
     /**
      * Every addon has answered [id] and there's nothing for ARM to choose: one answered for the id itself, or all name
-     * the same number in an anime database. A shared IMDb id alone isn't enough, the wrong show can carry it.
+     * the same number in an anime database. A shared IMDb id alone isn't enough, the wrong show can carry it. With no
+     * anime number in any of them ARM has nothing to compare.
      */
     fun agreed(answers: List<JSONObject>, id: String): Boolean {
         if (answers.size < 2 || answers.any { direct(it, id) }) return true
+        val asked = id.substringBefore(':') to id.substringAfter(':')
+        if (answers.all { a -> ids(a).all { (base, number) -> base !in LISTS || base to number == asked } }) return true
         val first = ids(answers[0]).filterKeys { it in LISTS && it != id.substringBefore(':') }
         return answers.drop(1).all { a -> same(answers[0], a) && ids(a).any { (base, number) -> first[base] == number } }
     }
@@ -120,6 +123,9 @@ object VeraTitleIdentity {
         if (list != null && answers.none { direct(it, id) }) {
             val listed = answers.firstOrNull { listed(it, list, id) }
             if (listed != null) return answers.indices.filter { listed(answers[it], list, id) || same(listed, answers[it]) && !against(ids(answers[it]), list) }
+            // (ARM contradicts it: not while another may be right. When it's all there is, it stays: ARM can be wrong too)
+            val rest = answers.indices.filter { !against(ids(answers[it]), list) }
+            if (rest.isNotEmpty() && rest.size < answers.size) return usable(rest.map { answers[it] }, id).map { rest[it] }
         }
         val first = answers.indexOfFirst { direct(it, id) }
         val sure = answers.getOrNull(if (first >= 0) first else 0) ?: return emptyList()

@@ -400,7 +400,8 @@ internal fun VeraFilmPage(
     }
     LaunchedEffect(releaseBadge) { onReleaseBadge(releaseBadge) }
     val savedCopy = download.item?.done == true
-    val coming = remember(details, about?.release, about?.released, about?.status, streamState, ready, finished, isResuming, knownContinue, savedCopy) {
+    val today = VeraTitleMetadata.todayIsoUtc()
+    val coming = remember(today, details, about?.release, about?.released, about?.status, streamState, ready, finished, isResuming, knownContinue, savedCopy) {
         if (!ready || details == null) null
         else VeraTitleMetadata.comingWhen(
             type = title.type,

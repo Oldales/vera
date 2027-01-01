@@ -123,6 +123,34 @@ structure Known where
 def listed (k : Known) (a : Answer) : Bool :=
   (a.ids.any fun p => p.1 != k.asked && k.ids.contains p) && !clash ⟨false, k.ids⟩ a
 
+/-- With none listed: those ARM doesn't contradict, and all of them when it contradicts every one. It can be wrong too, and
+    a page is better than none. -/
+def uncontested (k : Known) (l : List Answer) : List Answer :=
+  match l.filter fun a => !clash ⟨false, k.ids⟩ a with
+  | [] => l
+  | a :: rest => a :: rest
+
+theorem uncontested_nonempty (k : Known) (l : List Answer) (h : l ≠ []) : uncontested k l ≠ [] := by
+  unfold uncontested
+  split
+  · exact h
+  · simp
+
+/-- One that ARM contradicts never shows while another answer isn't contradicted. -/
+theorem contested_never_used (k : Known) (a b : Answer) (l : List Answer) (hb : b ∈ l)
+    (hk : clash ⟨false, k.ids⟩ b = false) (hc : clash ⟨false, k.ids⟩ a = true) : a ∉ usable (uncontested k l) := by
+  intro h
+  have hm := usable_sub _ _ h
+  unfold uncontested at hm
+  split at hm
+  · rename_i he
+    have : b ∈ l.filter fun a => !clash ⟨false, k.ids⟩ a := List.mem_filter.mpr ⟨hb, by simp [hk]⟩
+    rw [he] at this
+    simp at this
+  · rename_i he
+    rw [← he] at hm
+    simpa [hc] using (List.mem_filter.mp hm).2
+
 /-- The answers the page may use when ARM said `known` (its anime databases only). -/
 def usableBy (known : Option Known) (l : List Answer) : List Answer :=
   match known with
@@ -131,7 +159,7 @@ def usableBy (known : Option Known) (l : List Answer) : List Answer :=
     if l.any (·.direct) then usable l
     else match l.find? (listed k) with
       | some c => l.filter fun a => listed k a || (same c a && !clash ⟨false, k.ids⟩ a)
-      | none => usable l
+      | none => usable (uncontested k l)
 
 /-- An answer that needn't wait for the other addons. -/
 def sure (known : Option Known) (a : Answer) : Bool :=
@@ -145,6 +173,11 @@ def agreed (anime : Nat → Bool) (asked : Nat) : List Answer → Bool
 
 /-- Everyone has answered while ARM is still looking: only then the page needn't wait for it. -/
 def mayClose (anime : Nat → Bool) (asked : Nat) (l : List Answer) : Bool := l.any (·.direct) || agreed anime asked l
+
+/-- No answer has an anime number besides the one that was asked for (`pair`): then ARM isn't waited for either. -/
+def nothingToAsk (anime : Nat → Bool) (pair : Nat × Nat) (l : List Answer) : Bool :=
+  l.all fun a => a.ids.all fun p => !anime p.1 || p == pair
+
 
 /-- Closed without ARM and without a direct answer, every answer is used: none was dropped or chosen over another. -/
 theorem closed_early_drops_nobody (anime : Nat → Bool) (asked : Nat) (l : List Answer)
@@ -170,6 +203,48 @@ theorem closed_early_drops_nobody (anime : Nat → Bool) (asked : Nat) (l : List
     obtain ⟨p, hp, hq⟩ := List.any_eq_true.mp hs
     simp only [Bool.and_eq_true] at hq
     exact List.any_eq_true.mpr ⟨p, hp, hq.2⟩
+
+/-- What ARM says (anime numbers only, one a database, the asked one among them) would change nothing there. -/
+theorem nothing_to_ask_changes_nothing (anime : Nat → Bool) (k : Known) (n : Nat) (l : List Answer)
+    (ha : ∀ p ∈ k.ids, anime p.1 = true) (hone : ∀ p ∈ k.ids, p.1 = k.asked → p.2 = n)
+    (h : nothingToAsk anime (k.asked, n) l = true) : usableBy (some k) l = usable l := by
+  have key : ∀ a ∈ l, ∀ p ∈ a.ids, anime p.1 = true → p = (k.asked, n) := by
+    intro a hm p hp hx
+    have := List.all_eq_true.mp (List.all_eq_true.mp h a hm) p hp
+    simpa [hx] using this
+  have hc : ∀ a ∈ l, clash ⟨false, k.ids⟩ a = false := by
+    intro a hm
+    unfold clash
+    rw [List.any_eq_false]
+    intro p hp hany
+    obtain ⟨q, hq, hpq⟩ := List.any_eq_true.mp hany
+    simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hpq
+    have hq' := key a hm q hq (hpq.1 ▸ ha p hp)
+    have h1 : p.1 = k.asked := by rw [hpq.1, hq']
+    exact hpq.2 (by rw [hone p hp h1, hq'])
+  have hl : ∀ a ∈ l, listed k a = false := by
+    intro a hm
+    unfold listed
+    have : (a.ids.any fun p => p.1 != k.asked && k.ids.contains p) = false := by
+      rw [List.any_eq_false]
+      intro p hp hand
+      simp only [Bool.and_eq_true, bne_iff_ne, List.contains_iff_mem] at hand
+      have := key a hm p hp (ha p hand.2)
+      exact hand.1 (by rw [this])
+    simp only [this, Bool.false_and]
+  have hf : l.find? (listed k) = none := by
+    rw [List.find?_eq_none]
+    intro a hm
+    simp [hl a hm]
+  have hu : uncontested k l = l := by
+    have : (l.filter fun a => !clash ⟨false, k.ids⟩ a) = l := by
+      rw [List.filter_eq_self]
+      intro a hm
+      simp [hc a hm]
+    unfold uncontested
+    rw [this]
+    cases l <;> rfl
+  simp [usableBy, hf, hu]
 
 theorem silent_list_changes_nothing (l : List Answer) : usableBy none l = usable l := rfl
 
@@ -222,7 +297,7 @@ theorem usableBy_nonempty (k : Option Known) (l : List Answer) (h : l ≠ []) : 
     · simp only [hd, ite_true]; exact usable_nonempty l h
     · simp only [hd]
       cases hf : l.find? (listed k) with
-      | none => exact usable_nonempty l h
+      | none => simpa using usable_nonempty _ (uncontested_nonempty k l h)
       | some c =>
         intro he
         have hm : c ∈ l := List.mem_of_find?_eq_some hf
@@ -254,6 +329,9 @@ example : sure (some armPiece) beyblade = false := by decide
 example : sure (some armPiece) ⟨false, [(3, 67667), (2, 57557)]⟩ = false := by decide
 example : sure none onePieceKitsu = false := by decide
 example : usableBy (some armPiece) [beyblade, onePieceKitsu] = [onePieceKitsu] := by decide
+/-- Beyblade, and the right show by its IMDb id alone. Beyblade alone stays: there's nothing else to show. -/
+example : usableBy (some armPiece) [beyblade, ⟨false, [(0, 30476502)]⟩] = [⟨false, [(0, 30476502)]⟩] := by decide
+example : usableBy (some armPiece) [beyblade] = [beyblade] := by decide
 /-- A wrong number next to the right show's IMDb id. -/
 example : usableBy (some ⟨2, [(2, 57557), (1, 48322), (3, 171630)]⟩) [⟨false, [(1, 48322), (0, 5)]⟩, ⟨false, [(3, 999), (0, 5)]⟩]
     = [⟨false, [(1, 48322), (0, 5)]⟩] := by decide
