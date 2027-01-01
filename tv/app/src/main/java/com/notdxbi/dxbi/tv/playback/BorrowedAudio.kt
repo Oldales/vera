@@ -842,7 +842,8 @@ class BorrowedAudio(
             if (!aheadAsked) compare?.most = aheadMost
             try {
                 // (once they picked it no other copy is begun with here: the one that's compared is what they wait for, and the rest is theirs)
-                var round = look(language, byItself = true, left = { minOf(PRIME_MS, ALL_MS - (now() - began)) }, early = true, goesOn = ::worksEarly)
+                fun left() = if (aheadAsked) maxOf(LEAST_MS, PRIME_MS - (now() - began)) else minOf(PRIME_MS, ALL_MS - (now() - began))
+                var round = look(language, byItself = true, left = ::left, early = true, goesOn = ::worksEarly)
                 if (round.found == null) round = round.unsure?.let { hearEarly(it) } ?: return@launch
                 val found = round.found ?: return@launch
                 trying = null
@@ -943,8 +944,6 @@ class BorrowedAudio(
         val moving = ArrayList<BorrowSpare>()
         while (true) {
             val opened = next ?: break
-            // (they picked it while it was opened: comparing it is theirs, and not waited for twice)
-            if (!goesOn()) { opened.closeLink(); known = false; break }
             val index = opened.index()
             var made: BorrowTrack? = null
             val fit: BorrowFit

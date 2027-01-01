@@ -126,7 +126,7 @@ class BorrowPieces(
     }
 
     /** What's known, for other threads: whoever looks on changes the rest meanwhile */
-    private class View(val map: BorrowMap, val saved: String, val open: List<Pair<Long, Long>>, val places: Map<Long, Long>)
+    private class View(val map: BorrowMap, val saved: String, val open: List<Pair<Long, Long>>)
     @Volatile private var view = seen()
 
     private fun seen(): View {
@@ -136,7 +136,7 @@ class BorrowPieces(
             for ((a, b) in at.keys.zipWithNext()) if (between[a to b] == null) open += a to b
             if (!ends[1]) open += at.lastKey() + pieceMs to videoMs
         }
-        return View(made(), written(), open, TreeMap(at))
+        return View(made(), written(), open)
     }
 
     /** Whether [step] has something to do there */
@@ -144,8 +144,6 @@ class BorrowPieces(
     /** As far as it's known now. Before anything between two places was looked at only the places themselves are. */
     val map: BorrowMap get() = view.map
     fun save(): String = view.saved
-    /** Where something was found so far: for another try, when this one was cut short before it had [begun] */
-    val places: Map<Long, Long> get() = view.places
 
     /** One more thing found out about the video from [fromMs] to [tillMs], the first of it first; false: there's nothing left to find out there */
     fun step(ask: BorrowAsk, fromMs: Long, tillMs: Long): Boolean = try { looked(ask, fromMs, tillMs) } finally { view = seen() }

@@ -96,12 +96,14 @@ internal class BorrowCompare(
         // (one that's stopped can still be on its way out)
         val hits = ConcurrentSkipListMap<Long, Long>()
         var through = false
+        var piece: Long? = null
         val fit = attempt(copy, mostMs, leaves, BorrowFit.Unsure(null), { "compared: ${BorrowFitRules.word(it)} ${it.laterUs / 1000} ms" }) { film, theirs, both, stop ->
+            if (theirs != null) piece = BorrowFitRules.pieceMs(both)
             if (theirs == null) BorrowFit.Unsure(null)
             else proof.check(film!!, theirs, both, stop, hits) { offMs -> if (!stop()) likely(BorrowFit.Fits(offMs).laterUs) }.also { through = true }
         }
         compared++
-        copy.known = BorrowKnown()
+        copy.known = BorrowKnown().also { it.pieceMs = piece }
         copy.fit = fit
         copy.hits = hits
         // (cuts of a few seconds each can be further apart than it looked: then only one place was found)
@@ -155,16 +157,13 @@ internal class BorrowCompare(
 
     /** Whether a copy that's listened to is in pieces, going by every place that was found of it. true: it is, and it's known how it goes at [fromMs]. */
     suspend fun apart(copy: BorrowSpare, videoMs: Long, fromMs: Long, tillMs: Long, mostMs: Long): Boolean {
-        if (copy.pieces?.begun != true) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), tried(copy) + found(copy), wary = true)
+        if (copy.pieces?.begun != true) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), found(copy), wary = true)
         val known = pieces(copy, videoMs, fromMs, tillMs, mostMs, BorrowPace.LOW)
         // (cut short it isn't tried again either: listening goes on, and that may tell)
         if (!spent) copy.apart = true
         goesOn(copy, videoMs)
         return known
     }
-
-    /** What looking for its pieces found before that was cut short */
-    private fun tried(copy: BorrowSpare): Map<Long, Long> = copy.pieces?.takeIf { !it.begun }?.places.orEmpty()
 
     fun found(copy: BorrowSpare): Map<Long, Long> = copy.listen?.found() ?: copy.hits
 
@@ -174,7 +173,7 @@ internal class BorrowCompare(
         if (fit == copy.fit) return fit
         copy.fit = fit
         val found = copy.listen!!.places(fit)
-        if (fit is BorrowFit.Fits || fit === BorrowFit.Moves) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), if (fit === BorrowFit.Moves) tried(copy).filter { (place, off) -> BorrowListen.goesWith(found, place, off) } + found else found, fits = fit is BorrowFit.Fits)
+        if (fit is BorrowFit.Fits || fit === BorrowFit.Moves) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), found, fits = fit is BorrowFit.Fits)
         // (one that moves is looked at further before that's kept)
         if (fit !== BorrowFit.Moves) save(copy, videoMs)
         return fit
@@ -184,7 +183,7 @@ internal class BorrowCompare(
     suspend fun listen(copy: BorrowSpare, videoMs: Long, mostMs: Long): Boolean =
         attempt(copy, mostMs, BorrowPace.LOW, false, { "listened: $it, ${copy.listen?.looked} places" }) { film, theirs, both, stop ->
             if (theirs == null) false
-            else (copy.listen ?: BorrowListen(videoMs, BorrowFitRules.pieceMs(both), both, copy.hits.toMap()).also { copy.listen = it })
+            else (copy.listen ?: BorrowListen(videoMs, BorrowFitRules.pieceMs(both), both, copy.hits.toMap()).also { copy.listen = it; copy.known.pieceMs = BorrowFitRules.pieceMs(both) })
                 .step(proof.ask(film!!, theirs, stop), stop)
         }.also { if (it) goesOn(copy, videoMs) }
 

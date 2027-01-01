@@ -44,6 +44,12 @@ class BorrowCompareTest {
                             if (path == "gone") { out.write("HTTP/1.1 404 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return@runCatching }
                             fun piece(of: String) = of.split('-').let { (a, b) -> a.toInt()..minOf(b.toIntOrNull() ?: (bytes.size - 1), bytes.size - 1) }
                             val all = range.split(',').map(::piece)
+                            if (path == "short") { // (it says all of it comes, and breaks off halfway)
+                                val p = all[0]
+                                out.write("HTTP/1.1 206 P\r\nContent-Range: bytes ${p.first}-${p.last}/${bytes.size}\r\nContent-Length: ${p.count()}\r\nConnection: close\r\n\r\n".toByteArray() + bytes.sliceArray(p.first..p.first + p.count() / 2))
+                                out.flush()
+                                return@runCatching
+                            }
                             if (all.size == 1 || path == "single") {
                                 val p = all[0]
                                 out.write("HTTP/1.1 206 P\r\nContent-Range: bytes ${p.first}-${p.last}/${bytes.size}\r\nContent-Length: ${p.count()}\r\nConnection: close\r\n\r\n".toByteArray() + bytes.sliceArray(p))
@@ -304,6 +310,37 @@ class BorrowCompareTest {
         }
     }
 
+    /** A dub takes 15 seconds a place, also when the video's file was closed since and has to be opened again */
+    @Test fun aDubIsComparedAsLongAfterABreak() = runBlocking<Unit> {
+        val video = 3_600_000L
+        val c = BorrowCompare(
+            object : BorrowProof {
+                override fun hears(format: Format) = true
+                override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, found: (Long) -> Unit): BorrowFit = BorrowFit.Unsure(null)
+                override fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk = asks(copy)
+            },
+            at("film"), BorrowLimits(), "jpn",
+            link = { copy, size -> BorrowLink(OkHttpClient.Builder(), copy.url, "test", VeraMediaGuard(JSONObject()), {}, { BorrowPace { 0 } }, size) },
+            // (the copy has nothing but the dub)
+            spoken = { f, plays -> BorrowSpoken(if (file.sounds.any { it === f }) "spa" else "jpn", null, plays) }, allowed = { true }, inOneGo = { true }, saved = { null }, save = { _, _ -> },
+        )
+        val longs = HashSet<Long>()
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look { longs += longMs; return BorrowFitRules.Look(if (placeMs < video / 2) 0L else 2_000L) }
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        repeat(2) { c.listen(a, video, 10_000) }
+        val dub = longs.single()
+        c.done()
+        val b = spare("b")
+        c.fit(b, video, 10_000)
+        c.apart(b, video, 0, 60_000, 10_000)
+        assertEquals(setOf(dub), longs)
+        assertEquals("the test has to be about a dub", BorrowFitRules.DUB_MS, dub)
+    }
+
     /** They tapped while the last place was listened to: what that says is there at once */
     @Test fun theLastPlaceIsntForgottenByATap() = runBlocking<Unit> {
         val video = 3_600_000L
@@ -356,6 +393,17 @@ class BorrowCompareTest {
         assertTrue(c.pieces(b, video, 0, 60_000, 10_000))
     }
 
+    /** What broke off halfway took its data too, and it's asked for again */
+    @Test fun whatArrivedCountsAlsoWhenTheRestDidnt() {
+        val link = BorrowLink(OkHttpClient.Builder(), at("short").url, "test", VeraMediaGuard(JSONObject()), {}, { BorrowPace { 0 } }, bytes.size.toLong())
+        val reads = thread { runCatching { link.read(0, 100_000) } }
+        val end = System.nanoTime() + 5_000_000_000
+        while (link.byteCount < 50_000 && System.nanoTime() < end) Thread.sleep(5)
+        link.close()
+        reads.join(5_000)
+        assertTrue("${link.byteCount}", link.byteCount >= 50_000)
+    }
+
     /** `takes_so_much_at_most` */
     @Test fun whatNobodyAskedForReadsSoMuchAtMost() = runBlocking<Unit> {
         var read = 0
@@ -390,32 +438,6 @@ class BorrowCompareTest {
         } }
         assertFalse(c.apart(b, video, 0, 60_000, 10_000))
         assertTrue(b.apart && b.fit is BorrowFit.Unsure)
-    }
-
-    /** It's out of time halfway: the next try begins with what this one found */
-    @Test fun whatLookingForPiecesFoundIsntLostWhenItsCutShort() = runBlocking<Unit> {
-        val video = 1_800_000L
-        val c = compare { _, _ -> BorrowFit.Unsure(null) }
-        places = mapOf(180_000L to 0L)
-        val a = spare("a")
-        c.fit(a, video, 10_000)
-        asks = { copy -> object : BorrowAsk {
-            val cuts = Cuts(copy, video)
-            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look {
-                if (placeMs > video * 7 / 10) throw IOException("cut off")
-                return cuts.look(placeMs, longMs, reachMs, aroundMs)
-            }
-            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long) = cuts.cut(fromMs, toMs, leftMs, rightMs)
-        } }
-        assertFalse(c.apart(a, video, 0, 60_000, 10_000))
-        val found = a.pieces!!.places
-        assertTrue("$found", found.size > 1 && a.fit is BorrowFit.Unsure && !a.pieces!!.begun)
-        asks = { copy -> Cuts(copy, video) }
-        var looks = 0
-        while (c.verdict(a, video, free = true) == null) { looks++; assertTrue(c.listen(a, video, 10_000)) }
-        assertSame("after $looks", BorrowFit.Moves, a.fit)
-        assertTrue(a.pieces!!.places.keys.containsAll(found.keys))
-        assertTrue(c.pieces(a, video, 0, 60_000, 10_000))
     }
 
     @Test fun theViewersYesIsKept() {
