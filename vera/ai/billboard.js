@@ -321,14 +321,20 @@ export function createBillboardAi(deps = {}) {
         return hit / (a.size + b.size - hit);
       };
       const picked = [], pickedMeta = [], stemCounts = new Map(), typeCounts = new Map(), remaining = [...pool];
+      // (anime from the recent lists, for a viewer who watches none: one after every three other series while there is
+      // anything else, as in rankBillboardDeterministic; animeNext in BillboardCatalogSpec.lean)
+      let animeOut = 0;
+      const animeWaits = (r) => r.c.fewAnime && (animeOut + 1) * 3 > (typeCounts.get("series") || 0) - animeOut;
       const wantBalance = source === "mixed" && pool.some((p) => p.c.type === "movie") && pool.some((p) => p.c.type === "series");
       while (remaining.length && picked.length < limit) {
         const recent = pickedMeta.slice(-3);
         let bestIdx = -1, bestScore = -Infinity;
+        const hasOther = remaining.some((o) => !animeWaits(o));
         for (let i = 0; i < remaining.length; i++) {
           const r = remaining[i];
+          if (hasOther && animeWaits(r)) continue;
           if (wantBalance && picked.length < 6 && (typeCounts.get(r.c.type) || 0) >= 4) {
-            const otherLeft = remaining.some((o) => o.c.type !== r.c.type);
+            const otherLeft = remaining.some((o) => o.c.type !== r.c.type && !animeWaits(o));
             if (otherLeft) continue;
           }
           const pen = r.stem ? 0.25 * (stemCounts.get(r.stem) || 0) : 0;
@@ -346,6 +352,7 @@ export function createBillboardAi(deps = {}) {
         pickedMeta.push(chosen);
         if (chosen.stem) stemCounts.set(chosen.stem, (stemCounts.get(chosen.stem) || 0) + 1);
         typeCounts.set(chosen.c.type, (typeCounts.get(chosen.c.type) || 0) + 1);
+        if (chosen.c.fewAnime) animeOut++;
       }
       return { list: picked, applied: true };
     },

@@ -113,6 +113,13 @@ theorem anime_share_bounded {α : Type} (p : α → Bool) (k fuel : Nat) (live a
         rw [Nat.zero_add, Nat.add_mul]
         omega
 
+/-- With no other series at all the anime is all there is (`mixSeries`). -/
+def shows {α : Type} (k fuel : Nat) (live anime : List α) : List α :=
+  if live.isEmpty then anime else mix k fuel live anime
+
+theorem only_anime_still_shown {α : Type} (k fuel : Nat) (anime : List α) : shows k fuel [] anime = anime := by
+  simp [shows]
+
 /-- The ranking holds to it too: an anime title is next only after three other series more (`animeNext`). -/
 def animeNext (anime others : Nat) : Bool := decide ((anime + 1) * 3 ≤ others)
 

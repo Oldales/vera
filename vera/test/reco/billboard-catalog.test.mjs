@@ -32,7 +32,7 @@ const LISTS = { films: range("movie", 100, 12), series: range("tv", 200, 12), an
 const listOf = (u) => (u.searchParams.get("media") === "movie" ? "films" : u.searchParams.get("isAnime") === "1" ? "anime" : "series");
 
 /** The billboard on a made-up catalog. `files`: the daily files are there. `worker`: the live catalog answers. */
-function make({ key = "", files = true, worker = true, lists = LISTS, ids = null, hits = {}, settings = {}, viewer = { id: "v1", stremioId: "s1" }, adult = false, history = [], tmdb = () => null, onIds = null } = {}) {
+function make({ key = "", files = true, worker = true, lists = LISTS, ids = null, hits = {}, settings = {}, viewer = { id: "v1", stremioId: "s1" }, adult = false, history = [], tmdb = () => null, onIds = null, slowIds = 0 } = {}) {
   const calls = [], sent = [], tmdbCalls = [];
   const json = (status, body) => ({ ok: status === 200, status, json: async () => body });
   const host = createTestHost({
@@ -46,6 +46,9 @@ function make({ key = "", files = true, worker = true, lists = LISTS, ids = null
       const u = new URL(url);
       calls.push(`${u.origin === STATIC ? "file" : "worker"} ${u.pathname}${u.searchParams.get("includeAdult") ? " 18+" : ""}`);
       if (u.origin === STATIC) {
+        if (u.pathname === "/s/v1/ids.json" && slowIds) {
+          await new Promise((done, fail) => { setTimeout(done, slowIds); init.signal.addEventListener("abort", () => fail(init.signal.reason)); });
+        }
         const m = /\/browse\/recent-(\w+)\.json$/.exec(u.pathname);
         if (m) return files ? json(200, { items: lists[m[1]] }) : json(404, null);
         if (u.pathname === "/s/v1/ids.json" && onIds) onIds(host);
@@ -181,6 +184,11 @@ test("taste matches: watched titles find theirs through the id list, and lead th
   assert.deepEqual(m.tmdbCalls, []);
 });
 
+test("a slow id list (mobile data, a cold start) is waited for", async () => {
+  const m = make({ history: [watched("tt0000500", "movie", "Seen")], ids: { m: [500, 500] }, slowIds: 2600, hits: { movie: [item("movie", 600)] } });
+  assert.equal((await m.pool()).find((c) => c.tmdbId === 600)?.tasteFit, 1);
+});
+
 test("Match my taste off: nothing about the viewer is sent", async () => {
   const m = make({ history: [watched("tt0000500", "movie", "Seen")], settings: { veraVectorForYou: false }, ids: { m: [500, 500] } });
   assert.equal((await m.pool()).length, 24);
@@ -223,6 +231,48 @@ test("a title an addon marks as adult stays out, also as the catalog's unmarked 
   assert.ok(out.length >= 6 && !out.some((x) => x.id === "tt0000100"));
 });
 
+test("a title the catalog marks as adult stays out of the addons' lists and of late IMDb ids too", async () => {
+  const films = [...LISTS.films, item("movie", 190, { isAdult: true })];
+  const stock = (n, over) => ({ id: `tt0000${n}`, type: "movie", name: nameOf(n), releaseInfo: "2026", poster: "p", background: "b", description: "x", ...over });
+  const m = make({ lists: { ...LISTS, films } });
+  assert.ok(!(await m.curate(await m.pool(), "mixed", [stock(190)])).some((x) => x.id === "tt0000190"));
+  // (an addon's mark, and TMDB's copy under another name whose id is only known at the end)
+  const pick = (n) => ({ key: `movie:tmdb:${n}`, type: "movie", id: null, tmdbId: n, name: `Other ${n}`, date: ago(40), year: "2026", genres: [], voteAverage: 8, voteCount: 900, popularity: 50, overview: "x", poster: "p", background: "b" });
+  const late = make({ key: "k", ids: { m: [701, 701, 702, 702, 703, 703, 704, 704] } });
+  const out = await late.curate([701, 702, 703, 704].map(pick), "movie", [stock(702, { adult: true })]);
+  assert.deepEqual(out.map((x) => x.id).sort(), ["tt0000701", "tt0000703", "tt0000704"]);
+});
+
+test("a switch of viewer while the catalog answers asks TMDB nothing", async () => {
+  const m = make({
+    key: "k", files: false, worker: false, history: [watched("tt0000500", "movie", "Seen")], ids: { m: [500, 500] },
+    onIds: (host) => host._setViewer({ id: "v1", stremioId: "s1" }, 7),
+  });
+  assert.deepEqual(await m.pool(), []);
+  assert.deepEqual(m.tmdbCalls, []);
+});
+
+test("nearly everything watched: the few unwatched films come first", async () => {
+  const films = range("movie", 100, 32);
+  const history = films.slice(0, 28).map((f) => watched(f.imdbId, "movie", f.title));
+  const m = make({ history, lists: { ...LISTS, films }, settings: { veraVectorForYou: false } });
+  assert.deepEqual((await m.curate(await m.pool("movie"), "movie")).map((x) => x.id).sort(), ["tt0000128", "tt0000129", "tt0000130", "tt0000131"]);
+});
+
+test("only anime in the lists: it's shown", async () => {
+  const m = make({ lists: { ...LISTS, films: [], series: [] } });
+  assert.equal((await m.pool()).length, 12);
+});
+
+test("Match my taste off: a For you list made with it isn't used", async () => {
+  const list = [{ _id: "tt0000801", type: "movie", name: "From For you" }];
+  for (const [on, used] of [[true, true], [false, false]]) {
+    const m = make({ settings: { veraVectorForYou: on } });
+    m.host.local.setItem("dxbi.forYou", JSON.stringify({ t: Date.now(), vera: 12, sig: "v1|x|vfy", profile: "s1", list, fresh: [] }));
+    assert.equal((await m.pool()).some((c) => c.id === "tt0000801"), used);
+  }
+});
+
 test("mostly watched already: TMDB is asked, and watched films don't come back", async () => {
   const films = range("movie", 100, 6);
   const history = films.slice(0, 5).map((f) => watched(f.imdbId, "movie", f.title));
@@ -243,6 +293,13 @@ test("the ranking keeps anime to one series in four, however popular, unless not
   const pool = (await m.pool("series")).filter((c) => c.fewAnime);
   assert.ok(pool.length >= 2);
   assert.equal(m.d.billboard.rankBillboardDeterministic(pool, null, { source: "series" }).length, pool.length);
+  // (and the order with an AI key)
+  const cands = await m.pool();
+  const scores = new Map(cands.map((c) => [c.key, { score: c.fewAnime ? 3 : 1, conf: 0.9 }]));
+  const byAi = m.ai.blendBillboard(cands, scores, { source: "mixed" }).list.filter((c) => c.type === "series");
+  assert.ok(byAi.filter((c) => c.fewAnime).length * 4 <= byAi.length);
+  const onlyAnime = m.ai.blendBillboard(pool, new Map(pool.map((c) => [c.key, { score: 2, conf: 0.9 }])), { source: "series" }).list;
+  assert.equal(onlyAnime.length, pool.length);
 });
 
 test("the best match keeps its place when it's far down the recent list too", async () => {
