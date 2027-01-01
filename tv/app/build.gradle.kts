@@ -477,7 +477,7 @@ dependencies {
     // (only the lab build has tests on a device: src/androidTest)
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     // native screens drawn with Compose, over the page that does Stremio's work (on the TV behind NATIVE_TV)
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
