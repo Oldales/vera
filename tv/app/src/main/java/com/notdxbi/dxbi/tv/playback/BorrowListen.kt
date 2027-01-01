@@ -101,6 +101,13 @@ class BorrowListen(private val videoMs: Long, private val pieceMs: Long, private
         fun asksPieces(found: Map<Long, Long>, tried: Boolean, ended: Boolean): Boolean =
             !tried && found.isNotEmpty() && (found.values.max() - found.values.min() > BorrowFitRules.SAME_MS || ended)
 
+        /** Whether a shift found at [place] before goes with what listening came to, [found]: no further than what's found on either side of it. Near to one that was
+         *  found somewhere else isn't enough, as at another speed each place has its own. */
+        fun goesWith(found: Map<Long, Long>, place: Long, off: Long): Boolean {
+            val sides = listOfNotNull(found.keys.filter { it <= place }.maxOrNull(), found.keys.filter { it >= place }.minOrNull()).map(found::getValue)
+            return sides.isNotEmpty() && off >= sides.min() - BorrowFitRules.SAME_MS && off <= sides.max() + BorrowFitRules.SAME_MS
+        }
+
         /** Which copy *Play anyway* is for: one that was found to be something else isn't offered, whichever was first, and one that's cut only
          *  when there's no other (`offers` in the proof) */
         fun offers(fits: List<BorrowFit?>): Int? =

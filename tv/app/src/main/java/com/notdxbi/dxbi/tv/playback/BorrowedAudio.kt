@@ -943,6 +943,8 @@ class BorrowedAudio(
         val moving = ArrayList<BorrowSpare>()
         while (true) {
             val opened = next ?: break
+            // (they picked it while it was opened: comparing it is theirs, and not waited for twice)
+            if (!goesOn()) { opened.closeLink(); known = false; break }
             val index = opened.index()
             var made: BorrowTrack? = null
             val fit: BorrowFit

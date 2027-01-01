@@ -105,19 +105,24 @@ class BorrowPieces(
         val flat = at.mapValues { (place, off) -> off - k * place / 1000 }
         if (!level(flat.values)) return false
         val had = TreeMap(at)
-        at.clear(); at += flat; slope = k
-        val around = flat.values.sorted()[flat.size / 2]
-        for (share in doubleArrayOf(.3, .7)) {
-            val place = (videoMs * share).toLong()
-            for (on in longArrayOf(0, BorrowFitRules.ON_MS)) {
-                at[place + on] = at(place + on, BorrowFitRules.NARROW_MS, around) ?: continue
-                break
+        var sure = false
+        try {
+            at.clear(); at += flat; slope = k
+            val around = flat.values.sorted()[flat.size / 2]
+            for (share in doubleArrayOf(.3, .7)) {
+                val place = (videoMs * share).toLong()
+                for (on in longArrayOf(0, BorrowFitRules.ON_MS)) {
+                    at[place + on] = at(place + on, BorrowFitRules.NARROW_MS, around) ?: continue
+                    break
+                }
             }
+            // (`slope_needs_four`)
+            sure = at.size >= SLOPE_PLACES && level(at.values)
+        } finally {
+            // (a look can be cut short: another try must not take the levelled places for what was found)
+            if (!sure) { at.clear(); at += had; slope = 0 }
         }
-        // (`slope_needs_four`)
-        if (at.size >= SLOPE_PLACES && level(at.values)) return true
-        at.clear(); at += had; slope = 0
-        return false
+        return sure
     }
 
     /** What's known, for other threads: whoever looks on changes the rest meanwhile */

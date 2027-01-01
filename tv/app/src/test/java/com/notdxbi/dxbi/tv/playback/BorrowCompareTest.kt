@@ -304,6 +304,44 @@ class BorrowCompareTest {
         }
     }
 
+    /** They tapped while the last place was listened to: what that says is there at once */
+    @Test fun theLastPlaceIsntForgottenByATap() = runBlocking<Unit> {
+        val video = 3_600_000L
+        val c = compare { _, _ -> BorrowFit.Unsure(null) }
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(2_500L.takeIf { kotlin.math.abs(it - aroundMs) < reachMs })
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        while (a.listen?.verdict(true) == null) assertTrue(c.listen(a, video, 10_000))
+        assertTrue("nobody was told", a.fit is BorrowFit.Unsure)
+        assertEquals(BorrowFit.Fits(2_500), c.fit(spare("b"), video, 10_000))
+        assertTrue(kept.values.single().startsWith("fits:2500"))
+    }
+
+    /** Three places on one line aren't enough for another speed (`slope_needs_four`), also when the fourth look broke off and they tap again */
+    @Test fun aSpeedThatWasntCheckedIsntTakenForAFit() = runBlocking<Unit> {
+        val video = 1_800_000L
+        val c = compare { _, _ -> BorrowFit.Moves }
+        places = mapOf(180_000L to 180L, 900_000L to 900L, 1_530_000L to 1_530L)
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look = throw IOException("cut off")
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        assertFalse(c.pieces(a, video, 0, 60_000, 10_000))
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(null)
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        val b = spare("b")
+        c.fit(b, video, 10_000)
+        assertFalse(c.pieces(b, video, 0, 60_000, 10_000))
+        assertEquals("no speed is kept", listOf("cut"), kept.values.toList())
+    }
+
     /** One that moves has no answer that's kept until it's known how: the next tap has what was found */
     @Test fun oneThatMovesGoesOnToo() = runBlocking<Unit> {
         val video = 1_800_000L

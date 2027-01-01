@@ -100,6 +100,15 @@ class BorrowListenTest {
         assertTrue(listen.found().size > 1 && listen.found().values.all { it == 700L })
     }
 
+    @Test fun whatWasFoundBeforeHasToGoWithItWhereItIs() {
+        val slow = mapOf(50_000L to 50L, 200_000L to 200L, 750_000L to 750L, 1_000_000L to 1_000L)
+        assertFalse("its shift is right 650 seconds further on", BorrowListen.goesWith(slow, 100_000, 750))
+        assertTrue(BorrowListen.goesWith(slow, 100_000, 110) && BorrowListen.goesWith(slow, 200_000, 210) && BorrowListen.goesWith(slow, 10_000, 20))
+        val cut = mapOf(100_000L to 0L, 900_000L to -4_000L)
+        assertTrue(BorrowListen.goesWith(cut, 400_000, -4_000) && BorrowListen.goesWith(cut, 400_000, 30))
+        assertFalse(BorrowListen.goesWith(cut, 400_000, 2_000) || BorrowListen.goesWith(cut, 950_000, 0) || BorrowListen.goesWith(emptyMap(), 1, 0))
+    }
+
     @Test fun whatWasFoundToBeSomethingElseIsntOffered() {
         assertEquals(0, BorrowListen.offers(listOf(BorrowFit.Unsure(0), BorrowFit.Unsure(5))))
         assertEquals("the first is another episode", 1, BorrowListen.offers(listOf(BorrowFit.Another, BorrowFit.Unsure(5))))

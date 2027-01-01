@@ -5,7 +5,6 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -123,7 +122,8 @@ internal class BorrowCompare(
      *  places now. */
     private fun goOn(known: BorrowKnown, copy: BorrowSpare, videoMs: Long, free: Boolean): BorrowFit {
         copy.known = known
-        if (copy.fit is BorrowFit.Unsure && copy.listen?.verdict(free) is BorrowFit.Unsure) { copy.listen?.again(); copy.apart = false }
+        // (the last place that was listened to can be what it took, and whoever asked for that was gone before it was told)
+        if (copy.fit is BorrowFit.Unsure && verdict(copy, videoMs, free) is BorrowFit.Unsure) { copy.listen?.again(); copy.apart = false }
         if (copy.fit === BorrowFit.Moves && copy.pieces == null) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), copy.listen?.places(BorrowFit.Moves) ?: copy.hits)
         return copy.fit!!
     }
@@ -174,7 +174,7 @@ internal class BorrowCompare(
         if (fit == copy.fit) return fit
         copy.fit = fit
         val found = copy.listen!!.places(fit)
-        if (fit is BorrowFit.Fits || fit === BorrowFit.Moves) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), if (fit === BorrowFit.Moves) tried(copy).filterValues { off -> found.values.any { abs(it - off) <= BorrowFitRules.SAME_MS } } + found else found, fits = fit is BorrowFit.Fits)
+        if (fit is BorrowFit.Fits || fit === BorrowFit.Moves) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), if (fit === BorrowFit.Moves) tried(copy).filter { (place, off) -> BorrowListen.goesWith(found, place, off) } + found else found, fits = fit is BorrowFit.Fits)
         // (one that moves is looked at further before that's kept)
         if (fit !== BorrowFit.Moves) save(copy, videoMs)
         return fit
