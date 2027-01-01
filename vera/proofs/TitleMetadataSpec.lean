@@ -219,7 +219,8 @@ def classifyMovieRelease
           if td > today then
             if streams == .camOnly then .inTheaters true
             else .upcoming (some td)
-          else if status == .upcomingStatus then
+          -- (a release on the list is over by now: only the status is behind)
+          else if status == .upcomingStatus && !theatricalConfirmed then
             if streams == .camOnly then .inTheaters true
             else .upcoming none
           else if theatricalConfirmed && today - td <= RECENT_THEATRICAL_DAYS then
@@ -343,6 +344,159 @@ theorem canceled_without_usable_or_past_online
     classifyMovieRelease today .canceled td tc none s = .canceled := by
   unfold classifyMovieRelease
   cases s <;> simp_all
+
+-- =============================================================================
+-- Section 1b: "Coming ..." in place of Play (`comingWhen`)
+-- =============================================================================
+
+/-- When a title that isn't out comes: a day, only a year, or nobody knows. -/
+inductive ComingWhen where
+  | day (d : Int)
+  | year (y : Int)
+  | soon
+  deriving DecidableEq, Repr
+
+/-- What is known of an episode: its day, and whether its addon marked it as still to come. -/
+structure EpisodeFact where
+  day : Option Int
+  upcoming : Bool
+  deriving DecidableEq, Repr
+
+def EpisodeFact.aired (today : Int) (e : EpisodeFact) : Bool :=
+  match e.day with | some d => decide (d ≤ today) | none => false
+
+def EpisodeFact.toCome (today : Int) (e : EpisodeFact) : Bool :=
+  match e.day with | some d => decide (d > today) | none => e.upcoming
+
+/-- `placeholder`: January 1st, which databases write when they only know the year. -/
+structure ComingFacts where
+  today : Int
+  thisYear : Int
+  /-- they're in it, have seen it or have it downloaded -/
+  started : Bool
+  streams : StreamState
+  /-- its addon says "Not yet aired" -/
+  saidNotOut : Bool
+  released : Option Int
+  placeholder : Bool
+  year : Option Int
+  deriving DecidableEq, Repr
+
+def later (f : ComingFacts) : ComingWhen :=
+  let known := match f.released with | some d => decide (d > f.today) && !f.placeholder | none => false
+  match known, f.released, f.year with
+  | true, some d, _ => .day d
+  | _, _, some y => if y ≥ f.thisYear then .year y else .soon
+  | _, _, none => .soon
+
+/-- Its addon's own date or year is still to come. -/
+def ahead (f : ComingFacts) : Bool :=
+  (match f.released with | some d => decide (d > f.today) | none => false) ||
+  (match f.year with | some y => decide (y > f.thisYear) | none => false)
+
+/-- A film. `verdict`: what its release dates say, if any are known; `confirmed`: they come from a list of releases. -/
+def comingFilm (f : ComingFacts) (verdict : Option ReleaseVerdict) (confirmed : Bool) : Option ComingWhen :=
+  if f.started || f.streams == .hasUsable || f.streams == .camOnly then none
+  else match verdict with
+    | some (.upcoming (some d)) => if f.placeholder && !confirmed then some (later f) else some (.day d)
+    | some (.upcoming none) => some (later f)
+    | some _ => if f.saidNotOut && !confirmed then some (later f) else none
+    | none => if f.saidNotOut || ahead f then some (later f) else none
+
+def firstDay (today : Int) (l : List EpisodeFact) : Option Int :=
+  (l.filterMap (·.day)).filter (fun d => decide (d > today)) |>.min?
+
+/-- A show, by its regular episodes. -/
+def comingShow (f : ComingFacts) (episodes : List EpisodeFact) : Option ComingWhen :=
+  if f.started || f.streams == .hasUsable then none
+  else if episodes.any (·.aired f.today) then none
+  else if f.saidNotOut || (!episodes.isEmpty && episodes.all (·.toCome f.today)) || ahead f then
+    some (match firstDay f.today episodes with | some d => .day d | none => later f)
+  else none
+
+/-- A stream that can play always leaves Play there. -/
+theorem usable_stream_keeps_play (f : ComingFacts) (h : f.streams = .hasUsable) v c e :
+    comingFilm f v c = none ∧ comingShow f e = none := by
+  simp [comingFilm, comingShow, h]
+
+/-- So does having started it, seen it or saved it. -/
+theorem started_keeps_play (f : ComingFacts) (h : f.started = true) v c e :
+    comingFilm f v c = none ∧ comingShow f e = none := by
+  simp [comingFilm, comingShow, h]
+
+/-- One episode that's out is enough, whatever the addon says about the show. -/
+theorem aired_episode_keeps_play (f : ComingFacts) (l : List EpisodeFact) (e : EpisodeFact)
+    (hm : e ∈ l) (ha : e.aired f.today = true) : comingShow f l = none := by
+  have : l.any (·.aired f.today) = true := List.any_eq_true.mpr ⟨e, hm, ha⟩
+  simp [comingShow, this]
+
+/-- With nothing that says it isn't out, Play stays: not knowing is no reason to take it away. -/
+theorem unknown_keeps_play (f : ComingFacts) (hs : f.saidNotOut = false) (ha : ahead f = false) :
+    comingFilm f none false = none ∧ comingShow f [] = none := by
+  simp [comingFilm, comingShow, hs, ha]
+
+/-- A film whose releases are known to be out keeps Play, also when an addon is behind. -/
+theorem confirmed_release_keeps_play (f : ComingFacts) : comingFilm f (some .online) true = none := by
+  simp [comingFilm]
+
+/-- Nor does a status that's behind take Play from a film whose release, from that list, is over. -/
+theorem stale_status_keeps_play (f : ComingFacts) (today td : Int) (status : TmdbStatus) (s : StreamState) (h : td ≤ today) :
+    comingFilm f (some (classifyMovieRelease today status (some td) true none s)) true = none := by
+  have h1 : ¬ today < td := by omega
+  by_cases h2 : today - td ≤ RECENT_THEATRICAL_DAYS <;> cases s <;> cases status <;>
+    simp [classifyMovieRelease, comingFilm, h1, h2]
+
+/-- An episode's day is the one in UTC, as `today` is: `minutes` past midnight on the day as written, `offset` minutes
+    ahead of UTC there. -/
+def utcDay (written minutes offset : Int) : Int := written + (minutes - offset) / 1440
+
+theorem utcDay_same (d m : Int) (h0 : 0 ≤ m) (h1 : m < 1440) : utcDay d m 0 = d := by
+  unfold utcDay; omega
+
+/-- "2027-01-02T00:05+09:00" is January 1st, "2027-01-01T20:00-05:00" the 2nd. -/
+example : utcDay 2 5 540 = 1 := by decide
+example : utcDay 1 1200 (-300) = 2 := by decide
+
+theorem later_day_is_ahead (f : ComingFacts) (d : Int) (h : later f = .day d) : d > f.today := by
+  unfold later at h
+  cases hr : f.released with
+  | none => cases hy : f.year <;> simp [hr, hy] at h <;> split at h <;> simp at h
+  | some x =>
+    by_cases hx : x > f.today <;> cases hp : f.placeholder <;> cases hy : f.year <;>
+      simp [hr, hx, hp, hy] at h <;> first | (subst h; exact hx) | (split at h <;> simp at h)
+
+theorem firstDay_ahead (today : Int) (l : List EpisodeFact) (d : Int) (h : firstDay today l = some d) : d > today := by
+  unfold firstDay at h
+  have hm := List.min?_mem h
+  simpa using (List.mem_filter.mp hm).2
+
+/-- A day on a show's button is always still ahead. -/
+theorem show_day_is_ahead (f : ComingFacts) (l : List EpisodeFact) (d : Int)
+    (h : comingShow f l = some (.day d)) : d > f.today := by
+  unfold comingShow at h
+  split at h
+  · simp at h
+  · split at h
+    · simp at h
+    · split at h
+      · cases hf : firstDay f.today l with
+        | some x =>
+          simp [hf] at h
+          subst h
+          exact firstDay_ahead f.today l x hf
+        | none =>
+          simp [hf] at h
+          exact later_day_is_ahead f d h
+      · simp at h
+
+/-! The page this is for: "Kaiju No. 8: The Final Mission", 2027-01-01. Its addon says "Not yet aired", and January 1st
+    for a film of which only the year is known. Days are counted from that day. -/
+def kaiju : ComingFacts := ⟨0, 2027, false, .noStreams, true, some 0, true, some 2027⟩
+example : comingFilm kaiju (some .online) false = some (.year 2027) := by decide
+example : comingFilm { kaiju with streams := .hasUsable } (some .online) false = none := by decide
+/-- A show that starts on the 9th, and one in the middle of its season. -/
+example : comingShow ⟨0, 2027, false, .pending, false, none, false, none⟩ [⟨some 8, true⟩, ⟨some 15, true⟩] = some (.day 8) := by decide
+example : comingShow ⟨0, 2027, false, .pending, true, none, false, none⟩ [⟨some (-7), false⟩, ⟨some 7, true⟩] = none := by decide
 
 -- =============================================================================
 -- Section 2: Network & Studio Deduplication / Canonicalization

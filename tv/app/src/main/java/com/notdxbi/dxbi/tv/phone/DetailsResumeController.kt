@@ -226,7 +226,12 @@ internal fun mergeDetails(
     val mergedName = readyNativeJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")
     val title = if (mergedName != null) coreDetails.title?.copy(name = mergedName) else coreDetails.title
     val videoId = aliasedVideoId(target, coreDetails.videoId)
-    return coreDetails.copy(cast = cast, directors = directors, videos = videos, vera = mergedVera, title = title, videoId = videoId)
+    return coreDetails.copy(
+        cast = cast, directors = directors, videos = videos, vera = mergedVera, title = title, videoId = videoId,
+        // (Stremio's core leaves a title's status out)
+        status = coreDetails.status ?: readyNativeJson?.text("status"),
+        released = coreDetails.released ?: readyNativeJson?.text("released"),
+    )
 }
 
 /**

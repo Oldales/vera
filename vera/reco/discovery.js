@@ -42,7 +42,7 @@ export function createDiscovery(deps = {}) {
   const tags = createTags({ host, search, watch, genres, catalog, anilist, tvdb });
   const signals = createSignalStore({ host, taste, watch });
   const recs = createRecommendations({ host, search, tags, signals, taste, ai, genres, watch, catalog, vectors });
-  const billboard = createBillboardPool({ host, search, recs, tags, ai, genres, taste, signals });
+  const billboard = createBillboardPool({ host, search, recs, tags, ai, genres, taste, signals, catalog, vectors });
   const moreLike = createMoreLike({ host, search, recs, tags, ai, genres, taste, signals, catalog, vectors, anilist, tvdb });
 
   let moods = null;

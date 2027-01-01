@@ -75,6 +75,7 @@ internal fun Front.titleAsks(): Map<String, suspend (JSONObject) -> Any?> = mapO
     "split" to { o -> split(o.optString("id"), o.optBoolean("wait", true)) },
     "splitEpisode" to { o -> net.seriesMerge.splitEpisodeFor(o.optString("id"), o.optString("videoId"))?.let { (id, video) -> json("id" to id, "videoId" to video) } },
     "releaseBadge" to { o -> releaseBadge(o) },
+    "coming" to { o -> coming(o) },
     "sorted" to { o -> sorted(o) },
     "person" to { o -> discoveryForViewer { net.tmdb.personInfo(o.number("id"), o.optString("name"), it) } },
     "studio" to { o -> net.tmdb.brandInfo(o.optString("kind"), o.number("id"), o.optString("name")) },
@@ -255,15 +256,31 @@ private suspend fun Front.split(id: String, wait: Boolean): JSONObject {
 /** As Android's (Stremio.SPLIT_REDIRECT_WAIT_MS) */
 private const val SPLIT_WAIT_MS = 2_500L
 
-private fun releaseBadge(o: JSONObject): JSONObject? {
-    val release = VeraTitleMetadata.ReleaseInfo.fromJson(o.optJSONObject("release")) ?: return null
+private fun streamState(o: JSONObject): VeraTitleMetadata.StreamState {
     val streams = o.optJSONArray("streams")?.let { list ->
         list.objects().map { VeraTitleMetadata.StreamSignal(it.optString("source"), clip = it.optBoolean("clip"), pending = it.optBoolean("pending")) }
     }
-    val state = VeraTitleMetadata.classifyStreamState(streams, o.optBoolean("settled"))
-    val badge = VeraTitleMetadata.formatReleaseBadge(VeraTitleMetadata.classifyMovieRelease(release, streamState = state)) ?: return null
-    return json("label" to badge.label, "detail" to badge.detail, "tone" to badge.tone.name)
+    return VeraTitleMetadata.classifyStreamState(streams, o.optBoolean("settled"))
 }
+
+private fun releaseBadge(o: JSONObject): JSONObject? {
+    val release = VeraTitleMetadata.ReleaseInfo.fromJson(o.optJSONObject("release")) ?: return null
+    val badge = VeraTitleMetadata.formatReleaseBadge(VeraTitleMetadata.classifyMovieRelease(release, streamState = streamState(o))) ?: return null
+    return json("label" to badge.label, "detail" to badge.detail, "tone" to badge.tone.name, "kind" to badge.kind.name)
+}
+
+/** "Coming Jan 9", for where Play is when it isn't out */
+private fun coming(o: JSONObject): String? = VeraTitleMetadata.comingWhen(
+    type = o.optString("type"),
+    status = o.text("status"),
+    released = o.text("released"),
+    year = o.text("year"),
+    episodes = o.optJSONArray("episodes").objects().map {
+        VeraTitleMetadata.EpisodeFact(if (it.isNull("season")) null else it.optInt("season"), it.text("released"), it.optBoolean("upcoming"))
+    },
+    release = VeraTitleMetadata.ReleaseInfo.fromJson(o.optJSONObject("release")),
+    streamState = streamState(o),
+)?.let { VeraTitleMetadata.comingLabel(it) }
 
 private fun sorted(o: JSONObject): JSONArray {
     // (what each stream is asked by comes from the app; its place in the list it gave is what goes back)

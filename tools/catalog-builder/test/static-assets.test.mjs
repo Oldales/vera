@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildStaticCatalogAssets, formatStaticNeighborRow, loadAnimeStudios, loadFranchiseChecked, BROWSE_PRESET_MEDIAS, BROWSE_PRESET_SORTS, BROWSE_PRESET_PAGES, TV_NOISE_CSV } from "../static-assets.mjs";
+import { buildStaticCatalogAssets, formatStaticNeighborRow, loadAnimeStudios, loadFranchiseChecked, BROWSE_PRESET_MEDIAS, BROWSE_PRESET_SORTS, BROWSE_PRESET_PAGES, RECENT_LISTS, TV_NOISE_CSV, recentListParams } from "../static-assets.mjs";
 import { NEIGHBOR_SHARD_BITS, SHARD_BITS, shardOf, titlePk } from "../../catalog-shared/taxonomy.mjs";
 import { EMBED_DIMS, EMBED_MODEL, TEMPLATE_VERSION } from "../../catalog-shared/vector.mjs";
 import { createD1Mock } from "../../catalog-worker/d1-mock.mjs";
@@ -191,8 +191,8 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
     assert.equal(summary.titleCount, 6);
     assert.equal(summary.hasSemantic, true);
     assert.equal(summary.semanticGeneration, semGen);
-    // 1 _headers + 1 meta + 1 ids + 48 browse + 4096 t + 1024 ep + 4096 nb + 1024 fr + 1024 frt = 11315
-    assert.equal(summary.totalFiles, 11315);
+    // 1 _headers + 1 meta + 1 ids + 51 browse + 4096 t + 1024 ep + 4096 nb + 1024 fr + 1024 frt = 11318
+    assert.equal(summary.totalFiles, 11318);
     assert.ok(summary.totalFiles < 20000, "stays under Workers Free 20k asset cap");
 
     // Verify compact static ids.json omits adult movie:6666 and round-trips all non-adult IDs losslessly
@@ -319,12 +319,41 @@ test("buildStaticCatalogAssets matches dynamic Worker handlers 1:1 and never lea
     }
 
     // Fail-closed check: building without R2 shards omits ep/nb/fr/frt, and requireR2 throws loudly
+    // (with recent titles now, for the billboard's lists: a film, a series, an anime, and two that may not be in them)
+    const recentDb = new DatabaseSync(dbPath);
+    const copyAs = (from, id, over) => {
+      const row = { ...recentDb.prepare("SELECT * FROM titles WHERE id = ?").get(from), ...over, id };
+      const [media, tmdb] = id.split(":");
+      Object.assign(row, { pk: titlePk(media, Number(tmdb)), media, tmdb_id: Number(tmdb), imdb_id: `tt${tmdb.padStart(7, "0")}` });
+      const cols = Object.keys(row);
+      recentDb.prepare(`INSERT INTO titles (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...Object.values(row));
+    };
+    copyAs("movie:155", "movie:7001", { title: "Recent Film", release_date: "2026-11-01", collection_id: null });
+    copyAs("movie:155", "movie:7002", { title: "Recent Adult", release_date: "2026-11-01", is_adult: 1, collection_id: null });
+    copyAs("movie:155", "movie:7003", { title: "Half A Year Old", release_date: "2026-06-01", collection_id: null });
+    copyAs("tv:1399", "tv:7004", { title: "Recent Series", release_date: "2026-11-01", is_anime: 0 });
+    copyAs("tv:31911", "tv:7005", { title: "Recent Anime", release_date: "2026-11-01", is_anime: 1 });
+    recentDb.close();
     const dbOnlyOut = join(dir, "db-only-out");
     const dbOnly = buildStaticCatalogAssets({ dbPath, outDir: dbOnlyOut, nowMs: builtAt });
     assert.equal(dbOnly.groups.t.shards, 4096);
     const dbOnlyAnime = JSON.parse(readFileSync(join(dbOnlyOut, "s", "v1", "t", `${shardOf("tv:31911", NEIGHBOR_SHARD_BITS)}.json`), "utf8"))["tv:31911"];
     assert.equal("mainStudios" in dbOnlyAnime, false);
     assert.equal("franchiseChecked" in dbOnlyAnime, false, "no franchise-checked.json: nothing claims it was checked");
+    // The billboard's recent lists answer what the live Worker does, and never hold an adult title
+    clearWorkerCaches();
+    const liveDb = createD1Mock(dbPath);
+    try {
+      const want = { films: ["movie:7001"], series: ["tv:7004"], anime: ["tv:7005"] };
+      for (const list of Object.keys(RECENT_LISTS)) {
+        const file = JSON.parse(readFileSync(join(dbOnlyOut, "s", "v1", "browse", `recent-${list}.json`), "utf8"));
+        assert.deepEqual(file.items.map((i) => i.catalogId), want[list]);
+        assert.ok(file.items.every((i) => i.overview), `${list} carries descriptions`);
+        assert.deepEqual(file, (await handleQuery({ DB: liveDb }, new URLSearchParams(recentListParams(list, builtAt)), builtAt)).body);
+      }
+    } finally {
+      liveDb.close();
+    }
     assert.equal(dbOnly.groups.ep.shards, 0);
     assert.equal(dbOnly.groups.nb.shards, 0);
     assert.equal(dbOnly.groups.fr.shards, 0);

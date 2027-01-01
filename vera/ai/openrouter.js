@@ -87,6 +87,9 @@ export function createOpenRouterClient(deps = {}) {
     billboardAiEnabled() {
       return this.enabled() && (getSettings() || {}).veraAiBillboard !== false;
     },
+    tasteMatchOff() {
+      return (getSettings() || {}).veraVectorForYou === false;
+    },
     rerankEnabled() {
       return this.enabled() && (getSettings() || {}).veraAiRerank !== false;
     },

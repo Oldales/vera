@@ -1739,7 +1739,7 @@ class VeraAddonAndRestrictTest {
             }
         }.use { srv ->
             val base = "http://127.0.0.1:${srv.port}"
-            val client = VeraAddonClient(ageLookup)
+            val client = VeraAddonClient(ageLookup, armBase = "$base/arm")
             val addons = listOf(metaAddon(base, "fast"), metaAddon(base, "slow"))
             val plain = client.fetchMeta(addons, "series", "mal:57557")
             assertEquals("The One Piece", plain.metaJson?.optString("name"))
@@ -1760,6 +1760,80 @@ class VeraAddonAndRestrictTest {
             val only = client.fetchMeta(addons, "series", "mal:60253")
             assertEquals("Munchkin", only.metaJson?.optString("name"))
             assertTrue("not held up when nobody else answers", System.nanoTime() - began < 3_000_000_000L)
+        }
+    }
+
+    /** No addon knows the id itself, and one never answers: ARM says whose answer is this title's, so nobody waits for it */
+    @Test
+    fun anAddonThatHangsDoesntHoldUpATitleArmKnows() = runBlocking {
+        VeraHttp.initApiCacheDir(tmp.newFolder("hang_http"))
+        val ageLookup = VeraAgeLookup(VeraDiskCache(tmp.newFolder("hang_disk")), { _, _ -> null })
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        val release = CountDownLatch(1)
+        var armUp = true
+        var armFault = false
+        LocalHttpServer { _, path, _, _ ->
+            val p = path.replace("%3A", ":")
+            when {
+                p.startsWith("/arm/") -> {
+                    asked.add(p)
+                    Thread.sleep(150)
+                    if (armFault) jsonResp(200, "{}") else if (armUp) jsonResp(200, """{"anidb":18325,"anilist":171630,"kitsu":48322,"myanimelist":57557}""") else jsonResp(503, "{}")
+                }
+                p.startsWith("/hangs/") -> {
+                    release.await(12, TimeUnit.SECONDS)
+                    jsonResp(404, "{}")
+                }
+                p.startsWith("/wrong/") -> jsonResp(200, """{"meta":{"id":"kitsu:13510","type":"series","name":"Beyblade Burst God","videos":[${episodes("kitsu:13510", 51)}]}}""")
+                p.startsWith("/right/") -> jsonResp(200, """{"meta":{"id":"kitsu:48322","type":"series","name":"The One Piece","videos":[${episodes("kitsu:48322", 7)}]}}""")
+                p.startsWith("/rightImdb/") -> jsonResp(200, """{"meta":{"id":"kitsu:48322","imdb_id":"tt5","type":"series","name":"The One Piece","videos":[${episodes("kitsu:48322", 7)}]}}""")
+                p.startsWith("/wrongImdb/") -> jsonResp(200, """{"meta":{"id":"anilist:999","imdb_id":"tt5","type":"series","name":"Another","videos":[${episodes("anilist:999", 51)}]}}""")
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            suspend fun ask(vararg names: String, page: Boolean): Pair<String?, Long> {
+                // (a client of its own each time: nothing remembered)
+                val client = VeraAddonClient(ageLookup, armBase = "$base/arm")
+                val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+                val began = System.nanoTime()
+                val got = client.fetchMeta(
+                    names.map { metaAddon(base, it) }, "series", "mal:57557", forceNetwork = true,
+                    repairAsyncScope = scope.takeIf { page }, onRepaired = if (page) ({ }) else null,
+                )
+                return got.metaJson?.optString("name") to (System.nanoTime() - began) / 1_000_000
+            }
+            val (name, ms) = ask("wrong", "right", "hangs", page = true)
+            assertEquals("The One Piece", name)
+            assertTrue("$ms ms", ms < 2_500)
+            assertEquals(listOf("/arm/ids"), asked.map { it.substringBefore('?') }.distinct())
+
+            // (everyone has answered and they don't agree: ARM's word is waited for, and the wrong one doesn't win by being first)
+            assertEquals("The One Piece", ask("wrong", "right", page = false).first)
+
+            // (also when they share an IMDb id, and the wrong one has more episodes)
+            VeraHttp.initApiCacheDir(tmp.newFolder("hang_http_imdb"))
+            assertEquals("The One Piece", ask("rightImdb", "wrongImdb", page = false).first)
+
+            // (a fault isn't believed for the week its answers are kept)
+            VeraHttp.initApiCacheDir(tmp.newFolder("hang_http_fault"))
+            armFault = true
+            ask("wrong", "right", page = false)
+            armFault = false
+            assertEquals("The One Piece", ask("wrong", "right", page = false).first)
+            // (and a good answer is: nobody is asked again)
+            val times = asked.size
+            assertEquals("The One Piece", ask("wrong", "right", page = false).first)
+            assertEquals(times, asked.size)
+
+            // (ARM is down: as before, once the last one has answered)
+            armUp = false
+            VeraHttp.initApiCacheDir(tmp.newFolder("hang_http_2"))
+            val late = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { kotlinx.coroutines.delay(700); release.countDown() }
+            val (second, took) = ask("right", "hangs", page = true)
+            late.join()
+            assertEquals("The One Piece", second)
+            assertTrue("$took ms", took in 600..4_000)
         }
     }
 

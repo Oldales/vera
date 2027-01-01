@@ -281,6 +281,9 @@ struct Details {
     var veraViewer: String
     /** The ids it goes by ("mal:57557"), on Vera's own answer (VeraTitleIdentity.kt) */
     var ids: [String]
+    /** Whether it's out, in its addon's words ("Not yet aired": only on Vera's own answer), and since when */
+    var status: String?
+    var released: String?
 
     init(_ o: JSON) {
         let vera = o.object("vera")
@@ -289,6 +292,8 @@ struct Details {
         veraViewer = vera?.text("viewer") ?? ""
         let meta = o.object("meta")
         ids = meta?.strings("veraIds") ?? []
+        status = meta?.text("status")
+        released = meta?.text("released")
         adultMarked = meta.map(HomeTitleFilter.isAdultJSON) ?? false
         let selected = o.object("selected")
         let resume = o.object("resume")

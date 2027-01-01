@@ -603,6 +603,9 @@ function createEngineViews({
         state: loadable(meta),
         vera: titleState(s.selected && s.selected.metaPath),
         meta: m && Object.assign(preview(m), {
+          // (whether it's out at all: comingWhen)
+          status: m.status || null,
+          released: m.released || null,
           cast: linksOf(m.links, "Cast"),
           directors: linksOf(m.links, "Directors"),
           videos: (m.videos || []).map((v) => ({

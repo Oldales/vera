@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.net
 
 import com.notdxbi.dxbi.tv.ranking.VeraTitleIdentity
+import com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,8 +29,8 @@ internal class VeraMetaKeep(private val disk: VeraDiskCache) {
 
         private val META = listOf(
             "id", "type", "name", "poster", "background", "logo", "posterShape", "releaseInfo", "runtime", "imdbRating",
-            "description", "genres", "genre", "cast", "director", "directors", VeraAddonClient.MERGED_NAME_KEY,
-            VeraTitleIdentity.KEY,
+            "description", "genres", "genre", "cast", "director", "directors", "status", "released",
+            VeraAddonClient.MERGED_NAME_KEY, VeraTitleIdentity.KEY,
         )
         private val VIDEO = listOf(
             "id", "title", "name", "season", "episode", "number", "thumbnail", "released", "overview", "description",
@@ -43,7 +44,10 @@ internal class VeraMetaKeep(private val disk: VeraDiskCache) {
             objects(meta, "trailers") { pick(it, listOf("source")) }?.let { out.put("trailers", it) }
             objects(meta, "trailerStreams") { pick(it, listOf("ytId")) }?.let { out.put("trailerStreams", it) }
             objects(meta, "videos") { v ->
-                pick(v, VIDEO).also { o -> v.optJSONObject("seriesInfo")?.let { o.put("seriesInfo", pick(it, listOf("season", "episode"))) } }
+                pick(v, VIDEO).also { o -> v.optJSONObject("seriesInfo")?.let { o.put("seriesInfo", pick(it, listOf("season", "episode"))) }
+                    // (only without a date: with one, the day says it, also once it has passed)
+                    if (v.optBoolean("upcoming") && VeraTitleMetadata.parseIsoDays(v.optString("released")) == null) o.put("upcoming", true)
+                }
             }?.let { out.put("videos", it) }
             return out
         }

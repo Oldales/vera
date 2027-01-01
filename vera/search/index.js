@@ -1222,6 +1222,7 @@
     genres(...a) { return veraRecs.genres(...a); },
     recentBillboardCandidates(...a) { return veraBillboardPool.recentBillboardCandidates(...a); },
     curateBillboardPool(...a) { return veraBillboardPool.curateBillboardPool(...a); },
+    canCurateBillboard() { return veraBillboardPool.canCurate(); },
     tasteIsDismissed(...a) { return veraTaste.tasteIsDismissed(...a); },
     more(...a) { return veraMoreLike.more(...a); },
     moodsState(...a) { return veraMood.moodsState(...a); },

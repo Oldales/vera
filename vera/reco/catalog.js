@@ -48,6 +48,8 @@ export function createCatalog(deps = {}) {
   let staticCooldownUntil = 0;
   // Isolated backoff for optional `/s/v1/ids.json` so a 404 before deploy NEVER trips `staticCooldownUntil`.
   let idMapBackoffUntil = 0;
+  // The same for the billboard's recent lists (`CatalogStaticSpec.recent_failure_preserves_main_static_cooldown`).
+  let recentBackoffUntil = 0;
   let idMapSnap = null;
   let idMapInFlight = null;
   let idMapGen = 0;
@@ -195,7 +197,12 @@ export function createCatalog(deps = {}) {
     return `/s/v1/browse/${mediaKey}-${params.sort}-p${pg}.json`;
   };
 
-  const fetchStaticJson = async (path, { timeoutMs = QUERY_TIMEOUT_MS, force = false } = {}) => {
+  // (`onFail`: a file that may not be there yet keeps a backoff of its own instead of stopping the other static files)
+  const fetchStaticJson = async (path, { timeoutMs = QUERY_TIMEOUT_MS, force = false, onFail = null } = {}) => {
+    const coolDown = () => {
+      if (typeof onFail === "function") onFail();
+      else staticCooldownUntil = Date.now() + COOLDOWN_MS;
+    };
     const base = getStaticEndpoint();
     const fn = getFetch();
     if (!base || !fn || (!force && Date.now() < staticCooldownUntil)) return { ok: false, data: null };
@@ -216,12 +223,12 @@ export function createCatalog(deps = {}) {
           signal: makeSignal(timeoutMs),
         });
         if (!res || res.status !== 200) {
-          staticCooldownUntil = Date.now() + COOLDOWN_MS;
+          coolDown();
           return { ok: false, data: null };
         }
         const data = await res.json();
         if (!data || typeof data !== "object" || Array.isArray(data)) {
-          staticCooldownUntil = Date.now() + COOLDOWN_MS;
+          coolDown();
           return { ok: false, data: null };
         }
         if (staticShardGen === gen) {
@@ -230,13 +237,25 @@ export function createCatalog(deps = {}) {
         }
         return { ok: true, data };
       } catch (err) {
-        if (!isAbortOrTimeout(err)) staticCooldownUntil = Date.now() + COOLDOWN_MS;
+        if (!isAbortOrTimeout(err)) coolDown();
         return { ok: false, data: null };
       }
     })().finally(() => { if (staticShardInFlight.get(path) === p) staticShardInFlight.delete(path); });
     staticShardInFlight.set(path, p);
     return p;
   };
+
+  // Home's billboard: recent titles many people know, best known first. The daily build makes the same three answers
+  // (`RECENT_LISTS` in tools/catalog-builder/static-assets.mjs). Anime is a list of its own: AniList's popularity puts it
+  // above nearly every other series.
+  const RECENT_DAYS = 180;
+  const RECENT_LIMIT = 60;
+  const RECENT_LISTS = {
+    films: { media: "movie", minScore: "620" },
+    series: { media: "tv", isAnime: "0", excludeTvGenres: STATIC_TV_NOISE, minScore: "640" },
+    anime: { media: "tv", isAnime: "1", excludeTvGenres: STATIC_TV_NOISE, minScore: "700" },
+  };
+  const RECENT_BACKOFF_MS = 10 * 60 * 1000;
 
   // Description search keeps its own quiet time: when it's down, the rest of the catalog goes on as before.
   // "disabled" and an older Worker can last for days, the day's budget until midnight, the rest a minute.
@@ -343,6 +362,7 @@ export function createCatalog(deps = {}) {
       popularity: tmdbLikePop,
       original_language: n.lang || "",
       adult: !!n.isAdult,
+      _digitalDate: typeof n.digitalDate === "string" ? n.digitalDate : "",
       _media: media,
       _imdbId: typeof n.imdbId === "string" && /^tt\d+$/.test(n.imdbId) ? n.imdbId : null,
     };
@@ -357,10 +377,16 @@ export function createCatalog(deps = {}) {
       return !!getStaticEndpoint() && !!getFetch() && now >= staticCooldownUntil;
     },
 
+    /** There is a catalog to ask, also while it rests after an error. */
+    reachable() {
+      return !!getFetch() && (!!getEndpoint() || !!getStaticEndpoint());
+    },
+
     resetCooldown() {
       cooldownUntil = 0;
       staticCooldownUntil = 0;
       idMapBackoffUntil = 0;
+      recentBackoffUntil = 0;
       forYouQuietUntil = 0;
       forYouDisabledUntil = 0;
       titleIntelGen += 1;
@@ -678,6 +704,47 @@ export function createCatalog(deps = {}) {
         total: null,
         fromCatalog: true,
       };
+    },
+
+    /** `/v1/query` params of one recent list (`films`, `series` or `anime`), before the viewer's audience. */
+    recentParams(list, nowMs = Date.now()) {
+      const own = Object.prototype.hasOwnProperty.call(RECENT_LISTS, list) ? RECENT_LISTS[list] : null;
+      return own && {
+        ...own,
+        sort: "popular",
+        dir: "desc",
+        page: "1",
+        limit: String(RECENT_LIMIT),
+        hasImdb: "1",
+        releasedAfter: isoDaysOffset(-RECENT_DAYS, nowMs),
+        releasedBefore: isoDaysOffset(0, nowMs),
+        include: "overview",
+      };
+    },
+
+    /**
+     * One recent list for Home's billboard: the daily file for the default audience, else the Worker. Rows are
+     * `toTmdbRow`'s with `_digitalDate`. Empty when neither answers (the billboard then asks TMDB, with a key).
+     */
+    async fetchRecent(list, { kidsAge = 0, isKids = false, includeAdult = viewerAllowsAdult(), timeoutMs = 1800 } = {}) {
+      const params = this.recentParams(list);
+      if (!params) return [];
+      let data = null;
+      if (isDefaultAudience({ kidsAge, isKids, includeAdult }) && this.staticEnabled() && Date.now() >= recentBackoffUntil) {
+        const st = await fetchStaticJson(`/s/v1/browse/recent-${list}.json`, {
+          timeoutMs, onFail: () => { recentBackoffUntil = Date.now() + RECENT_BACKOFF_MS; },
+        });
+        if (st.ok && Array.isArray(st.data.items)) data = st.data;
+      }
+      if (!data && this.enabled()) {
+        data = await this.getJson("/v1/query", { ...params, ...audienceParams({ kidsAge, isKids, includeAdult: includeAdult === true }) }, { timeoutMs });
+      }
+      const items = data && Array.isArray(data.items) ? data.items : [];
+      try { this.seedImdbIds(items); } catch (_) { /* optional cache warm */ }
+      return items.map((item) => {
+        const row = this.toTmdbRow(item);
+        return row && { ...row.t, _digitalDate: typeof item.digitalDate === "string" ? item.digitalDate : "" };
+      }).filter(Boolean);
     },
 
     /**

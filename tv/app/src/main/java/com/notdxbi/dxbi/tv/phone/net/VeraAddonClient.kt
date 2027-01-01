@@ -46,6 +46,7 @@ class VeraAddonClient(
     private val ageLookup: VeraAgeLookup,
     private val clientOverride: OkHttpClient? = null,
     private val imdbSuggestBase: String? = DEFAULT_IMDB_SUGGEST_BASE,
+    private val armBase: String = "https://arm.haglund.dev/api/v2",
 ) {
     data class RawCatalogRow(
         val index: Int,
@@ -496,10 +497,13 @@ class VeraAddonClient(
         var pendingSeriesAnswers: java.util.concurrent.atomic.AtomicReferenceArray<JSONObject?>? = null
         val prefetched = HashMap<String, Deferred<JSONObject?>>()
 
+        /** ARM's numbers for [id], once an answer under another one made it worth asking */
+        val idList = AtomicReference<Map<String, String>?>(null)
+
         /** The answers so far that are about this title (TitleIdentitySpec.lean), install order */
         fun gathered(all: java.util.concurrent.atomic.AtomicReferenceArray<JSONObject?>): List<Pair<AddonDescriptor, JSONObject>> {
             val got = candidates.indices.mapNotNull { i -> all.get(i)?.let { candidates[i].first to it } }
-            return VeraTitleIdentity.usable(got.map { it.second }, id).map { got[it] }
+            return VeraTitleIdentity.usable(got.map { it.second }, id, idList.get()).map { got[it] }
         }
 
         fun readMeta(addon: AddonDescriptor, body: String): JSONObject? {
@@ -523,6 +527,25 @@ class VeraAddonClient(
             val remaining = AtomicInteger(candidates.size)
             val jobs = ArrayList<Deferred<JSONObject?>>(candidates.size)
             val answers = java.util.concurrent.atomic.AtomicReferenceArray<JSONObject?>(candidates.size)
+            // (0: not asked, 1: asked, 2: it answered or failed)
+            val listStep = AtomicInteger(0)
+            /** One that ARM has under this id is the page without waiting for an addon that may hang */
+            fun offerListed() {
+                val list = idList.get() ?: return
+                for (i in candidates.indices) {
+                    val meta = answers.get(i) ?: continue
+                    if (VeraTitleIdentity.listed(meta, list, id)) {
+                        winner.complete(candidates[i].first to meta)
+                        return
+                    }
+                }
+            }
+            /** Everyone has answered. When they may be different titles and ARM is still looking, it gets to say which */
+            fun settle() {
+                if (remaining.get() > 0) return
+                if (listStep.get() == 1 && !VeraTitleIdentity.agreed(candidates.indices.mapNotNull { answers.get(it) }, id)) return
+                winner.complete(gathered(answers).firstOrNull())
+            }
             for ((index, pair) in candidates.withIndex()) {
                 val (addon, url) = pair
                 val job = metaFetchScope.async {
@@ -534,15 +557,25 @@ class VeraAddonClient(
                     }
                     if (meta != null) {
                         answers.set(index, meta)
-                        // (under another database's id it may be another title: it waits until all have answered)
+                        // (under another database's id it may be another title: it waits until all have answered, or
+                        // ARM has that one under this id too)
                         if (VeraTitleIdentity.direct(meta, id)) winner.complete(addon to meta)
+                        else if (listStep.compareAndSet(0, 1)) {
+                            val asked = metaFetchScope.launch {
+                                idList.set(askIdList(id))
+                                offerListed()
+                            }
+                            asked.invokeOnCompletion {
+                                listStep.set(2)
+                                settle()
+                            }
+                            winner.invokeOnCompletion { asked.cancel() }
+                        } else offerListed()
                     }
                     meta
                 }
                 job.invokeOnCompletion {
-                    if (remaining.decrementAndGet() == 0) {
-                        winner.complete(gathered(answers).firstOrNull())
-                    }
+                    if (remaining.decrementAndGet() == 0) settle()
                 }
                 jobs += job
                 prefetched.putIfAbsent(url, job)
@@ -1072,6 +1105,19 @@ class VeraAddonClient(
         return out
     }
 
+    /** ARM's numbers for an anime [id] (arm.haglund.dev, which Skip intro asks too); null when it can't say */
+    private suspend fun askIdList(id: String): Map<String, String>? {
+        val (source, number) = VeraTitleIdentity.listPlace(id) ?: return null
+        val url = "${armBase.trimEnd('/')}/ids?source=$source&id=$number"
+        suspend fun ask(again: Boolean): VeraHttp.VeraHttpResponse? =
+            safeGetCached(url, ID_LIST_POLICY, forceNetwork = again, timeoutMs = ID_LIST_MS, maxBytes = 64L * 1024)?.takeIf { it.code == 200 }
+        fun read(resp: VeraHttp.VeraHttpResponse) = runCatching { JSONObject(resp.body) }.getOrNull()?.takeIf { VeraTitleIdentity.about(it, id) }
+        val first = ask(false) ?: return null
+        // (one that isn't about this id was kept too: it isn't believed for the week. "null" is ARM not having it.)
+        val answer = read(first) ?: if (first.fromCache && first.body.trim() != "null") ask(true)?.let(::read) else null
+        return answer?.let { VeraTitleIdentity.list(it, id) }
+    }
+
     private suspend fun fetchCatalog(
         url: String?,
         policy: VeraHttp.VeraCachePolicy,
@@ -1264,6 +1310,8 @@ class VeraAddonClient(
         private val EPISODE_FROM_ID_RE = Regex(":\\d+:(\\d+)$")
         /** A very long series' meta (thousands of episodes with overviews) passes getCached's 4 MB cap */
         private const val META_MAX_BYTES = 16L * 1024 * 1024
+        private const val ID_LIST_MS = 4_000
+        private val ID_LIST_POLICY = VeraHttp.VeraCachePolicy(maxAgeSeconds = 7 * 86_400, staleOnErrorSeconds = 30 * 86_400)
         private val METAHUB_EPISODE_RE = Regex("^https://episodes\\.metahub\\.space/")
         private val METAHUB_ANY_RE = Regex("metahub\\.space")
         private val PLACEHOLDER_RE = Regex("missing|placeholder|no[-_]?(poster|image|img|art)|default[-_]?poster", RegexOption.IGNORE_CASE)

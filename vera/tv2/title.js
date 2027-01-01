@@ -323,11 +323,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       signature(meta, lib) {
         const st = (lib && lib.state) || {};
         const vids = videosOf(meta);
-        let s = `${meta.id || ""}\x1f${meta.name || ""}\x1f${meta.logo || ""}\x1f${meta.background || ""}\x1f${vids.length}`;
+        let s = `${meta.id || ""}\x1f${meta.name || ""}\x1f${meta.logo || ""}\x1f${meta.background || ""}\x1f${vids.length}\x1f${new Date().toISOString().slice(0, 10)}`;
         if (lib) s += `\x1f${lib.removed ? 1 : 0},${lib.temp ? 1 : 0},${st.video_id || ""},${st.timeOffset || 0},${st.duration || 0},${st.timesWatched || 0},${st.flaggedWatched || 0},${st.watched || ""}`;
         for (let i = 0; i < vids.length; i++) {
           const v = vids[i];
-          s += `|${v && v.watched ? 1 : 0},${Math.round(Number(v && v.progress) || 0)}`;
+          s += `|${v && v.watched ? 1 : 0}${v && v.upcoming ? 1 : 0},${Math.ceil(Number(v && v.progress) || 0)}`;
         }
         return s;
       },
@@ -724,7 +724,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       },
 
       topAction(act, anchor) {
-        if (act === "play") return this.play(null, anchor);
+        if (act === "play") {
+          if (!this.model || !this.model.coming) return this.play(null, anchor);
+          T.toast("Not out yet. Anything found already is under Streams.");
+          return true;
+        }
         if (act === "mylist") return this.toggleList();
         if (act === "streams") return this.streamsWindow(this.model.series ? this.model.resume.video : null, anchor);
         if (act === "watched") return this.toggleWatched();

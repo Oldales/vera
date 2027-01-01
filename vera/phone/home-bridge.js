@@ -58,7 +58,7 @@
       // once the profile's library & For you cache finish loading (after a profile switch or cold 2.5 s timeout).
       async veraUpgradeBillboard() {
         if (!settings.billboard) return null;
-        const curateWanted = typeof veraSearch !== "undefined" && !restrict.kidsAge() && !!apiKey("tmdbKey");
+        const curateWanted = typeof veraSearch !== "undefined" && !restrict.kidsAge() && veraSearch.canCurateBillboard();
         if (!curateWanted) return null;
         const aiOn = typeof veraAi !== "undefined" && typeof veraAi.billboardAiEnabled === "function" && veraAi.billboardAiEnabled();
         const wantSource = aiOn ? "ai" : "det";

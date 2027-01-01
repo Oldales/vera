@@ -9,7 +9,7 @@ import org.json.JSONObject
 object VeraAiringNow {
     private val AIRING = Regex("\\bairing\\b")
     private val LATER = Regex("upcoming|\\bsoon\\b|\\bnext\\b|\\bnot\\b")
-    private val NOT_OUT = setOf("not yet aired", "upcoming", "not yet released", "unreleased", "tba")
+    internal val NOT_OUT = setOf("not yet aired", "upcoming", "not yet released", "unreleased", "tba")
     private val OUT = setOf("continuing", "currently airing", "ended", "finished airing", "released", "returning series")
     private val DAY = Regex("^\\d{4}-\\d{2}-\\d{2}")
 

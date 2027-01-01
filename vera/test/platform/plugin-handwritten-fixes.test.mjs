@@ -614,7 +614,7 @@ describe("Area 11 #4: hero.load() 18+ nowOwner & hero.ensure() det redraw", () =
       veraAi: { billboardAiEnabled: () => aiEnabled, readBillboardCache: () => null, readStore: () => ({ items: {} }) },
       veraSearch: {
         allowAdult: () => adultOn, libraryState: () => "mine", libraryOnItsWay: () => false,
-        tasteSnapshot: () => null, recentBillboardCandidates: async () => [],
+        canCurateBillboard: () => true, tasteSnapshot: () => null, recentBillboardCandidates: async () => [],
         curateBillboardPool: () => new Promise((r) => { resolveCurate = r; }),
       },
     };

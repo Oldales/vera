@@ -227,6 +227,7 @@
     .primary, .glass, .soft { padding: 0 1.28em; border-radius: .72em; }
     .primary { background: white; color: #0b0e12; border-color: transparent; font-weight: 700; gap: .73em; overflow: hidden; }
     .primary:hover { background: #e7e9ec; }
+    .primary.coming, .primary.coming:hover { background: #ffffff1c; color: #d5d8de; border-color: #ffffff10; cursor: default; opacity: 1; }
     .primary svg, .glass svg { width: 1.34em; height: 1.34em; }
     .primary .remain {
         font-size: .91em;

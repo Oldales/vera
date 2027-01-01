@@ -248,6 +248,7 @@ html[data-dx-lite] .vera-tv2-title.shelves .vt-bd { filter: none; opacity: 0.18;
 }
 .vera-tv2-title .vt-play svg { width: 19px; height: 19px; flex: none; }
 .vera-tv2-title .vt-play .sm { font-weight: 400; color: #444; font-size: 14px; }
+.vera-tv2-title .vt-soon { background: #2a2a30; color: #c9c9d1; }
 .vera-tv2-title .vt-play:is(.on, :focus) { box-shadow: 0 0 0 3px #000, 0 0 0 6px #fff; transform: scale(1.03); }
 .vera-tv2-title .vt-rnd {
   width: 84px;
