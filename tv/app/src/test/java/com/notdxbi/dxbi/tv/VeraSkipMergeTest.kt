@@ -176,6 +176,15 @@ class VeraSkipMergeTest {
     }
 
     @Test
+    fun upNextWaitsWhileTheScreenIsLockedOrSomethingIsOverTheVideo() {
+        assertEquals(true, veraUpNextCanShow(controlsVisible = false, locked = false, sheetOpen = false, guideOpen = false))
+        assertEquals(false, veraUpNextCanShow(controlsVisible = false, locked = true, sheetOpen = false, guideOpen = false))
+        assertEquals(false, veraUpNextCanShow(controlsVisible = true, locked = false, sheetOpen = false, guideOpen = false))
+        assertEquals(false, veraUpNextCanShow(controlsVisible = false, locked = false, sheetOpen = true, guideOpen = false))
+        assertEquals(false, veraUpNextCanShow(controlsVisible = false, locked = false, sheetOpen = false, guideOpen = true))
+    }
+
+    @Test
     fun veraClosedInCreditsCountsTheSecondsBeforeThemAndOnlyRealCredits() {
         val dur = 2_880_000L // 48 min, credits at 41:00
         assertEquals(true, veraClosedInCredits(2_460_000L, dur, 2460.0))
