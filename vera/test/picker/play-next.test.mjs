@@ -842,7 +842,7 @@ describe("Android phone Skip intro / Skip outro / Up next redesign contracts", {
     // REV 131 unified segment sanitization & continuous short-show card window
     assert.match(player, /veraValidSegments\(segments, durationMs\)/);
     assert.match(player, /exo\.duration < 30_000/);
-    assert.match(player, /veraUpNextCardWindowMs\(duration, veraCardMs, \(upNextSeconds \* 1000\.0 \* speed\)\.toLong\(\)\)/);
+    assert.match(player, /veraUpNextAt\(credits, extras\?\.creditsHeardMs, duration, veraCardMs, upNextSeconds, speed\)/);
     assert.match(player, /private var upNextTotal = 0/);
     assert.match(player, /if \(pid\.isNotEmpty\(\) && pid != veraPlaybackId\) return/);
     assert.match(player, /if \(next != null && ::controls\.isInitialized\) updateUpNext\(\)/);

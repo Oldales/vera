@@ -1238,15 +1238,10 @@ class PlayerActivity : AppCompatActivity() {
         val duration = exo.duration
         val credits = creditsForUpNext(duration).takeIf { it > 0.0 }?.let { (it * 1000).toLong() }
         // Vera: 10 s into the credits (with time for the countdown before the end), else the
-        // Next episode card setting (Off: no card; the next episode still starts at the end).
+        // Next episode card setting (Off: no card; the next episode still starts at the end). Not known online: by their music.
         // REV 131: continuous fallback window smoothly scaling from countdown on shorts up to veraCardMs.
         val speed = exo.playbackParameters.speed.takeIf { it > 0f } ?: 1f
-        val at = if (credits != null) minOf(credits + 10_000, maxOf(credits, duration - (upNextSeconds + 2) * 1000L))
-            else if (veraCardMs > 0) {
-                val win = veraUpNextCardWindowMs(duration, veraCardMs, (upNextSeconds * 1000.0 * speed).toLong())
-                if (win <= 0L) return
-                duration - win
-            } else return
+        val at = veraUpNextAt(credits, extras?.creditsHeardMs, duration, veraCardMs, upNextSeconds, speed) ?: return
         val hideAt = if (upNextOpenedAt != C.TIME_UNSET) minOf(at, upNextOpenedAt) else at
         if (exo.currentPosition < hideAt - 2000) {
             upNextDismissed = false
@@ -1851,6 +1846,9 @@ class PlayerActivity : AppCompatActivity() {
             seekFlash.visibility = View.VISIBLE
             handler.postDelayed(hideFlash, forMs)
         }
+
+        override val creditsOnlineMs: Long?
+            get() = player?.duration?.takeIf { it > 0 }?.let(::creditsForUpNext)?.takeIf { it > 0.0 }?.let { (it * 1000).toLong() }
 
         override fun activeResolvedHint(uri: String): String? =
             resolvedHintUrl?.takeIf { uri == canonicalUrl }

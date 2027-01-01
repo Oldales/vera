@@ -125,6 +125,20 @@ internal fun veraUpNextCanShow(controlsVisible: Boolean, locked: Boolean, sheetO
     !controlsVisible && !locked && !sheetOpen && !guideOpen
 
 /**
+ * Vera: where the Up Next card comes, in ms; null: no card. [online]: the credits' start by what was looked up, [heard]: by the ending this
+ * episode shares with another (`EndingTune`), which only counts when nothing was looked up (EndingTuneSpec.lean: cardAt). 10 s into
+ * the credits, with time for the countdown before the end; else [cardMs] before it, the viewer's setting (0: no card).
+ */
+internal fun veraUpNextAt(online: Long?, heard: Long?, durationMs: Long, cardMs: Long, countdownSec: Int, speed: Float): Long? {
+    fun inCredits(at: Long) = minOf(at + 10_000, maxOf(at, durationMs - (countdownSec + 2) * 1000L))
+    if (online != null) return inCredits(online)
+    val win = veraUpNextCardWindowMs(durationMs, cardMs, (countdownSec * 1000.0 * speed).toLong())
+    if (win <= 0L) return null
+    if (heard != null && heard > durationMs * VERA_CREDITS_FROM && heard <= durationMs - 5000) return inCredits(heard)
+    return durationMs - win
+}
+
+/**
  * Vera (REV 131): continuous fallback Up Next card window (ms before end) when credit times aren't known.
  * The countdown's length on short clips (30 s–2 min), a second more for each minute after that (19 s at 11 min), and quickly up to
  * [cardMs] from 15 to 20 min: a cartoon's credits are shorter than the setting (`veraNextCardWindowSec`, PlayerControlsSpec.lean section 5).
@@ -188,6 +202,8 @@ interface PlayerHost {
     /** Closes the player ([positionMs]/[durationMs]: where another app left it, instead of this one) */
     fun finishWith(ended: Boolean = false, next: Boolean = false, positionMs: Long? = null, durationMs: Long? = null)
     fun activeResolvedHint(uri: String): String? = null
+    /** Vera: where the credits start by what was looked up (ms), null when that's unknown */
+    val creditsOnlineMs: Long? get() = null
     fun consumeResolvedHint(uri: String): String? = null
     fun activeExternalSubtitle(): SelectedSubtitle? = null
     /** Vera: every subtitle file, those the video has and those that came later */
@@ -232,6 +248,8 @@ interface PlayerHooks {
     fun started(exo: ExoPlayer, controls: Controls) {}
     /** Vera: the video loads now: what it needn't wait for can start */
     fun prepared() {}
+    /** Vera: where the credits start by their music (ms), only for the Up Next card: a guess never marks anything watched, nor skips. Null: unknown. */
+    val creditsHeardMs: Long? get() = null
     /** Vera: who listens to the video's sound as it loads */
     val listener: VeraSoundListener? get() = null
     /** Vera (TV): who wants to know how long an MKV's pictures last (ns), as its tracks are read */

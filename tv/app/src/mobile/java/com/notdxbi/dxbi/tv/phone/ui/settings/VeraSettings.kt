@@ -602,6 +602,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                         historyBusy = false
                         historyError = deleteHistoryError(answer)
                         if (historyError.isEmpty()) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.notdxbi.dxbi.tv.playback.EndingEar.clear(context) }
                             sheet = null
                             VeraNotice.say(context, "History deleted")
                         }
@@ -629,6 +630,7 @@ fun VeraSettingsScreen(stremio: Stremio, onBack: () -> Unit, onCustomiseHome: ()
                             deleteDone = result.optString("text")
                             // (kept on this phone only, and it goes along)
                             com.notdxbi.dxbi.tv.playback.BorrowSyncLog.clear(com.notdxbi.dxbi.tv.playback.BorrowSyncLog.file(context))
+                            com.notdxbi.dxbi.tv.playback.EndingEar.clear(context)
                         } else deleteError = result?.optString("error").orEmpty().ifEmpty { "Vera didn't hear back. Check Cloud sync, then try again." }
                     }
                 },

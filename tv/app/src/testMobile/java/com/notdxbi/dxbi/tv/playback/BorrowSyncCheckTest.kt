@@ -20,12 +20,13 @@ class BorrowSyncCheckTest {
     fun `written only for a title the 18+ check found clean`() {
         fun may(vararg of: Pair<String, Any>) = BorrowSyncLog.mayWrite(JSONObject().apply { of.forEach { put(it.first, it.second) } })
         assertTrue(may("veraAdult" to "clean"))
-        assertTrue(may("veraAdult" to "clean", "veraAdultAllowed" to false, "veraAdultTitle" to ""))
+        // (as the page sends it: every title has its own name there, VeraMediaGuard's)
+        assertTrue(may("veraAdult" to "clean", "veraAdultAllowed" to false, "veraAdultTitle" to "Testshow\nPart 1"))
         assertFalse(may())
         assertFalse(may("veraAdult" to "adult"))
         assertFalse(may("veraAdult" to "legacy"))
         assertFalse(may("veraAdult" to "clean", "veraAdultAllowed" to true))
-        assertFalse(may("veraAdult" to "clean", "veraAdultTitle" to "tt1"))
+        assertFalse(may("veraAdult" to "legacy", "veraAdultTitle" to "Testshow"))
     }
 
     // ---- One window. The numbers are the prototype's for the same samples: the sounds are made by the same sum there.

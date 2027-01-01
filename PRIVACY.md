@@ -82,6 +82,9 @@ When you use **Share your setup**:
 - **Pictures over the seek bar (Android phone and tablet, only on the device):** with *Seek previews* on, the phone keeps small pictures of videos you
   watched in the app's cache, 24 MB at most and per profile, none of titles marked 18+. They're never uploaded. Signing out, **Delete my data** on that
   phone, deleting the profile there or turning the setting off deletes them.
+- **How episodes end (Android phone and tablet, only on the device):** to know when the credits start, the phone keeps a small print of the sound of the last
+  four minutes of up to three episodes of a show, for the 60 shows watched last. It's made of yes-or-no signs: no sound can be made from it again, and no title, profile or
+  day is in it. Nothing of titles marked 18+. It's never uploaded and in no backup. Signing out, **Delete my data**, **Delete all history** or deleting a profile on that phone deletes it.
 - **Encrypted setup envelopes:** deleted immediately when applied, or after 14 days if uncollected (or immediately when the link stops).
 - **Codes:** removed one day after they expire. **Wrong-code counts:** removed after about 2 to 3 hours.
 - **Links:** kept while active. A stopped link is removed 60 days after it stopped once cleaned up, or at most 90 days after stopping (14 days for legacy v1 migrated rows).

@@ -145,7 +145,9 @@ internal fun EditProfile(stremio: Stremio, p: Profile, d: Profiles, pin: String?
             when {
                 r == null -> problem = "Couldn't delete right now. Try again in a moment."
                 r.optBoolean("ok") -> {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.notdxbi.dxbi.tv.playback.SeekPreviewCache.clearViewer(app.cacheDir, p.id) }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.notdxbi.dxbi.tv.playback.SeekPreviewCache.clearViewer(app.cacheDir, p.id)
+                        com.notdxbi.dxbi.tv.playback.EndingEar.clear(app)
+                    }
                     stremio.veraForgetPages()
                     if (wasActive) {
                         VeraWelcome.clear()
