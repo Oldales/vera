@@ -94,6 +94,17 @@ class EndingTakeTest {
     }
 
     @Test
+    fun onlyATitleKnownNotToBeAdultIsHeard() {
+        fun of(mark: String) = org.json.JSONObject().put("veraAdult", mark).put("veraAdultTitle", "Testshow")
+        assertTrue(EndingEar.mayHear(of("clean"), null))
+        assertTrue(EndingEar.mayHear(of("clean"), of("clean")))
+        for (mark in listOf("adult", "legacy", "")) {
+            assertFalse(EndingEar.mayHear(of(mark), null))
+            assertFalse("the download was stored as '$mark'", EndingEar.mayHear(of("clean"), of(mark)))
+        }
+    }
+
+    @Test
     fun aClipOfASecondHasNoEnding() {
         val take = EndingTake(1_000)
         assertNull(take.next(0, 1_000) { _, _ -> Unit })

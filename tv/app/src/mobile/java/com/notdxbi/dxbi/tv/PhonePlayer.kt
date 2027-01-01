@@ -188,7 +188,10 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     }
 
     // Vera: where the credits start, by the music this episode's ending shares with the last one's
-    private val ending = com.notdxbi.dxbi.tv.playback.EndingEar(activity, stream, online = { host.creditsOnlineMs }) { film?.sound }
+    private val ending = com.notdxbi.dxbi.tv.playback.EndingEar(
+        activity, stream, saved = veraSavedId?.let { id -> Downloads.items.value.firstOrNull { it.id == id }?.stream ?: org.json.JSONObject() },
+        online = { host.creditsOnlineMs },
+    ) { film?.sound }
     override val creditsHeardMs get() = ending.creditsMs
 
     // Vera: small pictures over the seek bar, from a small copy

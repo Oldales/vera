@@ -29,11 +29,11 @@ import kotlin.math.roundToInt
  * [online]: where the credits start by what was looked up, only to write down how far off this is. [own]: the sound the video has loaded.
  */
 @OptIn(UnstableApi::class)
-internal class EndingEar(private val context: Context, stream: JSONObject, private val online: () -> Long?, private val own: () -> VeraAudioTracks?) {
+internal class EndingEar(private val context: Context, stream: JSONObject, saved: JSONObject?, private val online: () -> Long?, private val own: () -> VeraAudioTracks?) {
     // (a download's own name for it is metaId)
     private val show = stream.optString("veraTitle").ifEmpty { stream.optString("metaId") }
     private val episode = stream.optString("videoId")
-    private val on = show.isNotEmpty() && episode.isNotEmpty() && episode != show && BorrowSyncLog.mayWrite(stream) &&
+    private val on = show.isNotEmpty() && episode.isNotEmpty() && episode != show && mayHear(stream, saved) &&
         context.getSystemService(ActivityManager::class.java)?.isLowRamDevice != true
     private val since = cleared
     private val logSince = BorrowSyncLog.cleared
@@ -117,6 +117,10 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
             Log.w(TAG, "the ending can't be heard: ${e.javaClass.simpleName}")
             main.post { done = true }
             return
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "no memory to hear the ending")
+            main.post { done = true }
+            return
         }
         try {
             val sound = BorrowSyncEar.hear(
@@ -156,7 +160,8 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
             take.compared = true
             if (take === this.take) {
                 done = done || take.worthKeeping
-                if (at != null) creditsMs = at
+                // (also when it's nothing: with more of it heard, that's the better answer)
+                creditsMs = at
             }
         }
         // (cleared meanwhile: what this playback heard goes too)
@@ -178,6 +183,10 @@ internal class EndingEar(private val context: Context, stream: JSONObject, priva
     companion object {
         private const val TAG = "VeraEnding"
         private const val EVERY_MS = 2000L
+
+        /** Only a title known not to be 18+; what plays from a download ([saved]: how that was stored) has to be known by both */
+        fun mayHear(stream: JSONObject, saved: JSONObject?): Boolean = BorrowSyncLog.mayWrite(stream) && (saved == null || BorrowSyncLog.mayWrite(saved))
+
         private fun folder(context: Context) = File(context.noBackupFilesDir, "endings")
         private fun log(context: Context): File? = context.getExternalFilesDir(null)?.let { File(it, "endings.jsonl") }
 
