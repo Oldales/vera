@@ -517,6 +517,32 @@ def goesOn (free : Bool) (looked : Nat) (hs : List Hit) : Bool := decide (verdic
 theorem it_ends (free : Bool) (looked : Nat) (hs : List Hit) (h : mostPlaces free ≤ looked) : goesOn free looked hs = false := by
   simp [goesOn]; omega
 
+/-! Whether a copy is in pieces takes a few dozen looks of its own to find out, in which nothing else is found. So it's only asked once two places
+  disagree, or when listening ends without an answer: a copy that only needs a shift never waits for it. -/
+
+def disagree (hs : List Hit) : Bool := hs.any fun a => hs.any fun b => !near a.off b.off
+
+/-- `tried`: it was, for this copy. `ended`: listening has come to its end, or has just enough time left for this. -/
+def asksPieces (hs : List Hit) (tried ended : Bool) : Bool := !tried && !hs.isEmpty && (disagree hs || ended)
+
+theorem one_shift_doesnt_wait (hs : List Hit) (tried : Bool) (h : alike hs = true) : asksPieces hs tried false = false := by
+  have : disagree hs = false := by
+    simp only [alike, List.all_eq_true] at h
+    simp only [disagree, List.any_eq_false]
+    intro a ha hb
+    simp only [List.any_eq_true] at hb
+    obtain ⟨b, hb, hn⟩ := hb
+    simp [h a ha b hb] at hn
+  simp [asksPieces, this]
+
+/-- None that was found anywhere is given up without it: what was found to be in pieces before still is. -/
+theorem not_given_up_untried (hs : List Hit) (h : hs ≠ []) : asksPieces hs false true = true := by
+  cases hs <;> simp_all [asksPieces]
+
+theorem only_once (hs : List Hit) (ended : Bool) : asksPieces hs true ended = false := rfl
+
+theorem nothing_to_go_on_from (tried ended : Bool) : asksPieces [] tried ended = false := by simp [asksPieces]
+
 /-- What was found takes the place of what the viewer set by ear while it wasn't known: the two don't add up. -/
 def landed (_ : Placed) (found : Int) : Placed := { found, viewer := 0 }
 

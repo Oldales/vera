@@ -160,6 +160,11 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    and loaded a little, once per video, after 15 seconds of playing with 30 seconds of video loaded. Only on a connection that doesn't count its data,
    only from the list of streams the page already has, and only copies marked as ready there: nothing is looked up and no download is started for it.
    When the phone goes over to mobile data meanwhile, it stops.
+   The viewer's languages are, in this order: this title's own pick, the one they picked last whatever they watched (`VeraPlayerPrefs.lastAudio`, per profile, on this phone only;
+   it never chooses what plays), the two audio languages in the settings, and the phone's.
+   When three places can't tell whether a copy fits, it goes on listening (below) and loads the first one that does (`hearEarly`, `BorrowMixSpec.lean` section 7). It only reads while 30 seconds
+   of video are loaded, and 300 MB of both files at most (`EARLY_BYTES`). Nothing is heard, shown or said of it, found or not. A tap meanwhile ends it after the place it's at and goes on from
+   what was found.
 5. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
    without reloading the video or flushing the video buffer. Switching back to the video's own audio reads straight from
@@ -189,17 +194,21 @@ are the same episode and cut. So a few seconds of both are read at 10, 50 and 85
 - Both files' original language is compared when the copy has it too (5 s a place), else the dub itself with the video's sound (15 s), where music and noises are what's alike.
 - With the same length it looks 2 s either way. With another, or nothing found, 30 s either way in the middle, then at the start. An unclear place is tried again 25 s
   further on, and with two of three found the third gets one wide look. Two places are never enough: episodes share their opening, and a copy with a cut passed with two.
-- The video's file is read as well, as the player only has what's around the viewer. An MKV's seconds are read in one request, picture and all, when that's at most 4 s of the
+- The video's file is read as well, as the player only has what's around the viewer. A place is read from both files at once, and what was heard of the video is kept for the next copy and for
+  the looks after it. An MKV's seconds are read in one request, picture and all, when that's at most 4 s of the
   line and 64 MB (`inOneGo`; 4 MB on mobile data); sound alone took 48 requests for one place. A check is 6 to 9 requests and 4 to 7 s in the emulator.
 - The copy's sound begins to load when the first place agrees, not before: that takes dozens of requests, and one spent on a copy that's then left was missing for the next.
 - A spare is compared later, once what plays has 15 s loaded and both hosts have 17 requests left. One that wasn't compared never takes over.
 - An answer is kept per profile and video, for the two files' sizes, the track and the video's length. *Can't tell* isn't, unless the viewer said yes: then it plays at once the next time, and is still listened to.
+  While the player is open what was found of such a copy is, so another tap goes on from there (`BorrowCompare.begun`).
 
 **Listening on** (phone; `BorrowListen`, `BorrowedAudio.listen`, `BorrowSyncSpec.lean` section 6). What three places can't tell, more of them may. The video keeps its own sound, the *Audio* menu says *Syncing…*, and the sound comes on by itself.
 
 - Up to 15 places a copy, 5 when the connection counts its data, three minutes and three copies at the most. The copy with the most alike so far goes first.
 - A shift counts once a second place has it within 100 ms, and it has to be found in each third of the video. A shared opening is never enough, however often it's heard. One place alone can be chance: it's left out.
 - It looks 2 s around what's known, and 30 s either way in a third where nothing is sure yet: a copy that was cut has another shift there. Shifts that differ, or that grow by a thousandth, make it *in pieces*.
+- Whether it's *in pieces* takes dozens of looks and nothing else is found meanwhile, so that's only asked once two places disagree, or when listening ended without an answer, and once a copy
+  (`BorrowListen.asksPieces`). Asked first, as it was, it cost a copy that only needed a shift 10 s.
 - One look at a time, only when the video has enough loaded and both hosts have requests left. In the emulator a look took 1 to 4 s and 2 to 6 requests.
 - *Play anyway* plays it by the best guess at once. Listening goes on, and once it's known the sound moves there and the viewer's own − and + goes back to 0, as it was for want of this. Not mixed in, it starts again at the new place.
 - When it can't be told, the sound is left alone: *Couldn't sync*, with *Try again* at other places.

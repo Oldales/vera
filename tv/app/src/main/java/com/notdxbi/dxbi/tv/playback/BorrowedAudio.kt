@@ -539,6 +539,10 @@ class BorrowedAudio(
         offer = null
         // (it's being got ready already: that one is waited for)
         val coming = aheadJob?.takeIf { it.isActive && aheadLanguage == language }
+        // (if it's only being listened to, that ends with the place it's at, and goes on here from what was found)
+        if (coming != null) aheadAsked = true
+        compare?.most = Long.MAX_VALUE
+        if (!byItself) prefs.lastAudio = language.code
         val theirs = if (coming != null) trying else null
         if (coming == null) aheadJob?.cancel() else trying = null
         if (coming == null && ahead?.language != language) dropAhead()
@@ -667,16 +671,27 @@ class BorrowedAudio(
      * More places of [copy] until it's known how it goes with the video. [BorrowFit.Unsure]: it can't be told. What plays goes first, and
      * [goesOn] says whether anybody still wants to know. It ends at [till].
      */
-    private suspend fun hearOut(compare: BorrowCompare, copy: BorrowSpare, till: Long, goesOn: () -> Boolean): BorrowFit? {
+    private suspend fun hearOut(compare: BorrowCompare, copy: BorrowSpare, till: Long, lowMs: Long = BorrowRules.FILM_LOW_MS, goesOn: () -> Boolean): BorrowFit? {
+        // (what it waits for can take a while, and whoever asked may be gone sooner)
+        suspend fun rest(mostMs: Long) { val end = minOf(till, now() + mostMs); while (now() < end && goesOn()) delay(WAIT_STEP_MS) }
         while (goesOn() && stillAllowed()) {
             val exo = exo ?: return null
-            compare.verdict(copy, exo.duration, freeLine())?.let { return it }
-            if (now() >= till) return BorrowFit.Unsure(copy.listen?.guess())
+            val fit = compare.verdict(copy, exo.duration, freeLine())
+            if (fit != null && fit !is BorrowFit.Unsure) return fit
+            val left = till - now()
+            if (left <= 0) return fit ?: BorrowFit.Unsure(copy.listen?.guess())
+            val apart = freeLine() && canMix(exo, copy.format) && BorrowListen.asksPieces(compare.found(copy), copy.apart, ended = fit != null || left <= PRIME_MS)
+            if (fit != null && !apart) return fit
             val busy = asking?.isActive == true || failoverJob?.isActive == true || spareJob?.isActive == true
             // (near its end the video has little left to load)
-            val low = filmBufMs < BorrowRules.FILM_LOW_MS && exo.isLoading
-            if (busy || low || paceLeft(copy) < LOOK_NEEDS) delay((till - now()).coerceIn(0, TICK_MS))
-            else if (!compare.listen(copy, exo.duration, PRIME_MS)) delay((till - now()).coerceIn(0, SPARE_LATER_MS))
+            val low = filmBufMs < lowMs && exo.isLoading
+            if (busy || low || paceLeft(copy) < LOOK_NEEDS) rest(TICK_MS)
+            else if (apart) {
+                val at = exo.currentPosition
+                compare.apart(copy, exo.duration, at, at + PIECES_AHEAD_MS, minOf(PRIME_MS, left))
+                // (it is, though maybe not known yet where the viewer is: [placed])
+                if (copy.fit === BorrowFit.Moves) return BorrowFit.Moves
+            } else if (!compare.listen(copy, exo.duration, PRIME_MS)) rest(SPARE_LATER_MS)
         }
         return null
     }
@@ -765,6 +780,7 @@ class BorrowedAudio(
         val copy = playing ?: return
         if (!canSyncAgain || !stillAllowed()) return
         copy.listen?.again()
+        copy.apart = false
         copy.fit = BorrowFit.Unsure(copy.listen?.guess())
         listenOn(which, copy)
     }
@@ -797,6 +813,8 @@ class BorrowedAudio(
     // ---- The viewer's other language, before they ask
 
     private var aheadLanguage: BorrowLanguage? = null
+    /** They picked it while it was being got ready */
+    private var aheadAsked = false
 
     private class BorrowAhead(val language: BorrowLanguage, val round: Round, val track: BorrowTrack)
 
@@ -813,22 +831,46 @@ class BorrowedAudio(
             val language = BorrowMixRules.which(wantedLanguages(), others()) ?: return@launch
             aheadLanguage = language
             val began = now()
-            val round = look(language, byItself = true, left = { PRIME_MS - (now() - began) }, early = true)
-            compare?.done()
-            val found = round.found ?: return@launch
-            trying = null
-            // (what's there stays, and the next piece is only asked for when they open the menu or pick it)
-            found.rest()
-            ahead = BorrowAhead(language, round, found)
-            Log.i(TAG, "${language.code} is ready, ${now() - began} ms")
+            val before = compare?.bytes ?: 0
+            // (not once they picked it: then it's theirs)
+            if (!aheadAsked) compare?.most = before + BorrowMixRules.EARLY_BYTES
+            try {
+                // (the same time as for a pick, so one that waits for this never has longer to wait)
+                var round = look(language, byItself = true, left = { minOf(PRIME_MS, ALL_MS - (now() - began)) }, early = true)
+                if (round.found == null) round = round.unsure?.let { hearEarly(it) } ?: return@launch
+                val found = round.found ?: return@launch
+                trying = null
+                // (what's there stays, and the next piece is only asked for when they open the menu or pick it)
+                found.rest()
+                ahead = BorrowAhead(language, round, found)
+                Log.i(TAG, "${language.code} is ready, ${now() - began} ms")
+            } finally {
+                Log.i(TAG, "early: ${((compare?.bytes ?: 0) - before) shr 20} MB compared, ${now() - began} ms")
+                compare?.most = Long.MAX_VALUE
+                // (whoever asked goes on with the video's file, and lets go of it later)
+                if (asking?.isActive != true && listenJob?.isActive != true && spareJob?.isActive != true) compare?.done()
+            }
         }
+    }
+
+    /** Goes on with what the early look couldn't tell until one fits, and loads that one (`BorrowMixSpec.lean`, section 7). Nothing of it is heard or said: it isn't
+     *  [listen], which belongs to a pick. null: none so far, and [BorrowCompare] keeps what's known for whoever picks it. */
+    private suspend fun hearEarly(of: BorrowUnsure): Round? {
+        val compare = compare ?: return null
+        val till = now() + LISTEN_MS
+        for (copy in of.all.take(LISTEN_COPIES)) {
+            val fit = hearOut(compare, copy, till, BorrowMixRules.EARLY_AHEAD_MS) { BorrowMixRules.worksOn(freeLine(), stillAllowed(), aheadAsked, compare.spent) } ?: return null
+            if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy, till)) return anyway(BorrowUnsure(of.language, copy, copy.fit!!), of.language) { PRIME_MS }
+        }
+        return null
     }
 
     private fun takeAhead(language: BorrowLanguage): Round? {
         val ahead = ahead ?: return null
         this.ahead = null
         aheadSince = 0
-        if (ahead.language != language || ahead.track.over || !stillAllowed()) {
+        // (in pieces it may not be known yet how it goes where they are by now: then it's looked at again)
+        if (ahead.language != language || ahead.track.over || !stillAllowed() || !ahead.track.map.known((exo?.currentPosition ?: 0) * 1000)) {
             ahead.track.close()
             return null
         }
@@ -900,7 +942,7 @@ class BorrowedAudio(
             var asking = true
             var handed = false
             try {
-                fit = compare.fit(index, exo?.duration ?: 0, left()) { laterUs ->
+                fit = compare.fit(index, exo?.duration ?: 0, left(), free = freeLine()) { laterUs ->
                     scope.launch {
                         if (asking && made == null) made = startTrackFor(opened, language, BorrowMap.shift(laterUs))?.also { trying = it }
                     }
@@ -923,12 +965,13 @@ class BorrowedAudio(
             }
             // (it couldn't be loaded)
             if (map != null) onWire()
-            else if (looksOn(index)) moving += index
+            // (one that couldn't be told is listened to first: most only need a shift, and [hearOut] asks for the pieces when it's time)
+            else if (fit === BorrowFit.Moves && looksOn(index)) moving += index
             if (!fit.knownNot) known = false
             if (fit === BorrowFit.Another) without += opened.copy.url
             if (fit is BorrowFit.Unsure) maybe += index
             next = null
-            while (next == null && queue.isNotEmpty() && left() > (if (moving.isEmpty()) LEAST_MS else PIECES_MS) && stillAllowed()) next = promoteSpareLink(queue.removeFirst(), without)
+            while (next == null && queue.isNotEmpty() && !compare.spent && left() > (if (moving.isEmpty()) LEAST_MS else PIECES_MS) && stillAllowed()) next = promoteSpareLink(queue.removeFirst(), without)
         }
         for (index in moving) {
             if (left() <= LEAST_MS || !stillAllowed()) break
@@ -936,7 +979,7 @@ class BorrowedAudio(
             return done(index, opened, sound, sound.map.let { if (it.simple) BorrowFit.Fits(-it.laterAt(0) / 1000) else BorrowFit.Moves }, queue.toList() + (moving - index), null, false)
         }
         // (the one with the most alike so far is listened to first: another episode's would take all its places before it's left)
-        maybe.sortByDescending { it.hits.size }
+        maybe.sortByDescending { compare.found(it).size }
         val unsure = maybe.firstOrNull()?.let { BorrowUnsure(language, it, it.fit!!, maybe) }
         return done(null, null, null, unsure?.fit, emptyList(), unsure, known && queue.isEmpty())
     }
@@ -1676,7 +1719,7 @@ class BorrowedAudio(
     /** What isn't heard doesn't load for ever */
     private fun idle(exo: ExoPlayer) {
         // (a pick waits for it when it's the same language, and stops it otherwise)
-        if (aheadJob?.isActive == true && !BorrowMixRules.goesOn(freeLine(), asked = asking?.isActive == true)) dropAhead()
+        if (aheadJob?.isActive == true && (!stillAllowed() || !BorrowMixRules.goesOn(freeLine(), asked = asking?.isActive == true))) dropAhead()
         val which = track
         if (warmSince > 0 && (which == null || mixed || !BorrowMixRules.warm(freeLine(), now() - warmSince))) {
             warmSince = 0

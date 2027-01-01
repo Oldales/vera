@@ -64,6 +64,8 @@ internal class BorrowSpare(
     /** Where it was found, by place, when that wasn't enough to tell, and what listening on makes of it ([BorrowCompare.listen]) */
     var hits: Map<Long, Long> = emptyMap()
     var listen: BorrowListen? = null
+    /** It was asked whether it's in pieces ([BorrowListen.asksPieces]) */
+    var apart = false
     /** The viewer has it played although it can't be told whether it fits */
     var anyway = false
 }

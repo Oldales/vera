@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Another language's sound is ready sooner (Android phone and tablet):** on Wi-Fi, Vera gets the language you're likely to want ready while you watch, now also when it has to listen longer
+  to know whether that copy fits. So a tap brings it on in about a second. Which language that is now counts the one you picked last, whatever you watched. Nothing shows or plays until you tap, and it
+  reads 300 MB a film at most. A tap nobody saw coming is quicker too: both files are read at once, and a copy that only needs a shift doesn't wait until Vera has checked whether it was cut
+  (35 to 19 s and 14.5 to 12.6 s for two test films in the emulator) (`BorrowedAudio.early`, `BorrowListen.asksPieces`, `BorrowCompare.begun`, `VeraPlayerPrefs.lastAudio`, `BorrowMixSpec.lean` section 7,
+  `BorrowSyncSpec.lean` section 6).
 - **An anime's page never mixes in another show (Android phone and tablet, iPhone and iPad):** *The One Piece* opened with Beyblade's logo. An addon had
   taken its MyAnimeList id for another show's, answered first and had more episodes, and the wrong logo was then remembered for two weeks. An answer under
   another id now counts only when it names the same title as the one for the id itself, and logos remembered so far are looked up again

@@ -195,6 +195,7 @@ class VeraTrackPrefsAdapter(private val prefs: VeraPlayerPrefs) : TrackPrefsPort
 
     override fun saveAudio(lang: String?) {
         prefs.audioLanguage = lang
+        if (!lang.isNullOrEmpty()) prefs.lastAudio = lang
     }
 
     override fun saveSubtitles(value: String?) {
