@@ -36,6 +36,7 @@ class VeraLogoDeciderTest {
     private val context: Context = object : ContextWrapper(null) {
         override fun getApplicationContext(): Context = this
         override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = Prefs(stored)
+        override fun deleteSharedPreferences(name: String?) = true
     }
 
     private inner class Source(var keyed: Boolean = true, var logos: suspend () -> List<String>?) : VeraLogoSource {

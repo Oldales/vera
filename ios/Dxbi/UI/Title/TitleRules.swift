@@ -4,6 +4,66 @@ import Network
 // The title page's rules, free of any view: when it says its addons can't be reached, what its sheets list, and its words.
 // As on Android (VeraDetailAnswer, VeraHeroRules, VeraDetailWords, VeraStreamSort).
 
+/**
+ * Whether Stremio's answer is about the title that was asked for. It shows the first addon that answers, also one that
+ * took another database's id for another title (TitleIdentitySpec.lean; Android: VeraTitleIdentity.kt)
+ */
+enum TitleIdentity {
+    enum Core: Equatable { case right, wait, other }
+
+    static func core(_ core: Details, own: Details?, ownSettled: Bool, id: String) -> Core {
+        guard core.state == .ready, let shown = core.title?.id, !shown.isEmpty, shown != id, !isImdb(id) else { return .right }
+        if let own, own.state == .ready { return same(numbers(core), numbers(own)) ? .right : .other }
+        return ownSettled ? .right : .wait
+    }
+
+    /** What the page goes by: [core], nothing yet, or [own] with the streams Stremio has for it */
+    static func shown(_ core: Details, own: Details?, ownSettled: Bool, id: String) -> Details {
+        switch self.core(core, own: own, ownSettled: ownSettled, id: id) {
+        case .right: return core
+        case .wait:
+            var d = core
+            d.state = .loading
+            d.title = nil
+            (d.cast, d.directors, d.videos) = ([], [], [])
+            (d.resumeVideoId, d.resumeMs, d.durationMs) = (nil, 0, 0)
+            return d
+        case .other:
+            guard var d = own else { return core }
+            d.videoId = core.videoId
+            d.streamsKey = core.streamsKey
+            return d
+        }
+    }
+
+    private static func isImdb(_ id: String) -> Bool { id.hasPrefix("tt") && Int(id.dropFirst(2)) != nil }
+
+    /** One number in common, and no database where they differ */
+    private static func same(_ a: [String: String], _ b: [String: String]) -> Bool {
+        let both = a.keys.filter { b[$0] != nil }
+        return !both.isEmpty && both.allSatisfy { a[$0] == b[$0] }
+    }
+
+    private static func numbers(_ d: Details) -> [String: String] {
+        var out: [String: String] = [:]
+        for id in [d.title?.id ?? ""] + d.ids {
+            let parts = id.split(separator: ":").map(String.init)
+            if isImdb(id) { out["imdb"] = out["imdb"] ?? id }
+            else if parts.count == 2, bases.contains(parts[0]) { out[parts[0]] = out[parts[0]] ?? parts[1] }
+        }
+        // (a show whose episodes come from several entries has no one number there)
+        var found: [String: Set<String>] = [:]
+        for video in d.videos {
+            let parts = video.id.split(separator: ":").map(String.init)
+            if parts.count > 2, bases.contains(parts[0]) { found[parts[0], default: []].insert(parts[1]) }
+        }
+        for (base, all) in found where all.count == 1 && out[base] == nil { out[base] = all.first }
+        return out
+    }
+
+    private static let bases: Set<String> = ["kitsu", "mal", "anilist", "anidb", "tmdb", "tvdb"]
+}
+
 /** When a title page shows "Couldn't reach your addons" (DetailAnswerSpec.lean), and what it holds a place for */
 enum DetailAnswerRules {
     static let waitSeconds: Double = 8.0

@@ -552,4 +552,44 @@ class DetailsResumeControllerTest {
         assertTrue(mergedNativeErr!!.directors.isEmpty())
         assertTrue(mergedNativeErr.cast.isEmpty())
     }
+
+    /** mal:57557 as recorded on 2027-01-01: the core showed Beyblade first */
+    @Test
+    fun theCoresAnswerForAnotherTitleIsNeverThePage() {
+        fun meta(id: String, name: String, video: String, vararg more: Pair<String, Any>) = JSONObject().put("id", id).put("type", "series").put("name", name)
+            .put("videos", JSONArray().put(JSONObject().put("id", video).put("title", "1").put("season", 1).put("episode", 1)))
+            .apply { for ((k, v) in more) put(k, v) }
+        fun core(meta: JSONObject) = JSONObject().put("state", "Ready").put("meta", meta)
+            .put("selected", JSONObject().put("metaPath", JSONObject().put("type", "series").put("id", "mal:57557")))
+            .put("resume", JSONObject().put("videoId", "kitsu:13510:4").put("timeOffset", 5))
+            .put("streams", JSONArray().put(JSONObject().put("addon", "A").put("state", "Ready").put("items", JSONArray())))
+        val beyblade = core(meta("kitsu:13510", "Beyblade Burst God", "kitsu:13510:1", "logo" to "https://x/b.png"))
+        val own = meta("mal:57557", "The One Piece", "kitsu:48322:1", "_kitsuId" to 48322)
+        fun read(core: JSONObject?, native: VeraAddonClient.NativeMetaResult?) = mergeDetails(
+            coreJson = core, nativeMeta = native?.let { NativeMetaState("series", "mal:57557", it) },
+            rules = adultRules(), target = OpenTarget("series", "mal:57557", null), activeViewerId = "adult-1",
+            continueList = emptyList(), libraryIds = null, knownAge = { _, _ -> AgeState.Unknown }, knownGenres = { _, _ -> null },
+        )
+        val waiting = requireNotNull(read(beyblade, null))
+        assertEquals(Load.Loading, waiting.state)
+        assertNull(waiting.title)
+        assertTrue(waiting.videos.isEmpty())
+        assertNull(waiting.resumeVideoId)
+
+        val page = requireNotNull(read(beyblade, VeraAddonClient.NativeMetaResult(Load.Ready, own, "a")))
+        assertEquals("The One Piece", page.title?.name)
+        assertNull(page.title?.logo)
+        assertEquals(listOf("kitsu:48322:1"), page.videos.map { it.id })
+        assertNull("where they left off in Beyblade", page.resumeVideoId)
+        assertEquals(0L, page.resumeMs)
+        assertFalse("its list button would add Beyblade", page.coreReady)
+        assertEquals(1, page.streams.size)
+
+        // (the core's right answer, or the same title under another id, is the page as before)
+        assertTrue(requireNotNull(read(core(own), null)).coreReady)
+        val kitsu = core(meta("kitsu:48322", "The One Piece", "kitsu:48322:1"))
+        assertTrue(requireNotNull(read(kitsu, VeraAddonClient.NativeMetaResult(Load.Ready, own, "a"))).coreReady)
+        // (nothing else answered: what there is)
+        assertEquals("Beyblade Burst God", read(beyblade, VeraAddonClient.NativeMetaResult(Load.Err, null, null))?.title?.name)
+    }
 }

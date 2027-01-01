@@ -72,6 +72,7 @@ internal open class VeraLogoDecider(
     private fun file(context: Context): SharedPreferences = synchronized(lock) {
         file ?: context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).also {
             if (wipe) { it.edit().clear().apply(); wipe = false }
+            context.applicationContext.deleteSharedPreferences("vera-title-ink")
             file = it
         }
     }
@@ -190,7 +191,8 @@ internal open class VeraLogoDecider(
     }
 
     private companion object {
-        const val FILE = "vera-title-ink"
+        /** (the first file, without the 2, could hold another title's logo: TitleIdentitySpec.lean) */
+        const val FILE = "vera-title-ink-2"
         const val MAX = 480
         const val TTL_MS = 14L * 86_400_000L
 

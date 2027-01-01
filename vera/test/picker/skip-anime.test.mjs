@@ -14,13 +14,25 @@ const source = root && existsSync(join(root, "dxbi.plugin.js")) ? readFileSync(j
 const skip = !root ? "VERA_BUILD not set" : !source.includes("async veraAnime(media, out)") ? "this build has no Vera anime skip times (see vera-report.txt)" : false;
 
 const JJK = "tt12343534", AOT = "tt2560140", RICK = "tt2861424", ONE = "tt9900001", TWO = "tt9900002";
+const NARUTO = "tt0409591", PIECE = "tt0388629", BLEACH = "tt0434665";
 const ARM = {
   [ONE]: [[60001, undefined]], // (one MyAnimeList entry, no TVDB season on it)
   [TWO]: [[60002, undefined], [60003, undefined]],
+  // (recorded 2027-01-01: the long ones are filed without a season, their specials under 0)
+  [NARUTO]: [[20, null, "TV"], [7367, 0, "SPECIAL"], [1074, 0, "OVA"]],
+  [PIECE]: [[21, null, "TV"], [459, 0, "MOVIE"]],
+  [BLEACH]: [[269, null, "TV"], [41467, 17, "TV"]],
   [JJK]: [[40748, 1], [51009, 2], [57658, 3]],
   [AOT]: [[16498, 1], [18397, 0], [25777, 2], [35760, 3], [38524, 3], [40028, 4], [48583, 4], [51535, 4]],
 };
 const EPISODES = { 35760: 12, 38524: 10, 40028: 16, 48583: 12 }; // 51535: still airing, no count
+// Cinemeta's seasons, and how many of the episodes are out
+const SHOWN = {
+  [NARUTO]: [[35, 48, 48, 48, 41]],
+  [PIECE]: [[1154, 30], 1179],
+  [BLEACH]: [[20, 21, 22, 28, 18, 22, 20, 16, 22, 16, 7, 17, 36, 51, 26, 24, 13]],
+};
+const ANILIST = { 20: [220, null], 21: [null, 1181], 269: [366, null] };
 const INTRODB = {
   [`${JJK}:2:4`]: null, // nothing
   [`${RICK}:3:1`]: { intro: [{ start_ms: 82000, end_ms: 113000 }], credits: [{ start_ms: 1337000, end_ms: 1367000 }] },
@@ -35,13 +47,16 @@ const ANISKIP = {
   "35760/15": [["op", 999, 1080]], // (part one has 12: a guess past its end would land here)
   "60001/3": [["op", 50, 140], ["ed", 1300, 1390]],
   "60002/3": [["op", 1, 90]],
+  "20/36": [["op", 20, 110]],
+  "21/1182": [["op", 30, 120]],
+  "269/64": [["op", 40, 130]],
 };
 
 // (per host: how long it takes to answer, or that it can't be reached, or answers busy)
 function plugin({ delay = {}, down = [], busy = [], clock = createScaledClock(10) } = {}) {
   const calls = [];
   const cache = new Map();
-  const fetch = async (url) => {
+  const fetch = async (url, init) => {
     const u = new URL(String(url));
     calls.push(u.host);
     if (down.includes(u.host)) throw new TypeError("fetch failed");
@@ -54,7 +69,17 @@ function plugin({ delay = {}, down = [], busy = [], clock = createScaledClock(10
     }
     if (u.host === "arm.haglund.dev") {
       const id = u.searchParams.get("id");
-      return ARM[id] ? json(200, ARM[id].map(([mal, s]) => ({ myanimelist: mal, "thetvdb-season": s, imdb: id }))) : json(404);
+      return ARM[id] ? json(200, ARM[id].map(([mal, s, media]) => ({ myanimelist: mal, "thetvdb-season": s, media, imdb: id }))) : json(404);
+    }
+    if (u.host === "v3-cinemeta.strem.io") {
+      const [sizes, aired = Infinity] = SHOWN[u.pathname.match(/tt\d+/)[0]] || [[]];
+      let n = 0;
+      const videos = sizes.flatMap((size, i) => Array.from({ length: size }, (_, e) => ({ season: i + 1, episode: e + 1, released: ++n <= aired ? "2005-01-01T00:00:00.000Z" : "2999-01-01T00:00:00.000Z" })));
+      return json(200, { meta: { videos: videos.reverse() } });
+    }
+    if (u.host === "graphql.anilist.co") {
+      const { ids } = JSON.parse(init.body).variables;
+      return json(200, { data: { Page: { media: ids.filter((id) => ANILIST[id]).map((id) => ({ idMal: id, episodes: ANILIST[id][0], nextAiringEpisode: ANILIST[id][1] && { episode: ANILIST[id][1] } })) } } });
     }
     if (u.host === "api.jikan.moe") {
       const mal = u.pathname.split("/").pop();
@@ -143,10 +168,36 @@ describe("Skip intro for anime on IMDb ids (patch section 18)", { skip }, () => 
   test("REV 131: one MyAnimeList entry with no TVDB season is the show's season 1, never another season's", async () => {
     const { skip: s, cache } = plugin();
     assert.deepEqual(show(await s.fetchSegments(series(ONE, 1, 3))), ["intro 50-140", "credits 1300-1390"]);
-    assert.ok(cache.has(`veramal2:${ONE}`), "kept under the new key");
-    assert.ok(!cache.has(`veramal:${ONE}`));
+    assert.ok(cache.has(`veramal3:${ONE}`), "kept under the new key");
+    assert.ok(!cache.has(`veramal2:${ONE}`));
     assert.deepEqual(show(await s.fetchSegments(series(ONE, 2, 3))), [], "season 2 isn't guessed");
     assert.deepEqual(show(await s.fetchSegments(series(TWO, 1, 3))), [], "two entries without seasons: no guess");
+  });
+  test("a season inside an entry that runs on: the episode's number there (SkipNumberSpec.lean)", async () => {
+    const { skip: s, cache, calls } = plugin();
+    assert.deepEqual(show(await s.fetchSegments(series(NARUTO, 2, 1))), ["intro 20-110"], "Naruto S2 E1 is episode 36");
+    const asked = calls.filter((h) => h === "graphql.anilist.co").length;
+    await s.fetchSegments(series(NARUTO, 2, 2));
+    assert.equal(calls.filter((h) => h === "graphql.anilist.co").length, asked, "its count is kept");
+    assert.deepEqual(show(await s.fetchSegments(series(BLEACH, 4, 1))), ["intro 40-130"], "counted up to season 17, which has its own");
+    assert.deepEqual(show(await s.fetchSegments(series(PIECE, 2, 28))), ["intro 30-120"], "still airing, a little ahead");
+    assert.deepEqual({ ...(await s.veraMal(NARUTO, 5, 41)) }, { id: 20, episode: 220 });
+    assert.equal(await s.veraMal(NARUTO, 5, 42), null, "no such episode");
+    assert.equal(await s.veraMal(PIECE, 2, 29), null, "too far ahead");
+    SHOWN[NARUTO][0][4]++;
+    try {
+      assert.equal(await s.veraMal(NARUTO, 2, 1), null, "one episode more than the entry has: no guess");
+    } finally {
+      SHOWN[NARUTO][0][4]--;
+    }
+    assert.ok(cache.size);
+  });
+  test("a count that can't be had isn't kept as nothing found", async () => {
+    for (const host of ["v3-cinemeta.strem.io", "graphql.anilist.co"]) {
+      const p = plugin({ down: ["api.theintrodb.org"], busy: [host] });
+      const got = await p.skip.veraFetch(series(NARUTO, 2, 1));
+      assert.equal(got.keep, false, host);
+    }
   });
   test("REV 131: nothing found because no source could be reached isn't kept; nothing found from answers is", async () => {
     let p = plugin({ down: ["api.theintrodb.org", "arm.haglund.dev"] });
@@ -160,7 +211,7 @@ describe("Skip intro for anime on IMDb ids (patch section 18)", { skip }, () => 
     p = plugin({ busy: ["api.theintrodb.org", "arm.haglund.dev"] });
     got = await p.skip.veraFetch(series(JJK, 2, 4));
     assert.equal(got.keep, false);
-    assert.equal(p.cache.has(`veramal2:${JJK}`), false, "ARM busy isn't kept as \"not anime\"");
+    assert.equal(p.cache.has(`veramal3:${JJK}`), false, "ARM busy isn't kept as \"not anime\"");
     // (TheIntroDB down and AniSkip, the one with the times, busy: ARM's mapping alone isn't an answer, not kept)
     p = plugin({ down: ["api.theintrodb.org"], busy: ["api.aniskip.com"] });
     got = await p.skip.veraFetch(series(JJK, 2, 4));

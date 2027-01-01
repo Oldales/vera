@@ -279,6 +279,8 @@ struct Details {
     var veraBlock: String?
     /** The viewer it's blocked for */
     var veraViewer: String
+    /** The ids it goes by ("mal:57557"), on Vera's own answer (VeraTitleIdentity.kt) */
+    var ids: [String]
 
     init(_ o: JSON) {
         let vera = o.object("vera")
@@ -286,6 +288,7 @@ struct Details {
         veraBlock = vera.map { $0.text("block") ?? "pending" }.flatMap { $0 == "no" ? nil : $0 }
         veraViewer = vera?.text("viewer") ?? ""
         let meta = o.object("meta")
+        ids = meta?.strings("veraIds") ?? []
         adultMarked = meta.map(HomeTitleFilter.isAdultJSON) ?? false
         let selected = o.object("selected")
         let resume = o.object("resume")

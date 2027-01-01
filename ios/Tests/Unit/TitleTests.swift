@@ -51,6 +51,42 @@ final class TitleTests: XCTestCase {
         XCTAssertTrue(DetailAnswerRules.tallHero(asks: true, titleWide: false, background: "b", about: some))
     }
 
+    // MARK: - Another title under the same id
+
+    /** The recorded answers for mal:57557 ("The One Piece"): one addon took it for Beyblade */
+    func testAnotherTitlesAnswerIsNeverThePage() {
+        func details(_ id: String, _ video: String, ids: [String] = [], state: String = "Ready") -> Details {
+            Details([
+                "state": state, "selected": ["metaPath": ["type": "series", "id": "mal:57557"], "streamPath": ["type": "series", "id": "v"]],
+                "meta": ["id": id, "type": "series", "name": id, "veraIds": ids, "videos": [["id": video, "title": "1"]]],
+                "resume": ["videoId": video, "timeOffset": 5],
+            ])
+        }
+        let own = details("mal:57557", "kitsu:48322:1", ids: ["mal:57557", "kitsu:48322"])
+        let beyblade = details("kitsu:13510", "kitsu:13510:1")
+        func core(_ d: Details, _ own: Details?, settled: Bool = false, id: String = "mal:57557") -> TitleIdentity.Core {
+            TitleIdentity.core(d, own: own, ownSettled: settled, id: id)
+        }
+        XCTAssertEqual(core(beyblade, own), .other)
+        XCTAssertEqual(core(beyblade, nil), .wait)
+        XCTAssertEqual(core(beyblade, nil, settled: true), .right)
+        XCTAssertEqual(core(own, nil), .right)
+        // (the same title under another database's id)
+        XCTAssertEqual(core(details("kitsu:48322", "kitsu:48322:1"), own), .right)
+        // (IMDb ids aren't translated)
+        XCTAssertEqual(core(beyblade, nil, id: "tt0388629"), .right)
+
+        let shown = TitleIdentity.shown(beyblade, own: own, ownSettled: true, id: "mal:57557")
+        XCTAssertEqual(shown.title?.id, "mal:57557")
+        XCTAssertEqual(shown.videos.map(\.id), ["kitsu:48322:1"])
+        XCTAssertEqual(shown.videoId, "v")
+        let waiting = TitleIdentity.shown(beyblade, own: nil, ownSettled: false, id: "mal:57557")
+        XCTAssertNil(waiting.title)
+        XCTAssertNil(waiting.resumeVideoId)
+        XCTAssertEqual(waiting.state, .loading)
+        XCTAssertTrue(waiting.videos.isEmpty)
+    }
+
     // MARK: - Season packs
 
     func testAPacksFilesGoWhereTheyBelong() {

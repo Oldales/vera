@@ -1,0 +1,114 @@
+package com.notdxbi.dxbi.tv.ranking
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Whether two addons' answers are about the same title. An addon may answer one database's id with another's, and get
+ * the wrong title: `mal:57557` ("The One Piece") came back as `kitsu:13510` ("Beyblade Burst God"), and the page mixed
+ * the two.
+ *
+ * An answer carrying the id that was asked for is *direct*. Any other was translated by its addon, and counts next to
+ * a direct one only when both name the same title: a number in common, and no database where they differ (two seasons
+ * can share an IMDb id). Specified and proved in `vera/proofs/TitleIdentitySpec.lean`; checked on the recorded answers
+ * by `VeraTitleIdentityTest`.
+ *
+ * IMDb ids are left alone: every addon speaks those, so they aren't translated.
+ */
+object VeraTitleIdentity {
+    /** On a title's details: the ids it goes by ("mal:57557"), kept with the saved page ([note]) */
+    const val KEY = "veraIds"
+
+    private val IMDB = Regex("^tt\\d+$")
+    private val NUMBERED = Regex("^(kitsu|mal|anilist|anidb|tmdb|tvdb):(\\d+)$")
+    private val NUMBERED_VIDEO = Regex("^(kitsu|mal|anilist|anidb):(\\d+)(?::\\d+){1,2}$")
+    private val FIELDS = listOf(
+        "imdb_id" to "imdb", "_imdbId" to "imdb", "kitsu_id" to "kitsu", "_kitsuId" to "kitsu", "mal_id" to "mal",
+        "_malId" to "mal", "anilist_id" to "anilist", "_anilistId" to "anilist", "anidb_id" to "anidb", "_anidbId" to "anidb",
+    )
+
+    /** The databases [meta] names its title in, and the number in each: by its own id first, then its fields, then its episodes */
+    fun ids(meta: JSONObject): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        fun add(whole: String) {
+            if (IMDB.matches(whole)) out.putIfMissing("imdb", whole)
+            else NUMBERED.find(whole)?.let { out.putIfMissing(it.groupValues[1], it.groupValues[2]) }
+        }
+        add(text(meta, "id"))
+        meta.optJSONArray(KEY)?.let { list -> for (i in 0 until list.length()) add(list.optString(i)) }
+        for ((field, base) in FIELDS) {
+            val value = text(meta, field)
+            if (base == "imdb") add(value) else add("$base:$value")
+        }
+        // (a show whose episodes come from several entries has no one number there)
+        val videos = meta.optJSONArray("videos")
+        if (videos != null) {
+            val seen = LinkedHashSet<Pair<String, String>>()
+            for (i in 0 until videos.length()) {
+                val v = videos.optJSONObject(i) ?: continue
+                NUMBERED_VIDEO.find(text(v, "id"))?.let { seen.add(it.groupValues[1] to it.groupValues[2]) }
+            }
+            for ((base, all) in seen.groupBy { it.first }) if (all.size == 1) out.putIfMissing(base, all[0].second)
+        }
+        return out
+    }
+
+    /** [meta] answers for [id] itself */
+    fun direct(meta: JSONObject, id: String): Boolean {
+        if (IMDB.matches(id)) return true
+        val own = text(meta, "id")
+        if (own.isEmpty() || own == id) return true
+        val list = meta.optJSONArray(KEY) ?: return false
+        return (0 until list.length()).any { list.optString(it) == id }
+    }
+
+    fun same(a: JSONObject, b: JSONObject): Boolean {
+        val x = ids(a)
+        val y = ids(b)
+        val both = x.keys.filter { it in y }
+        return both.isNotEmpty() && both.all { x[it] == y[it] }
+    }
+
+    /** The answers the page may use, as places in [answers] (the addons' order) */
+    fun usable(answers: List<JSONObject>, id: String): List<Int> {
+        val first = answers.indexOfFirst { direct(it, id) }
+        val sure = answers.getOrNull(if (first >= 0) first else 0) ?: return emptyList()
+        return answers.indices.filter { i -> answers[i] === sure || (first >= 0 && direct(answers[i], id)) || same(sure, answers[i]) }
+    }
+
+    /** A film asked for and a series answered under another id, or the other way round: that's another title */
+    fun otherKind(meta: JSONObject, type: String, id: String): Boolean {
+        val kind = text(meta, "type")
+        return type in KINDS && kind in KINDS && kind != type && !direct(meta, id)
+    }
+
+    /** Writes on [meta] the ids it goes by, and the one it was asked for when it's the answer for that one */
+    fun note(meta: JSONObject, id: String) {
+        val all = LinkedHashSet<String>()
+        if (direct(meta, id)) all.add(id)
+        for ((base, number) in ids(meta)) all.add(if (base == "imdb") number else "$base:$number")
+        meta.put(KEY, JSONArray(all.toList()))
+    }
+
+    enum class Core { RIGHT, WAIT, OTHER }
+
+    /**
+     * Stremio's core shows the first addon that answers, also one with another title. [core]: what it shows for [id].
+     * [own]: Vera's own answer. [ownSettled]: that lookup is over.
+     */
+    fun core(core: JSONObject, own: JSONObject?, ownSettled: Boolean, id: String): Core = when {
+        direct(core, id) -> Core.RIGHT
+        own != null -> if (same(core, own)) Core.RIGHT else Core.OTHER
+        ownSettled -> Core.RIGHT
+        else -> Core.WAIT
+    }
+
+    private val KINDS = setOf("movie", "series")
+
+    private fun text(o: JSONObject, key: String): String = if (o.isNull(key)) "" else o.opt(key)?.toString()?.trim().orEmpty()
+
+    // (Map.putIfAbsent needs Android 7)
+    private fun MutableMap<String, String>.putIfMissing(key: String, value: String) {
+        if (key !in this) put(key, value)
+    }
+}

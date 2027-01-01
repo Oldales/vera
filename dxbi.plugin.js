@@ -17515,7 +17515,8 @@ const partyRules = {
     async veraMal(imdb, season, episode) {
       // (REV 131: veramal2 keeps entries without a TVDB season too: a show with only one MyAnimeList entry, and no
       // season on it, is that entry for season 1)
-      const key = `veramal2:${imdb}`;
+      // (veramal3 also says which entries are series, for the seasons without an entry: veraRunOn)
+      const key = `veramal3:${imdb}`;
       let list = readCached(key);
       if (list === undefined) {
         const r = await fetch(`https://arm.haglund.dev/api/v2/imdb?id=${encodeURIComponent(imdb)}`, { signal: AbortSignal.timeout(6000) });
@@ -17523,11 +17524,13 @@ const partyRules = {
         const j = r.ok ? await r.json() : [];
         list = (Array.isArray(j) ? j : [])
           .filter((e) => e && Number.isInteger(e.myanimelist))
-          .map((e) => ({ mal: e.myanimelist, season: Number.isInteger(e["thetvdb-season"]) ? e["thetvdb-season"] : null }));
+          .map((e) => ({ mal: e.myanimelist, season: Number.isInteger(e["thetvdb-season"]) ? e["thetvdb-season"] : null, tv: e.media === "TV" || e.media === "ONA" }));
         writeCached(key, list);
       }
       const inSeason = list.filter((e) => e.season === season).sort((a, b) => a.mal - b.mal);
-      if (!inSeason.length) return season === 1 && list.length === 1 && list[0].season == null ? { id: list[0].mal, episode } : null;
+      if (!inSeason.length) {
+        return season === 1 && list.length === 1 && list[0].season == null ? { id: list[0].mal, episode } : this.veraRunOn(imdb, list, season, episode);
+      }
       if (inSeason.length === 1) return { id: inSeason[0].mal, episode };
       // a season in parts: each part's episodes, in order (the last part may still be airing)
       let left = episode;
@@ -17538,6 +17541,82 @@ const partyRules = {
         left -= n;
       }
       return null;
+    },
+
+    // A season without an entry of its own: the episode's number in the entry that runs on through it, when Cinemeta
+    // and AniList count the same episodes (Naruto S2 E1 is episode 36 of its one entry). The same rule as
+    // VeraSkipNumbers.kt, proved in vera/proofs/SkipNumberSpec.lean
+    async veraRunOn(imdb, list, season, episode) {
+      const filed = list.map((e) => e.season).filter((s) => s >= 1);
+      const earlier = filed.filter((s) => s < season), later = filed.filter((s) => s > season);
+      const before = earlier.length ? Math.max(...earlier) : 0;
+      const until = later.length ? Math.min(...later) : Infinity;
+      const mals = (pick) => [...new Set(list.filter(pick).map((e) => e.mal))].sort((a, b) => a - b);
+      const runs = [
+        { from: before, mals: before ? mals((e) => e.season === before) : [] },
+        { from: before + 1, mals: mals((e) => e.season == null && e.tv) },
+      ].filter((r) => r.mals.length);
+      if (!runs.length) return null;
+      const [shown, counts] = await Promise.all([
+        this.veraShown(imdb),
+        this.veraCounts([...new Set(runs.flatMap((r) => r.mals))].sort((a, b) => a - b).slice(0, 50)),
+      ]);
+      const slack = 2; // (while the show is airing the two may be a little apart)
+      for (const run of runs) {
+        const all = shown.filter((v) => v.season >= run.from && v.season < until);
+        let position = all.findIndex((v) => v.season === season && v.episode === episode) + 1;
+        const sizes = run.mals.slice(0, -1).map((mal) => (counts[mal] && counts[mal].total) || 0);
+        const last = counts[run.mals[run.mals.length - 1]];
+        if (!position || !last || sizes.includes(0)) continue;
+        const so = sizes.reduce((a, b) => a + b, 0);
+        if (last.total && so + last.total === all.length) sizes.push(last.total);
+        else if (last.aired != null && Math.abs(so + last.aired - all.filter((v) => v.aired).length) <= slack) sizes.push(last.aired + slack);
+        else continue;
+        for (let i = 0; i < sizes.length; i++) {
+          if (position <= sizes[i]) return { id: run.mals[i], episode: position };
+          position -= sizes[i];
+        }
+      }
+      return null;
+    },
+
+    // The show's episodes as Cinemeta cuts them, in order, without the specials. Throws when it can't be asked
+    async veraShown(imdb) {
+      const r = await fetch(`https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(imdb)}.json`, { signal: AbortSignal.timeout(6000) });
+      if (!r.ok && r.status !== 404) throw new Error(`Cinemeta answered ${r.status}`);
+      const j = r.ok ? await r.json() : null;
+      const today = new Date().toISOString().slice(0, 10);
+      const seen = new Map();
+      for (const v of (j && j.meta && j.meta.videos) || []) {
+        const episode = Number.isInteger(v.episode) ? v.episode : v.number;
+        if (!(v.season >= 1) || !(episode >= 1) || seen.has(`${v.season}:${episode}`)) continue;
+        seen.set(`${v.season}:${episode}`, { season: v.season, episode, aired: !!v.released && String(v.released).slice(0, 10) <= today });
+      }
+      return [...seen.values()].sort((a, b) => a.season - b.season || a.episode - b.episode);
+    },
+
+    // How many episodes each MyAnimeList entry has, and how many are out while it's airing (AniList, one question for all)
+    async veraCounts(mals) {
+      const key = `veramalcounts:${mals.join(",")}`;
+      const cached = readCached(key);
+      if (cached !== undefined) return cached;
+      const r = await fetch("https://graphql.anilist.co", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ query: "query($ids:[Int]){Page(perPage:50){media(idMal_in:$ids,type:ANIME){idMal episodes nextAiringEpisode{episode}}}}", variables: { ids: mals } }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!r.ok) throw new Error(`AniList answered ${r.status}`);
+      const j = await r.json();
+      const media = j && j.data && j.data.Page && j.data.Page.media;
+      if (!Array.isArray(media)) throw new Error("AniList answered without titles");
+      const counts = {};
+      for (const m of media) {
+        const next = m.nextAiringEpisode && m.nextAiringEpisode.episode;
+        counts[m.idMal] = { total: m.episodes || null, aired: Number.isInteger(next) ? next - 1 : null };
+      }
+      writeCached(key, counts);
+      return counts;
     },
 
     // How many episodes a MyAnimeList entry has (Jikan; 0 when it doesn't say)

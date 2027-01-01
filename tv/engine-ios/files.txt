@@ -66,6 +66,9 @@ playback/SyncHearing.kt
 playback/SyncMatch.kt
 playback/SyncRules.kt
 playback/SyncSpeech.kt
+ranking/VeraAiringNow.kt
 ranking/VeraSearchRankingCore.kt
 ranking/VeraSeriesMerge.kt
+ranking/VeraSkipNumbers.kt
+ranking/VeraTitleIdentity.kt
 ranking/VeraTitleMetadata.kt

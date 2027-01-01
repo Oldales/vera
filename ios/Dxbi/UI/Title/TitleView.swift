@@ -152,7 +152,13 @@ struct TitleView: View {
     private var details: Details? {
         guard var details = stremio.details, details.metaId == id else { return nil }
         details.videoId = stremio.shownVideoId
-        return details
+        return TitleIdentity.shown(details, own: mine(own), ownSettled: ownSettled, id: id)
+    }
+    private var ownSettled: Bool { !isHere || ownEnded == askKey }
+    /** Stremio has another title's details up: its list and its marks would be that one's */
+    private var otherTitle: Bool {
+        guard let details = stremio.details, details.metaId == id else { return false }
+        return TitleIdentity.core(details, own: mine(own), ownSettled: ownSettled, id: id) == .other
     }
 
     private var about: TitleAbout? { stremio.titleLane.about(ref.type, id) }
@@ -206,7 +212,7 @@ struct TitleView: View {
     }
 
     /** Stremio has this title open: what changes "the title that's open" would change another one otherwise */
-    private var live: Bool { details?.state == .ready && stremio.titleLane.pages.asked == id }
+    private var live: Bool { details?.state == .ready && !otherTitle && stremio.titleLane.pages.asked == id }
 
     private func whenLive(_ act: @escaping () -> Void) {
         if live { return act() }
