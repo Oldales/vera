@@ -240,8 +240,9 @@
 //                  Year. longestStreak: within the year, and never less than streak. A day counts from 60 s, an old one too
 //     chart        { days: [{ day, seconds, before }] }, the last 30, oldest first; before: the same date a year earlier.
 //                  A finished year: { months: [12 numbers] }. Lines and old days
-//     topTitles    [{ ...title, count, seconds, estimated? }], all of them, most seconds first. seconds: its lines, and in
-//                  "all" the longer of its import and its old total too (WatchDiarySpec, beforeDiary). Everything below that
+//     topTitles    [{ ...title, count, seconds, estimated? }], all of them, most seconds first. seconds: its lines and
+//                  what its old total has of that year, in "all" the longer of its import and its old total (WatchDiarySpec,
+//                  beforeDiary). Everything below that
 //                  is only an id is in here, so the page takes its name from here and leaves out an id that isn't
 //     liked        [title], newest first: the last opinion given that year is a like. A title doesn't need a line for it
 //     people       { actors, directors }: [{ name, seconds, titles: [id], estimated? }], three each, those with the most
@@ -259,8 +260,8 @@
 //                  the year of its last line (last: that line's day). seconds: of that line only. watched: how many different
 //                  episodes were finished, in any year, the imports too, so one seen three times is one, and no specials.
 //                  aired: as in summary.js
-//     Imports and old titles count in "all" only, and there in topTitles, people, genres and decades (and dropped's watched).
-//     Never in a year, the chart, a streak or habits.
+//     Imports count in "all" only, old titles also in the years they were watched in, and both only in topTitles, people,
+//     genres and decades (and imports in dropped's watched). Never in the chart, a streak or habits.
 //   statsHistory({ before? })              before: next of the answer above it. HISTORY_ROWS rows at a time
 //     { ...state, rows, days, next }, and without before also { watches, since, imported, hidden }
 //     rows         [{ ...title, day, seconds, opinion?, rating, lines }], one per title and day, newest day first, in a day the

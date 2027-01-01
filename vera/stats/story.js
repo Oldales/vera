@@ -3,7 +3,8 @@
 // createStatsStory(host, parts)
 //   build(input, year) -> { year, ready, titles, plays, slides } | null     as statsStory in contract.js; input as in summary.js
 //     ready: at least STORY_MIN_WATCHES that year and today is between STORY_FROM and STORY_TO.
-//     Its numbers are those of createStatsSummary's build for that year.
+//     Its numbers are those of createStatsSummary's build for that year, without the old titles: the slides are made of plays,
+//     and those have none.
 import { veraDiaryContract } from "./contract.js";
 import { veraStatsCount } from "./summary.js";
 
@@ -69,7 +70,7 @@ export function createStatsStory(_host, _parts) {
 
   return {
     build(input, year) {
-      const today = dayOf(input.now), { model, extra } = count({ ...input, year }), { topTitles, totals, people, genres } = model;
+      const today = dayOf(input.now), { model, extra } = count({ ...input, legacy: input.legacy.map((row) => ({ ...row, years: null })), year }), { topTitles, totals, people, genres } = model;
       const ready = extra.lines.length >= STORY_MIN_WATCHES && today >= `${year}-${STORY_FROM}` && today <= `${year + 1}-${STORY_TO}`;
       if (!ready) return { year, ready, titles: [], plays: [], slides: [] };
       const lines = [...extra.lines].sort(inTime), films = lines.filter((line) => line.type === "movie" && line.finished), [top] = topTitles;

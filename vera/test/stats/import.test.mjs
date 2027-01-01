@@ -449,6 +449,23 @@ describe("Vera's old totals", () => {
     assert.equal((await dev.imports.legacyLines("main"))[0].adult, "adult", "18+ wins over clean");
   });
 
+  test("titles: how much of each was in which year", async () => {
+    const [cut, began] = [new Date(T).getFullYear(), (year) => new Date(year, 5, 1).getTime()];
+    const copy = (since, running, old) => ({
+      v: 1, since: began(since), days: {}, titles: { [FILM]: { n: "Quiet Harbour", type: "movie", ...running } },
+      ...(old && { old: { day: `${cut}-06-02`, titles: { [FILM]: old } } }),
+    });
+    const years = async (...old) => (await (await device({ old }).start()).imports.legacyLines("main")).map((row) => [row.seconds, row.years]);
+    const known = { s: 1000, y: { [cut - 1]: 300.4, [cut]: 699.6 } };
+    assert.deepEqual(await years(copy(cut - 1, known)), [[1000, { [cut - 1]: 300, [cut]: 700 }]], "no line there yet: as they are");
+    assert.deepEqual(await years(copy(cut - 1, known, { s: 500 })), [[500, { [cut - 1]: 300, [cut]: 200 }]], "what the lines have since isn't in it");
+    assert.deepEqual(await years(copy(cut - 1, { s: 1000, y: { [cut - 1]: 300, [cut + 1]: 700 } }, { s: 300 })), [[300, { [cut - 1]: 300 }]]);
+    const only = { n: "Quiet Harbour", type: "movie", s: 500 };
+    assert.deepEqual(await years({ ...copy(cut, {}, only), titles: {} }), [[500, { [cut]: 500 }]], "no room for it in the shared copy, but it began that year");
+    assert.deepEqual(await years({ ...copy(cut - 1, {}, only), titles: {} }), [[500, undefined]], "it can't be said: All time only");
+    assert.deepEqual(await years(copy(cut, { s: 1000, y: { [cut]: 1000 } }, { s: 500 }), copy(cut - 1, known)), [[1500, { [cut - 1]: 300, [cut]: 1200 }]], "devices add up");
+  });
+
   test("their lookups: 100 a launch and never the library's, and three launches that say nothing are enough", async () => {
     const titles = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`tt8${String(i).padStart(7, "0")}`, { n: "Quiet Harbour", type: "movie", s: 600 }]));
     const dev = await device({ library: [item(FILM, 100)], metas: { [FILM]: film() }, old: [{ v: 1, since: T - 90 * DAY, days: {}, titles }] }).start();

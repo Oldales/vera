@@ -26506,8 +26506,9 @@ function veraLogText(kind, code, details) {
 //                  Year. longestStreak: within the year, and never less than streak. A day counts from 60 s, an old one too
 //     chart        { days: [{ day, seconds, before }] }, the last 30, oldest first; before: the same date a year earlier.
 //                  A finished year: { months: [12 numbers] }. Lines and old days
-//     topTitles    [{ ...title, count, seconds, estimated? }], all of them, most seconds first. seconds: its lines, and in
-//                  "all" the longer of its import and its old total too (WatchDiarySpec, beforeDiary). Everything below that
+//     topTitles    [{ ...title, count, seconds, estimated? }], all of them, most seconds first. seconds: its lines and
+//                  what its old total has of that year, in "all" the longer of its import and its old total (WatchDiarySpec,
+//                  beforeDiary). Everything below that
 //                  is only an id is in here, so the page takes its name from here and leaves out an id that isn't
 //     liked        [title], newest first: the last opinion given that year is a like. A title doesn't need a line for it
 //     people       { actors, directors }: [{ name, seconds, titles: [id], estimated? }], three each, those with the most
@@ -26525,8 +26526,8 @@ function veraLogText(kind, code, details) {
 //                  the year of its last line (last: that line's day). seconds: of that line only. watched: how many different
 //                  episodes were finished, in any year, the imports too, so one seen three times is one, and no specials.
 //                  aired: as in summary.js
-//     Imports and old titles count in "all" only, and there in topTitles, people, genres and decades (and dropped's watched).
-//     Never in a year, the chart, a streak or habits.
+//     Imports count in "all" only, old titles also in the years they were watched in, and both only in topTitles, people,
+//     genres and decades (and imports in dropped's watched). Never in the chart, a streak or habits.
 //   statsHistory({ before? })              before: next of the answer above it. HISTORY_ROWS rows at a time
 //     { ...state, rows, days, next }, and without before also { watches, since, imported, hidden }
 //     rows         [{ ...title, day, seconds, opinion?, rating, lines }], one per title and day, newest day first, in a day the
@@ -30401,7 +30402,8 @@ function createSeriesMergeClient(host, parts) {
 //     its own first line, and none up to and with the day of the last Delete all.
 //   legacyLines(viewer, rows?) -> Promise<line[]>
 //     The old per-title totals as estimated lines, made while reading and never stored, as they were before each device's
-//     first line. Ids with a row tombstone are left out, and all titles of a device whose old stats began on the day of
+//     first line, with years { 2026: seconds }: how much of it was in which year (WatchDiarySpec, frozen_years_exact), left out
+//     when no device can say. Ids with a row tombstone are left out, and all titles of a device whose old stats began on the day of
 //     deletedAt or before it.
 //     The totals don't say what is 18+, so adult is (WatchDiarySpec, oldTitleClass) "adult" when a row of the title here or
 //     its details say so, else "clean" when one of those does, else "legacy": with 18+ off such a title is left out, though
@@ -30665,6 +30667,14 @@ function createStatsImport(host, parts) {
       return days;
     },
     async legacyLines(viewer, given) {
+      const yearsOf = (copy, id, seconds) => {
+        const running = Object.entries(copy.titles?.[id]?.y || {}).map(([year, s]) => [Number(year), Math.round(Number(s) || 0)]).filter(([, s]) => s > 0);
+        if (!copy.old) return running;
+        // (the running ones have what the lines count too, but never in a year before the first line's)
+        const cut = Number(copy.old.day.slice(0, 4)), earlier = running.filter(([year]) => year < cut);
+        if (!running.length && new Date(Number(copy.since) || 0).getFullYear() !== cut) return [];
+        return [...earlier, [cut, seconds - earlier.reduce((sum, [, s]) => sum + s, 0)]].filter(([, s]) => s > 0);
+      };
       const { until, copies } = await oldOf(viewer), titles = new Map();
       for (const copy of copies) {
         if (until && host.dayKey(new Date(Number(copy.since) || 0)) <= until) continue;
@@ -30672,7 +30682,9 @@ function createStatsImport(host, parts) {
           const { n, type, s } = { ...copy.titles?.[id], ...said }; // (a shared copy has a name once: legacy.js, share)
           if (!type || !(s > 0)) continue;
           const one = titles.get(id) || { id, type, name: "", seconds: 0 };
-          titles.set(id, { ...one, name: one.name || nameOf(n), seconds: one.seconds + Math.round(s) });
+          const years = { ...one.years };
+          for (const [year, own] of yearsOf(copy, id, Math.round(s))) years[year] = (years[year] || 0) + own;
+          titles.set(id, { ...one, name: one.name || nameOf(n), seconds: one.seconds + Math.round(s), ...(Object.keys(years).length && { years }) });
         }
       }
       const salt = await parts.store.meta("salt") || "", said = await parts.store.meta(OLD_TITLES) || {};
@@ -30681,12 +30693,12 @@ function createStatsImport(host, parts) {
         if (live(row) && row.titleId && row.adult !== "legacy" && classes.get(row.titleId) !== "adult") classes.set(row.titleId, row.adult);
       }
       const out = [];
-      for (const { id, type, name, seconds } of titles.values()) {
+      for (const { id, type, name, seconds, years } of titles.values()) {
         const rawId = C.rawLegacy(id);
         if (gone.has(await C.opaqueId(salt, rawId))) continue;
         const { adult: found, tries, ...facts } = said[id] || {}, own = classes.get(id);
         out.push({
-          id: rawId, rawId, viewer, titleId: id, type, name, ...facts, day: "", start: 0, end: 0, seconds, finished: false, source: "estimated",
+          id: rawId, rawId, viewer, titleId: id, type, name, ...facts, day: "", start: 0, end: 0, seconds, ...(years && { years }), finished: false, source: "estimated",
           adult: own === "adult" || found === "adult" ? "adult" : own || found || "legacy", editedAt: 0,
         });
       }
@@ -30934,7 +30946,8 @@ function createStatsLists(host, _parts) {
 //                veraDiaryMerge.countOnce, after shown; History shows every line
 //   legacyDays   { "YYYY-MM-DD": seconds }, the old daily totals (statsShare) of all devices added up, of each device only the
 //                days before its own cutover. Watched in Vera, so not estimated
-//   legacy       [line], the old titles (legacyLines in import.js): one line for each title, with its seconds, not finished.
+//   legacy       [line], the old titles (legacyLines in import.js): one line for each title, with its seconds, not finished, and
+//                years { 2026: seconds } when it is known: a year's page has those of that year.
 //                Kept apart from imports because they never add to a total: legacyDays has their time
 //   imports      [line], the imported ones that no "vera" line covers (imported in import.js). Each is one film or episode
 //   covered      [line], the imported ones that a "vera" line does cover. Only dropped and the labels look at them: they add
@@ -31133,7 +31146,8 @@ const veraStatsCount = (() => {
     }
     const daysKnown = [...new Set([...everyDay.keys(), ...lines.map((line) => line.day)])].sort();
     const days = new Map([...everyDay].filter(([day]) => inYear(day)).sort(([a], [b]) => text(a, b)));
-    const { titles, estimated } = topTitles(mine, all ? imports : [], all ? legacy : [], title);
+    const old = all ? legacy : legacy.filter((row) => row.years?.[year] > 0).map((row) => ({ ...row, seconds: row.years[year] }));
+    const { titles, estimated } = topTitles(mine, all ? imports : [], old, title);
     const [films, shows] = [titles.filter(isFilm), titles.filter((top) => !isFilm(top))];
 
     const runs = runsOf(days), current = runsOf(everyDay).find((run) => run.includes(dayNumber(today)) || run.at(-1) === dayNumber(today) - 1);
@@ -31231,7 +31245,8 @@ function createStatsHistory(_host, _parts) {
 // createStatsStory(host, parts)
 //   build(input, year) -> { year, ready, titles, plays, slides } | null     as statsStory in contract.js; input as in summary.js
 //     ready: at least STORY_MIN_WATCHES that year and today is between STORY_FROM and STORY_TO.
-//     Its numbers are those of createStatsSummary's build for that year.
+//     Its numbers are those of createStatsSummary's build for that year, without the old titles: the slides are made of plays,
+//     and those have none.
 function createStatsStory(_host, _parts) {
   const { dayOf, byTitle, newest, inTime, groupBy, count } = veraStatsCount;
   const { STORY_MIN_WATCHES, STORY_FROM, STORY_TO } = veraDiaryContract.NUMBERS;
@@ -31294,7 +31309,7 @@ function createStatsStory(_host, _parts) {
 
   return {
     build(input, year) {
-      const today = dayOf(input.now), { model, extra } = count({ ...input, year }), { topTitles, totals, people, genres } = model;
+      const today = dayOf(input.now), { model, extra } = count({ ...input, legacy: input.legacy.map((row) => ({ ...row, years: null })), year }), { topTitles, totals, people, genres } = model;
       const ready = extra.lines.length >= STORY_MIN_WATCHES && today >= `${year}-${STORY_FROM}` && today <= `${year + 1}-${STORY_TO}`;
       if (!ready) return { year, ready, titles: [], plays: [], slides: [] };
       const lines = [...extra.lines].sort(inTime), films = lines.filter((line) => line.type === "movie" && line.finished), [top] = topTitles;

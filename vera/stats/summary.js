@@ -16,7 +16,8 @@
 //                veraDiaryMerge.countOnce, after shown; History shows every line
 //   legacyDays   { "YYYY-MM-DD": seconds }, the old daily totals (statsShare) of all devices added up, of each device only the
 //                days before its own cutover. Watched in Vera, so not estimated
-//   legacy       [line], the old titles (legacyLines in import.js): one line for each title, with its seconds, not finished.
+//   legacy       [line], the old titles (legacyLines in import.js): one line for each title, with its seconds, not finished, and
+//                years { 2026: seconds } when it is known: a year's page has those of that year.
 //                Kept apart from imports because they never add to a total: legacyDays has their time
 //   imports      [line], the imported ones that no "vera" line covers (imported in import.js). Each is one film or episode
 //   covered      [line], the imported ones that a "vera" line does cover. Only dropped and the labels look at them: they add
@@ -217,7 +218,8 @@ export const veraStatsCount = (() => {
     }
     const daysKnown = [...new Set([...everyDay.keys(), ...lines.map((line) => line.day)])].sort();
     const days = new Map([...everyDay].filter(([day]) => inYear(day)).sort(([a], [b]) => text(a, b)));
-    const { titles, estimated } = topTitles(mine, all ? imports : [], all ? legacy : [], title);
+    const old = all ? legacy : legacy.filter((row) => row.years?.[year] > 0).map((row) => ({ ...row, seconds: row.years[year] }));
+    const { titles, estimated } = topTitles(mine, all ? imports : [], old, title);
     const [films, shows] = [titles.filter(isFilm), titles.filter((top) => !isFilm(top))];
 
     const runs = runsOf(days), current = runsOf(everyDay).find((run) => run.includes(dayNumber(today)) || run.at(-1) === dayNumber(today) - 1);

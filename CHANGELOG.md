@@ -6,6 +6,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Your stats: a year has its titles again (all apps):** what was watched in Vera before the new page came counted in a year's hours, but its
+  titles, people, genres and decades were only in *All time*, so 2026 looked nearly empty. Vera knew the year of each all along and now uses it.
+  How many of them were finished isn't known, so *Films finished* and *Episodes* still count from the new page on
+  (`legacyLines` in `vera/stats/import.js`, `vera/stats/summary.js`, `WatchDiarySpec.lean` section 11).
 - **Audio from another copy syncs by itself (Android phone and tablet):** when Vera couldn't tell whether another copy's sound fits, it only offered *Play anyway*, and
   the viewer had to move it by hand. Now the video goes on with its own sound, the *Audio* menu says *Syncing…*, and Vera listens to up to 15 more places (5 on mobile data). Once
   the beginning, middle and end agree it moves the sound and fades it in. *Play anyway* stays there meanwhile, and the sound still moves into place after that tap.
