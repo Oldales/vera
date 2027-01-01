@@ -73,6 +73,8 @@ interface Controls {
     /** True when these controls draw Skip intro/outro and Up next themselves (phone Compose UI) */
     val drawsOverlays: Boolean get() = false
     fun skipState(segment: Segment?, runsToEnd: Boolean, onSkip: () -> Unit) {}
+    /** Whether nothing of these controls is in the Up next card's way. Its countdown waits while this is false. */
+    val upNextCanShow: Boolean get() = veraUpNextCanShow(visible, locked = false, sheetOpen = panelOpen, guideOpen = false)
     fun upNextState(visible: Boolean, title: String, thumbnail: String, secondsLeft: Int, totalSeconds: Int, onPlay: () -> Unit, onDismiss: () -> Unit) {}
     /** Vera (REV 128): whether Next shows can change while playing (a late next episode, a watch party guest) */
     fun setHasNext(hasNext: Boolean, title: String = "") {}

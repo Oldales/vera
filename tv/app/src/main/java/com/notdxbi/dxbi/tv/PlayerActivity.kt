@@ -291,7 +291,7 @@ class PlayerActivity : AppCompatActivity() {
         override fun run() {
             val exo = player ?: return
             if (!upNextShowing) return
-            val counting = exo.isPlaying && (!::controls.isInitialized || (!controls.visible && !controls.panelOpen))
+            val counting = exo.isPlaying && (!::controls.isInitialized || controls.upNextCanShow)
             if (counting) upNextLeft--
             if (::controls.isInitialized && controls.drawsOverlays) {
                 controls.upNextState(true, nextTitle, nextArt, upNextLeft.coerceAtLeast(0), upNextTotal, { finishWith(ended = true, next = true) }) {
@@ -442,7 +442,7 @@ class PlayerActivity : AppCompatActivity() {
             updateSkip()
             updateUpNext()
             if (upNextShowing && ::controls.isInitialized && !controls.drawsOverlays && ::upNextCard.isInitialized) {
-                if (controls.visible || controls.panelOpen) {
+                if (!controls.upNextCanShow) {
                     upNextCard.visibility = View.GONE
                 } else if (upNextLeft > 0 && upNextCard.visibility != View.VISIBLE) {
                     upNextCard.visibility = View.VISIBLE

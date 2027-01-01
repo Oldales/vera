@@ -359,6 +359,11 @@ def tickUpNext (st : UpNextState) (cardVisible playing : Bool) : UpNextState × 
 theorem hidden_up_next_card_never_decrements_or_advances (st : UpNextState) (playing : Bool) :
     tickUpNext st false playing = (st, false) := rfl
 
+/-- A locked screen hides the card, so it never goes on by itself before the episode's end. -/
+theorem locked_screen_never_counts_down (st : UpNextState) (due dismissed controls sheet guide playing : Bool) :
+    tickUpNext st (showUpNextCard due dismissed controls true sheet guide) playing = (st, false) := by
+  simp [showUpNextCard, tickUpNext]
+
 inductive AutoSkip where
   | off
   | intro

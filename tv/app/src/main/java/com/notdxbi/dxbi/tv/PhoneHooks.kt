@@ -112,6 +112,13 @@ internal fun veraClosedInCredits(positionMs: Long, durationMs: Long, creditsAtSe
 }
 
 /**
+ * Vera: whether the Up next card has the screen to itself. It's only shown, and its countdown only runs, while this is
+ * true: hidden, it would start the next episode with nobody warned (PlayerControlsSpec.lean: showUpNextCard, tickUpNext).
+ */
+internal fun veraUpNextCanShow(controlsVisible: Boolean, locked: Boolean, sheetOpen: Boolean, guideOpen: Boolean): Boolean =
+    !controlsVisible && !locked && !sheetOpen && !guideOpen
+
+/**
  * Vera (REV 131): continuous fallback Up Next card window (ms before end) when credit times aren't known.
  * Smoothly scales from the countdown length on short clips (30 s–2 min) up to [cardMs] by 10 min.
  */
