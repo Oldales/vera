@@ -398,7 +398,8 @@ def comingFilm (f : ComingFacts) (verdict : Option ReleaseVerdict) (confirmed : 
   if f.started || f.streams == .hasUsable || f.streams == .camOnly then none
   else match verdict with
     | some (.upcoming (some d)) => if f.placeholder && !confirmed then some (later f) else some (.day d)
-    | some (.upcoming none) => some (later f)
+    -- (a release that's on the list is over by then, so only the status is behind)
+    | some (.upcoming none) => if confirmed then none else some (later f)
     | some _ => if f.saidNotOut && !confirmed then some (later f) else none
     | none => if f.saidNotOut || ahead f then some (later f) else none
 
@@ -437,6 +438,21 @@ theorem unknown_keeps_play (f : ComingFacts) (hs : f.saidNotOut = false) (ha : a
 /-- A film whose releases are known to be out keeps Play, also when an addon is behind. -/
 theorem confirmed_release_keeps_play (f : ComingFacts) : comingFilm f (some .online) true = none := by
   simp [comingFilm]
+
+/-- Nor does a status that's behind take Play from a film whose release, from that list, is over. -/
+theorem stale_status_keeps_play (f : ComingFacts) : comingFilm f (some (.upcoming none)) true = none := by
+  simp [comingFilm]
+
+/-- An episode's day is the one in UTC, as `today` is: `minutes` past midnight on the day as written, `offset` minutes
+    ahead of UTC there. -/
+def utcDay (written minutes offset : Int) : Int := written + (minutes - offset) / 1440
+
+theorem utcDay_same (d m : Int) (h0 : 0 ≤ m) (h1 : m < 1440) : utcDay d m 0 = d := by
+  unfold utcDay; omega
+
+/-- "2027-01-02T00:05+09:00" is January 1st, "2027-01-01T20:00-05:00" the 2nd. -/
+example : utcDay 2 5 540 = 1 := by decide
+example : utcDay 1 1200 (-300) = 2 := by decide
 
 theorem later_day_is_ahead (f : ComingFacts) (d : Int) (h : later f = .day d) : d > f.today := by
   unfold later at h

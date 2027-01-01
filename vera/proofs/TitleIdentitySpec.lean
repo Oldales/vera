@@ -130,7 +130,7 @@ def usableBy (known : Option Known) (l : List Answer) : List Answer :=
   | some k =>
     if l.any (·.direct) then usable l
     else match l.find? (listed k) with
-      | some c => l.filter fun a => listed k a || same c a
+      | some c => l.filter fun a => listed k a || (same c a && !clash ⟨false, k.ids⟩ a)
       | none => usable l
 
 /-- An answer that needn't wait for the other addons. -/
@@ -171,6 +171,13 @@ theorem listed_stays (k : Known) (a : Answer) (l : List Answer) (h : a ∈ l) (h
     simp [hl] at this
   | some c => exact List.mem_filter.mpr ⟨h, by simp [hl]⟩
 
+/-- Once one is listed, an answer that differs from the list is out, also when it shares an IMDb id with the listed one. -/
+theorem clashing_list_never_used (k : Known) (a c : Answer) (l : List Answer)
+    (hd : l.any (·.direct) = false) (hf : l.find? (listed k) = some c)
+    (hc : clash ⟨false, k.ids⟩ a = true) : a ∉ usableBy (some k) l := by
+  intro h
+  simp [usableBy, hd, hf, listed, hc] at h
+
 /-- The list never turns an answer into a failure either. -/
 theorem usableBy_nonempty (k : Option Known) (l : List Answer) (h : l ≠ []) : usableBy k l ≠ [] := by
   cases k with
@@ -186,7 +193,7 @@ theorem usableBy_nonempty (k : Option Known) (l : List Answer) (h : l ≠ []) : 
         intro he
         have hm : c ∈ l := List.mem_of_find?_eq_some hf
         have hp : listed k c = true := List.find?_some hf
-        have : c ∈ l.filter fun a => listed k a || same c a := List.mem_filter.mpr ⟨hm, by simp [hp]⟩
+        have : c ∈ l.filter fun a => listed k a || (same c a && !clash ⟨false, k.ids⟩ a) := List.mem_filter.mpr ⟨hm, by simp [hp]⟩
         simp only [Bool.false_eq_true, ite_false] at he
         rw [he] at this
         simp at this
@@ -211,5 +218,8 @@ example : sure (some armPiece) beyblade = false := by decide
 example : sure (some armPiece) ⟨false, [(3, 67667), (2, 57557)]⟩ = false := by decide
 example : sure none onePieceKitsu = false := by decide
 example : usableBy (some armPiece) [beyblade, onePieceKitsu] = [onePieceKitsu] := by decide
+/-- A wrong number next to the right show's IMDb id. -/
+example : usableBy (some ⟨2, [(2, 57557), (1, 48322), (3, 171630)]⟩) [⟨false, [(1, 48322), (0, 5)]⟩, ⟨false, [(3, 999), (0, 5)]⟩]
+    = [⟨false, [(1, 48322), (0, 5)]⟩] := by decide
 
 end TitleIdentity

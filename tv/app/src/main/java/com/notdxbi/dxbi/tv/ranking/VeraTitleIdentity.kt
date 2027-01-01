@@ -79,12 +79,16 @@ object VeraTitleIdentity {
         ANIME.find(id)?.let { LISTS.getValue(it.groupValues[1]) to it.groupValues[2] }
 
     /** ARM's answer for [id]: its numbers in the anime databases. Null when it isn't about [id], or names no other one */
-    fun list(answer: JSONObject, id: String): Map<String, String>? {
-        val out = LISTS.entries.mapNotNull { (base, name) ->
-            (if (answer.isNull(name)) null else answer.opt(name) as? Number)?.let { base to it.toLong().toString() }
+    fun list(answer: JSONObject, id: String): Map<String, String>? = numbers(answer).takeIf { it.size > 1 && about(answer, id) }
+
+    /** ARM's [answer] is about [id]: anything else is a fault, and asked again next time */
+    fun about(answer: JSONObject, id: String): Boolean = numbers(answer)[id.substringBefore(':')] == id.substringAfter(':')
+
+    private fun numbers(answer: JSONObject): Map<String, String> =
+        LISTS.entries.mapNotNull { (base, name) ->
+            val number = (if (answer.isNull(name)) null else answer.opt(name) as? Number)?.takeIf { it.toDouble() == it.toLong().toDouble() }
+            number?.let { base to it.toLong().toString() }
         }.toMap()
-        return out.takeIf { it.size > 1 && it[id.substringBefore(':')] == id.substringAfter(':') }
-    }
 
     /**
      * [meta] is the title ARM has under [id]: an anime number in common, and none that differs. Another number than
@@ -93,14 +97,16 @@ object VeraTitleIdentity {
     fun listed(meta: JSONObject, list: Map<String, String>?, id: String): Boolean {
         val own = ids(meta)
         val both = list?.keys?.filter { it in own } ?: return false
-        return both.any { it != id.substringBefore(':') } && both.all { own[it] == list[it] }
+        return both.any { it != id.substringBefore(':') } && !against(own, list)
     }
+
+    private fun against(own: Map<String, String>, list: Map<String, String>) = list.any { (base, number) -> base in own && own[base] != number }
 
     /** The answers the page may use, as places in [answers] (the addons' order). [list]: what ARM said, if it did */
     fun usable(answers: List<JSONObject>, id: String, list: Map<String, String>? = null): List<Int> {
         if (list != null && answers.none { direct(it, id) }) {
             val listed = answers.firstOrNull { listed(it, list, id) }
-            if (listed != null) return answers.indices.filter { listed(answers[it], list, id) || same(listed, answers[it]) }
+            if (listed != null) return answers.indices.filter { listed(answers[it], list, id) || same(listed, answers[it]) && !against(ids(answers[it]), list) }
         }
         val first = answers.indexOfFirst { direct(it, id) }
         val sure = answers.getOrNull(if (first >= 0) first else 0) ?: return emptyList()

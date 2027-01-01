@@ -1061,7 +1061,10 @@ test("a title that isn't out has its date where Play is, and OK on it starts not
     assert.equal(show([{ id: "mal:1:1", season: 1, episode: 1, released: "2020-01-01T00:00:00.000Z" }]).coming, "");
     assert.equal(show([{ id: "mal:1:1", season: 1, episode: 1, released: `${next}-03-05`, upcoming: true, watched: true }]).coming, "", "seen already");
 
-    const film = (released) => p.mod.buildModel({ type: "movie", id: "tt1", meta: { id: "tt1", type: "movie", name: "Film", released }, lib: null }, {}, {});
+    assert.equal(show([{ id: "mal:1:1", season: 1, episode: 1, released: `${next}-03-05`, upcoming: true, progress: 0.4 }]).coming, "", "begun");
+    const film = (released, lib = null, extra = {}) => p.mod.buildModel({ type: "movie", id: "tt1", meta: { id: "tt1", type: "movie", name: "Film", released }, lib }, extra, {});
+    assert.equal(film(`${next}-03-05`, { state: { timeOffset: 20000, duration: 7200000 } }).coming, "", "20 seconds of it");
+    assert.equal(film(`${next}-03-05`, null, { streamState: "hasUsable" }).coming, "", "there's something to play");
     assert.equal(film(`${next}-03-05`).coming, `Coming Mar 5, ${next}`);
     assert.equal(film(`${next}-03-05`).releaseBadge, null, "not said twice");
     assert.equal(film("2008-07-18").coming, "");

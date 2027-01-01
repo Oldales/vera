@@ -273,6 +273,7 @@ test("a title that isn't out says when it comes", () => {
   assert.equal(film({ release: { theatricalDate: "2028-01-01", onlineDate: null, theatricalConfirmed: true } }), "2028-01-01");
   assert.equal(film({ status: "Upcoming", release: { status: "Released", theatricalDate: "2026-12-20", onlineDate: "2027-01-14", theatricalConfirmed: true } }), null);
   assert.equal(film({ status: "Upcoming", release: { status: "Released", theatricalDate: "2026-05-01", onlineDate: "2026-08-01", theatricalConfirmed: true } }), null);
+  assert.equal(film({ release: { status: "Post Production", theatricalDate: "2026-12-29", onlineDate: null, theatricalConfirmed: true } }), null);
   assert.equal(film({ status: "Released", released: "2008-07-18", year: "2008", release: unsure("2008-07-18") }), null);
   assert.equal(film(), null);
 
@@ -281,6 +282,9 @@ test("a title that isn't out says when it comes", () => {
   assert.equal(show({ episodes: [ep("2026-12-20", false, 0), ep("2027-01-09", true)] }), "2027-01-09");
   assert.equal(show({ status: "Upcoming", episodes: [ep("2026-12-25"), ep("2027-01-08", true)] }), null);
   assert.equal(show({ episodes: [ep("2027-01-01T18:00:00.000Z", true)] }), null);
+  assert.equal(show({ episodes: [ep("2027-01-02T00:05:00+09:00", true)] }), null);
+  assert.equal(show({ episodes: [ep("2027-01-01T20:00:00-05:00", true)] }), "2027-01-02");
+  assert.equal(show({ released: "2028-01-01T00:00:00+09:00" }), "2028");
   assert.equal(show({ episodes: [ep(null), ep(null)] }), null);
   assert.equal(show({ episodes: [ep(null), ep("2027-02-01", true)] }), null);
   assert.equal(show({ status: "Upcoming", episodes: [ep(null), ep(null)] }), "");

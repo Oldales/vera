@@ -641,7 +641,8 @@ internal fun VeraFilmPage(
             coreReady = coreReady,
             download = download,
             ready = ready,
-            showDownload = showDownload && coming == null,
+            // (one that's under way keeps its menu)
+            showDownload = showDownload && coming == null || download.item != null,
             onToggleList = {
                 val who = viewerId
                 if (stremio.viewer.value?.id == who) stremio.setInList(!inList)

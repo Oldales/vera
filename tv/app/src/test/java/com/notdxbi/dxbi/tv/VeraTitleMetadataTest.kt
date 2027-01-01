@@ -240,6 +240,7 @@ class VeraTitleMetadataTest {
         assertEquals("a January 1st from a list of releases is one", "2028-01-01", film(release = VeraTitleMetadata.ReleaseInfo(null, "2028-01-01", null, true)))
         assertNull("in theaters", film("Upcoming", release = VeraTitleMetadata.ReleaseInfo("Released", "2026-12-20", "2027-01-14", true)))
         assertNull("out, and an addon that's behind", film("Upcoming", release = VeraTitleMetadata.ReleaseInfo("Released", "2026-05-01", "2026-08-01", true)))
+        assertNull("in theaters, and a status that's behind", film(release = VeraTitleMetadata.ReleaseInfo("Post Production", "2026-12-29", null, true)))
         assertNull(film("Released", "2008-07-18", "2008", unsure("2008-07-18")))
         assertNull("nothing known", film())
 
@@ -248,6 +249,9 @@ class VeraTitleMetadataTest {
         assertEquals("a recap that's out isn't the show", "2027-01-09", show(episodes = arrayOf(ep("2026-12-20", season = 0), ep("2027-01-09", true))))
         assertNull("in the middle of a season", show("Upcoming", episodes = arrayOf(ep("2026-12-25"), ep("2027-01-08", true))))
         assertNull("out today", show(episodes = arrayOf(ep("2027-01-01T18:00:00.000Z", true))))
+        assertNull("the 2nd in Japan, out already", show(episodes = arrayOf(ep("2027-01-02T00:05:00+09:00", true))))
+        assertEquals("2027-01-02", show(episodes = arrayOf(ep("2027-01-01T20:00:00-05:00", true))))
+        assertEquals("2028", show(released = "2028-01-01T00:00:00+09:00"))
         assertNull("no dates at all", show(episodes = arrayOf(ep(null), ep(null))))
         assertNull("no dates for one of them", show(episodes = arrayOf(ep(null), ep("2027-02-01", true))))
         assertEquals("", show("Upcoming", episodes = arrayOf(ep(null), ep(null))))

@@ -1110,9 +1110,13 @@ class VeraAddonClient(
     private suspend fun askIdList(id: String): Map<String, String>? {
         val (source, number) = VeraTitleIdentity.listPlace(id) ?: return null
         val url = "${armBase.trimEnd('/')}/ids?source=$source&id=$number"
-        val resp = safeGetCached(url, ID_LIST_POLICY, forceNetwork = false, timeoutMs = ID_LIST_MS, maxBytes = 64L * 1024)
-        if (resp == null || resp.code != 200) return null
-        return runCatching { JSONObject(resp.body) }.getOrNull()?.let { VeraTitleIdentity.list(it, id) }
+        suspend fun ask(again: Boolean): VeraHttp.VeraHttpResponse? =
+            safeGetCached(url, ID_LIST_POLICY, forceNetwork = again, timeoutMs = ID_LIST_MS, maxBytes = 64L * 1024)?.takeIf { it.code == 200 }
+        fun read(resp: VeraHttp.VeraHttpResponse) = runCatching { JSONObject(resp.body) }.getOrNull()?.takeIf { VeraTitleIdentity.about(it, id) }
+        val first = ask(false) ?: return null
+        // (one that isn't about this id was kept too: it isn't believed for the week. "null" is ARM not having it.)
+        val answer = read(first) ?: if (first.fromCache && first.body.trim() != "null") ask(true)?.let(::read) else null
+        return answer?.let { VeraTitleIdentity.list(it, id) }
     }
 
     private suspend fun fetchCatalog(

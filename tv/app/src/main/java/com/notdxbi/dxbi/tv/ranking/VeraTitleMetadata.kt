@@ -317,7 +317,7 @@ object VeraTitleMetadata {
         if (started || streamState == StreamState.HAS_USABLE) return null
         val said = VeraAiringNow.NOT_OUT.contains(status?.trim()?.lowercase(Locale.ROOT)) ||
             mapTmdbStatus(status) == TmdbStatusKind.UPCOMING_STATUS
-        val ahead = cleanIsoDate(released)?.let { it > todayIso } == true ||
+        val ahead = utcDay(released)?.let { it > todayIso } == true ||
             YEAR_RE.find(year.orEmpty())?.value?.let { it > todayIso.take(4) } == true
         if (type == "movie") {
             if (streamState == StreamState.CAM_ONLY) return null
@@ -325,6 +325,8 @@ object VeraTitleMetadata {
                 ?: return if (said || ahead) later(released, year, todayIso) else null
             val confirmed = release.theatricalConfirmed || release.onlineDate != null
             return when {
+                // (a release on the list, over by now: only the status is behind)
+                verdict.kind == ReleaseKind.UPCOMING && confirmed && verdict.date == null -> null
                 verdict.kind == ReleaseKind.UPCOMING ->
                     if (confirmed && verdict.date != null) verdict.date else later(verdict.date ?: released, year, todayIso)
                 said && !confirmed -> later(released, year, todayIso)
@@ -333,18 +335,28 @@ object VeraTitleMetadata {
         }
         // (a recap or a trailer among the specials can be out long before the show)
         val regular = episodes.filter { it.season != 0 }.ifEmpty { episodes }
-        val days = regular.map { cleanIsoDate(it.released) }
+        val days = regular.map { utcDay(it.released) }
         if (days.any { it != null && it <= todayIso }) return null
         val allToCome = regular.isNotEmpty() && regular.indices.all { days[it] != null || regular[it].upcoming }
         if (!said && !allToCome && !ahead) return null
         return days.filterNotNull().minOrNull() ?: later(released, year, todayIso)
     }
 
+    private val OFFSET_RE = Regex("^.{10}[T ](\\d{2}):(\\d{2})(?::\\d{2}(?:[.,]\\d+)?)?([+-])(\\d{2}):?(\\d{2})$")
+
+    /** Its day in UTC, as today is: "2027-01-02T00:05:00+09:00" is January 1st. Null without a date */
+    private fun utcDay(raw: String?): String? {
+        val day = cleanIsoDate(raw) ?: return null
+        val (h, m, sign, oh, om) = OFFSET_RE.find(raw!!.trim())?.destructured ?: return day
+        val ahead = (oh.toInt() * 60 + om.toInt()) * if (sign == "-") -1 else 1
+        return isoFromDays(parseIsoDays(day)!! + Math.floorDiv(h.toInt() * 60 + m.toInt() - ahead, 1440))
+    }
+
     /** January 1st is what databases write when they only know the year */
     private fun later(released: String?, year: String?, todayIso: String): String {
-        val day = cleanIsoDate(released)?.takeIf { it > todayIso }
-        if (day != null && !day.endsWith("-01-01")) return day
-        val y = day?.take(4) ?: YEAR_RE.find(year.orEmpty())?.value
+        val written = cleanIsoDate(released)?.takeIf { utcDay(released)!! > todayIso }
+        if (written != null && !written.endsWith("-01-01")) return utcDay(released)!!
+        val y = written?.take(4) ?: YEAR_RE.find(year.orEmpty())?.value
         return if (y != null && y >= todayIso.take(4)) y else ""
     }
 

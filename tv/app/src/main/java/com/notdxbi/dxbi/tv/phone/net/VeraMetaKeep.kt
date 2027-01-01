@@ -43,7 +43,10 @@ internal class VeraMetaKeep(private val disk: VeraDiskCache) {
             objects(meta, "trailers") { pick(it, listOf("source")) }?.let { out.put("trailers", it) }
             objects(meta, "trailerStreams") { pick(it, listOf("ytId")) }?.let { out.put("trailerStreams", it) }
             objects(meta, "videos") { v ->
-                pick(v, VIDEO).also { o -> v.optJSONObject("seriesInfo")?.let { o.put("seriesInfo", pick(it, listOf("season", "episode"))) } }
+                pick(v, VIDEO).also { o -> v.optJSONObject("seriesInfo")?.let { o.put("seriesInfo", pick(it, listOf("season", "episode"))) }
+                    // (only without a date: with one, the day says it, also once it has passed)
+                    if (v.isNull("released") && v.optBoolean("upcoming")) o.put("upcoming", true)
+                }
             }?.let { out.put("videos", it) }
             return out
         }

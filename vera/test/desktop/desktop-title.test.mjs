@@ -1,3 +1,4 @@
+import * as rules from "../../core/title-metadata.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -275,4 +276,24 @@ test("desktop: Play on a title that isn't out says so and starts nothing, its st
     await press({ coming: "Coming Mar 5", videosAll: [] }, "stream");
     await press({ coming: "", videosAll: [] }, "play");
     assert.deepEqual(picked, [false, true]);
+});
+
+test("desktop: a stream that plays gives a title its Play back, one filmed in a cinema doesn't", () => {
+    const { classifyStreamState } = rules;
+    let drawn = 0;
+    const extra = {}, sources = { innerHTML: "", textContent: "" };
+    const list = (source) => {
+        const row = { source, querySelector: () => null, hasAttribute: () => false };
+        handler("refreshSources", {
+            live: () => true, sourceId: "tt1", sourceReady: "tt1", sourceRows: [], quickPlay: { videoOf: () => ({ videoId: "tt1" }) },
+            location: { hash: "" }, $: () => sources, dpage: { streamItems: () => [row] }, available: () => true, root: {}, extra,
+            streamTools: { data: (el) => ({ source: el.source }) }, classifyStreamState, render: () => drawn++, option: () => "row", focus() {},
+        })();
+    };
+    list("CAM");
+    assert.equal(extra.streamState, undefined);
+    list("WEB");
+    assert.equal(extra.streamState, "hasUsable");
+    list("WEB");
+    assert.equal(drawn, 1);
 });

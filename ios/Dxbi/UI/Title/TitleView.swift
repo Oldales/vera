@@ -1389,7 +1389,11 @@ struct TitleView: View {
     }
     private var comingKey: String {
         let d = playable
-        let found = "\(current?.items.count ?? -1)-\(current?.settled ?? false)"
+        // (what's in them, not only how many: a date can move, and a stream's details come later)
+        var facts = Hasher()
+        for v in d?.videos ?? [] { facts.combine(v.season); facts.combine(v.released); facts.combine(v.upcoming) }
+        for s in current?.items ?? [] { facts.combine(s.source); facts.combine(s.clip); facts.combine(s.pending) }
+        let found = "\(facts.finalize())-\(current == nil)-\(current?.settled ?? false)"
         return "\(pageKey)-\(started)-\(d?.videos.count ?? -1)-\(d?.status ?? fitting?.status ?? "")-\(d?.released ?? "")-\(about != nil)-\(found)"
     }
 

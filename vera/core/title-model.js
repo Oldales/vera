@@ -256,7 +256,9 @@ function createTitleModel(T = {}) {
         episodes: videos,
         release: movieRelease,
         streamState: extra.streamState || "pending",
-        started: playAt.kind !== "play" || Number(st.timesWatched) > 0 || Number(st.flaggedWatched) > 0 || videos.some((v) => v.watched),
+        // (any progress at all: Resume itself starts only after a while)
+        started: playAt.kind !== "play" || Number(st.timeOffset) > 0 || Number(st.timesWatched) > 0 || Number(st.flaggedWatched) > 0 ||
+          videos.some((v) => v.watched || Number(v.progress) > 0),
       }) : null;
       const coming = comingAt == null ? "" : comingLabel(comingAt);
       const more = extra.more || {};

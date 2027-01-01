@@ -50,6 +50,11 @@ class VeraAnimeRulesTest {
         assertFalse(VeraTitleIdentity.listed(kitsuPiece, null, "mal:57557"))
         assertFalse("only the number that was asked for", VeraTitleIdentity.listed(meta("tmdb:67667", fields = arrayOf("mal_id" to 57557)), list, "mal:57557"))
         assertEquals("both translated: the one ARM has under this id", listOf(1), VeraTitleIdentity.usable(listOf(beyblade, kitsuPiece), "mal:57557", list))
+        val sharesImdb = listOf(meta("kitsu:48322", fields = arrayOf("imdb_id" to "tt30476502")), meta("anilist:999", fields = arrayOf("imdb_id" to "tt30476502")))
+        assertEquals("a wrong number next to the right IMDb id", listOf(0), VeraTitleIdentity.usable(sharesImdb, "mal:57557", list))
+        assertEquals("no whole numbers", null, VeraTitleIdentity.list(JSONObject("""{"myanimelist":57557.9,"kitsu":13510.8}"""), "mal:57557"))
+        assertFalse("a fault", VeraTitleIdentity.about(JSONObject("{}"), "mal:57557"))
+        assertTrue("known, with no other number", VeraTitleIdentity.about(JSONObject("""{"myanimelist":65302,"kitsu":null}"""), "mal:65302"))
         assertEquals("the first one, when ARM can't say", listOf(0), VeraTitleIdentity.usable(listOf(beyblade, kitsuPiece), "mal:57557"))
         assertEquals("a direct answer decides", listOf(1), VeraTitleIdentity.usable(listOf(beyblade, onePiece), "mal:57557", list))
     }

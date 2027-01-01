@@ -1771,13 +1771,14 @@ class VeraAddonAndRestrictTest {
         val asked = java.util.Collections.synchronizedList(ArrayList<String>())
         val release = CountDownLatch(1)
         var armUp = true
+        var armFault = false
         LocalHttpServer { _, path, _, _ ->
             val p = path.replace("%3A", ":")
             when {
                 p.startsWith("/arm/") -> {
                     asked.add(p)
                     Thread.sleep(150)
-                    if (armUp) jsonResp(200, """{"anidb":18325,"anilist":171630,"kitsu":48322,"myanimelist":57557}""") else jsonResp(503, "{}")
+                    if (armFault) jsonResp(200, "{}") else if (armUp) jsonResp(200, """{"anidb":18325,"anilist":171630,"kitsu":48322,"myanimelist":57557}""") else jsonResp(503, "{}")
                 }
                 p.startsWith("/hangs/") -> {
                     release.await(12, TimeUnit.SECONDS)
@@ -1807,6 +1808,17 @@ class VeraAddonAndRestrictTest {
 
             // (everyone has answered and they don't agree: ARM's word is waited for, and the wrong one doesn't win by being first)
             assertEquals("The One Piece", ask("wrong", "right", page = false).first)
+
+            // (a fault isn't believed for the week its answers are kept)
+            VeraHttp.initApiCacheDir(tmp.newFolder("hang_http_fault"))
+            armFault = true
+            ask("wrong", "right", page = false)
+            armFault = false
+            assertEquals("The One Piece", ask("wrong", "right", page = false).first)
+            // (and a good answer is: nobody is asked again)
+            val times = asked.size
+            assertEquals("The One Piece", ask("wrong", "right", page = false).first)
+            assertEquals(times, asked.size)
 
             // (ARM is down: as before, once the last one has answered)
             armUp = false
