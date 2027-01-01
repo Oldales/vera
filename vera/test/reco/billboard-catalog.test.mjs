@@ -2,7 +2,9 @@
 // (vera/proofs/BillboardCatalogSpec.lean, CatalogStaticSpec.lean).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createBillboardAi } from "../../ai/billboard.js";
 import { createVeraAi } from "../../ai/index.js";
+import { createOpenRouterClient } from "../../ai/openrouter.js";
 import { createDiscovery } from "../../reco/discovery.js";
 import { veraGenres } from "../../reco/genres.js";
 import { createTestHost } from "../../reco/host.js";
@@ -241,6 +243,43 @@ test("a title the catalog marks as adult stays out of the addons' lists and of l
   const late = make({ key: "k", ids: { m: [701, 701, 702, 702, 703, 703, 704, 704] } });
   const out = await late.curate([701, 702, 703, 704].map(pick), "movie", [stock(702, { adult: true })]);
   assert.deepEqual(out.map((x) => x.id).sort(), ["tt0000701", "tt0000703", "tt0000704"]);
+});
+
+test("a mark counts by TMDB id, from a saved TMDB list and from the saved For you list", async () => {
+  const marked = { id: 100, adult: true, title: "Another name", release_date: ago(60), genre_ids: [18], vote_average: 8, vote_count: 900, popularity: 90, overview: "x", backdrop_path: "/b.jpg", poster_path: "/p.jpg" };
+  const films = LISTS.films.slice(0, 4);
+  const m = make({ key: "k", lists: { ...LISTS, films }, tmdb: (path) => path === "discover/movie" && { results: [marked, { ...marked, id: 920, adult: false, title: "Fine" }] } });
+  for (const round of ["asked", "saved"]) {
+    const asked = m.tmdbCalls.length;
+    const pool = await m.pool();
+    if (round === "saved") assert.equal(m.tmdbCalls.length, asked);
+    const out = await m.curate(pool);
+    assert.ok(out.length >= 6 && !out.some((x) => x.id === "tt0000100"), round);
+  }
+  const fy = make();
+  fy.host.local.setItem("dxbi.forYou", JSON.stringify({ t: Date.now(), vera: 12, sig: "v1|x", profile: "s1", list: [{ _id: "tt0000200", type: "series", name: "x", adult: true }], fresh: [] }));
+  assert.ok(!(await fy.curate(await fy.pool())).some((x) => x.id === "tt0000200"));
+});
+
+test("watched series take no places from unwatched films", async () => {
+  const films = range("movie", 100, 24);
+  const history = LISTS.anime.map((a) => watched(a.imdbId, "series", a.title));
+  const m = make({ history, lists: { films, series: [], anime: LISTS.anime }, settings: { veraVectorForYou: false } });
+  assert.deepEqual((await m.pool()).map((c) => c.tmdbId), films.map((f) => f.tmdbId));
+});
+
+test("a chat model that picks only anime doesn't get a billboard of it", async () => {
+  const settings = { veraOpenRouterKey: "k", veraAiModel: "test/chat" };
+  const { host, pool } = make();
+  const cands = await pool();
+  const picks = cands.map((c, i) => (c.fewAnime ? i : -1)).filter((i) => i >= 0);
+  assert.ok(picks.length >= 2);
+  const ai = createOpenRouterClient({ getSettings: () => settings, storage: host.local, fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }) });
+  const client = { ...ai, chat: async () => ({ ok: true, json: { picks } }) };
+  const out = (await createBillboardAi({ client }).curateBillboard(cands, {}, { source: "mixed", deadline: Date.now() + 9000, limit: 10 })).list;
+  const series = out.filter((c) => c.type === "series");
+  assert.equal(out.length, 10);
+  assert.ok(series.filter((c) => c.fewAnime).length * 4 <= series.length);
 });
 
 test("a switch of viewer while the catalog answers asks TMDB nothing", async () => {

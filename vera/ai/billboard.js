@@ -487,11 +487,16 @@ export function createBillboardAi(deps = {}) {
       });
       // Blend only Chat's chosen picks so rejected pool candidates can never outrank Chat's own lower picks
       const blended = this.blendBillboard(pickedPool, scoredMap, { source, limit, now, signals, claimedForYou });
-      const finalList = [...blended.list];
-      if (finalList.length < limit) {
-        for (let i = 0; i < pool.length && finalList.length < limit; i++) {
-          if (!used.has(i)) finalList.push(pool[i]);
-        }
+      const ordered = [...blended.list, ...pool.filter((c, i) => !used.has(i))];
+      // (the model's picks alone may be anime only: the share counts over the whole list, as in blendBillboard)
+      const finalList = [];
+      let animeOut = 0, seriesOut = 0;
+      while (ordered.length && finalList.length < limit) {
+        const next = ordered.findIndex((c) => !c.fewAnime || (animeOut + 1) * 3 <= seriesOut - animeOut);
+        const c = ordered.splice(Math.max(0, next), 1)[0];
+        finalList.push(c);
+        if (c.type === "series") seriesOut++;
+        if (c.fewAnime) animeOut++;
       }
       client.saveStatus({ model, mode: "chat", ok: true, scored: validPicks.length, pool: pool.length, ms }, "billboardCurate");
       return { list: finalList, applied: true, aiFailed: false };

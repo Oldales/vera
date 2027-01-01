@@ -162,6 +162,9 @@ export function createBillboardPool(deps = {}) {
       const adultOn = adultOk();
       const freshCands = [];
       const forYouCands = [];
+      // (what any list here marks as adult, for curateBillboardPool)
+      const adultRows = [];
+      const onAdult = (type, r) => { if (!adultOn) adultRows.push({ type, id: r.imdbId || null, tmdbId: r.id, name: r.name, year: String(r.date || "").slice(0, 4) }); };
       const tmdbMem = typeof veraTags !== "undefined" ? veraTags.readTmdbMem() : null;
       const tmdbIdsMap = (tmdbMem && tmdbMem.ids && typeof tmdbMem.ids === "object") ? tmdbMem.ids : {};
       let recMetaMap = null;
@@ -223,6 +226,11 @@ export function createBillboardPool(deps = {}) {
         const fyAdultAllowed = adultOn || !/(?:^|\|)ad(?:\||$)/.test(fySig);
         const fyTasteAllowed = host.settings().veraVectorForYou !== false || !/(?:^|\|)vfy(?:\||$)/.test(fySig);
         if (fy && fyVerOk && fyAgeOk && fyAdultAllowed && fyTasteAllowed && (!vid || fySig.startsWith(vid + "|")) && (fy.profile || null) === sid) {
+          for (const f of [...(Array.isArray(fy.fresh) ? fy.fresh : []), ...(Array.isArray(fy.list) ? fy.list : [])]) {
+            if (!f || !/^tt\d+$/.test(f._id || "") || (f.type !== "movie" && f.type !== "series")) continue;
+            const hm = hydrateFromMem(f.type, f._id);
+            if (isAdultMetaRow(f) || hm.adult) onAdult(f.type, { imdbId: f._id, id: hm.tmdbId, name: f.name || "", date: hm.date });
+          }
           const seenProfile = new Set();
           const recentDate = new Date(now - 75 * DAY).toISOString().slice(0, 10);
           if (Array.isArray(fy.fresh)) {
@@ -313,11 +321,15 @@ export function createBillboardPool(deps = {}) {
         // (opted-in slices are cached apart from the plain ones)
         const sliceKey = adultOn ? `${baseKey}_a` : baseKey;
         const hit = poolStore.items[sliceKey];
-        if (hit && Array.isArray(hit.list) && now - Number(hit.at || 0) <= cacheTtl) return hit.list;
-        const j = await veraSearch.get(path, params).catch(() => null);
-        for (const r of (j && j.results) || []) {
-          if (r && r.id && isAdultMetaRow(r)) onAdult(path.endsWith("movie") ? "movie" : "series", { id: r.id, name: r.title || r.name || "", date: r.release_date || r.first_air_date || "" });
+        const kind = path.endsWith("movie") ? "movie" : "series";
+        if (hit && Array.isArray(hit.list) && now - Number(hit.at || 0) <= cacheTtl) {
+          for (const r of hit.marked || []) onAdult(kind, r);
+          return hit.list;
         }
+        const j = await veraSearch.get(path, params).catch(() => null);
+        const markedRows = adultOn ? [] : ((j && j.results) || []).filter((r) => r && r.id && isAdultMetaRow(r))
+          .map((r) => ({ id: r.id, name: r.title || r.name || "", date: r.release_date || r.first_air_date || "" }));
+        for (const r of markedRows) onAdult(kind, r);
         const list = ((j && j.results) || []).filter((r) => r && r.id && (!isAdultMetaRow(r) || adultOn) && r.backdrop_path && r.overview).slice(0, 20).map((r) => ({
           id: r.id,
           name: r.title || r.name || "",
@@ -332,7 +344,7 @@ export function createBillboardPool(deps = {}) {
           backdropPath: r.backdrop_path || "",
           ...(isAdultMetaRow(r) ? { adult: true } : {}),
         }));
-        if (list.length) newSlices[sliceKey] = { at: now, list };
+        if (list.length) newSlices[sliceKey] = { at: now, list, ...(markedRows.length ? { marked: markedRows } : {}) };
         return list;
       };
       const wantMovie = source === "mixed" || source === "movie";
@@ -345,8 +357,6 @@ export function createBillboardPool(deps = {}) {
       const rawTopIds = Array.isArray(taste && taste.topGenreIds) ? taste.topGenreIds : [];
       const movieTasteIds = [...new Set(rawTopIds.map((g) => TV_TO_MOVIE[g] || g).filter((g) => MOVIE_GENRE_IDS.has(g)))].slice(0, 2);
       const tvTasteIds = [...new Set(rawTopIds.map((g) => (veraSearch.TV_GENRE && veraSearch.TV_GENRE[g] !== undefined ? veraSearch.TV_GENRE[g] : g)).filter((g) => TV_GENRE_IDS.has(g)))].slice(0, 2);
-      const adultRows = [];
-      const onAdult = (type, r) => { if (!adultOn) adultRows.push({ type, id: r.imdbId || null, tmdbId: r.id, name: r.name, year: String(r.date || "").slice(0, 4) }); };
       const [found, matches] = await Promise.all([
         this.catalogRecent({ wantMovie, wantSeries, adultOn, now, onAdult }),
         this.tasteMatches(taste, { wantMovie, wantSeries, adultOn, now, onAdult }),
@@ -497,8 +507,10 @@ export function createBillboardPool(deps = {}) {
         const slicesS = tasteS && tasteS.length ? [tasteS, globalS] : [globalS];
         seriesRows = byTurns([seriesRows, ...slicesS]);
       }
-      movieRows = unseenFirst(movieRows, "movie");
-      seriesRows = unseenFirst(seriesRows, "tv");
+      const moviesLeft = unseen(movieRows, "movie"), seriesLeft = unseen(seriesRows, "tv");
+      const enoughLeft = moviesLeft.length + seriesLeft.length >= CATALOG_ENOUGH;
+      movieRows = enoughLeft ? moviesLeft : unseenFirst(movieRows, "movie");
+      seriesRows = enoughLeft ? seriesLeft : unseenFirst(seriesRows, "tv");
       const movies = movieRows.map((r) => toCand("movie", r)), series = seriesRows.map((r) => toCand("series", r));
       // Reserve slots inside the 24-item recent cap for cached "New for you" + "For you" profile picks
       const profileCands = [...freshCands, ...forYouCands];
@@ -719,6 +731,7 @@ export function createBillboardPool(deps = {}) {
           const adults = [...recent, ...(Array.isArray(stockCandidates) ? stockCandidates : [])].filter((c) => c && isAdultMetaRow(c));
           for (const c of [...adults, ...(recent.adultRows || [])]) {
             if (c.id) marked.add(`${c.type}:${c.id}`);
+            if (c.tmdbId) marked.add(`${c.type}:tmdb:${c.tmdbId}`);
             const year = c.year || extractYear(c);
             if (c.name && year) marked.add(normTitle(c.type, c.name, year));
           }
@@ -726,7 +739,7 @@ export function createBillboardPool(deps = {}) {
         const filterExcl = (list, excludeSet, excludeTmdb) => list.filter((c) => {
           if (!c || !c.name) return false;
           if (!allowAdult && (isAdultMetaRow(c) || (c.raw && isAdultMetaRow(c.raw)))) return false;
-          if (marked.size && ((c.id && marked.has(`${c.type}:${c.id}`)) || (c.year && marked.has(normTitle(c.type, c.name, c.year))))) return false;
+          if (marked.size && ((c.id && marked.has(`${c.type}:${c.id}`)) || (c.tmdbId && marked.has(`${c.type}:tmdb:${c.tmdbId}`)) || (c.year && marked.has(normTitle(c.type, c.name, c.year))))) return false;
           if (c.id && excludeSet.has(c.id)) return false;
           if (c.tmdbId && excludeTmdb.has(`${c.type === "movie" ? "movie" : "tv"}/${c.tmdbId}`)) return false;
           return true;
