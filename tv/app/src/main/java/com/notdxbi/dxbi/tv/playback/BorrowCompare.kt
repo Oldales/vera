@@ -2,8 +2,10 @@ package com.notdxbi.dxbi.tv.playback
 
 import android.util.Log
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -51,14 +53,14 @@ internal class BorrowCompare(
         private set
 
     /** Everything it read of both files, since the player was opened */
-    val bytes: Long get() = read.get() + (running?.bytes ?: 0)
+    val bytes: Long get() = read.get() + running.sumOf { it.bytes }
     private val read = AtomicLong(0)
-    @Volatile private var running: Attempt? = null
+    private val running = ConcurrentHashMap.newKeySet<Attempt>()
     /** Once [bytes] are this many nothing more is read: for what nobody asked for */
     @Volatile var most = Long.MAX_VALUE
     val spent: Boolean get() = bytes >= most
-    /** Those that couldn't be told yet, by [BorrowTiming.files], with what was found of them. Whoever asks again goes on from there. */
-    private val begun = HashMap<String, BorrowSpare>()
+    /** What was found of those without an answer yet, by [BorrowTiming.files]. Whoever asks again goes on from there. */
+    private val begun = HashMap<String, BorrowKnown>()
 
     fun count() { compared = 0; wallMs = 0; requests = 0 }
 
@@ -91,7 +93,7 @@ internal class BorrowCompare(
     suspend fun fit(copy: BorrowSpare, videoMs: Long, mostMs: Long, leaves: Long = BorrowPace.RESERVE, free: Boolean = true, likely: (Long) -> Unit = {}): BorrowFit {
         val files = BorrowTiming.files(copy.size, copy.trackIndex, videoMs)
         if (files.isNotEmpty()) BorrowFitRules.saved(saved(files), videoMs)?.let { copy.pieces = it.pieces; copy.fit = it.fit; copy.anyway = it.anyway; return it.fit }
-        begun[files]?.let { return goOn(it, copy, free) }
+        begun[files]?.let { return goOn(it, copy, videoMs, free) }
         // (one that's stopped can still be on its way out)
         val hits = ConcurrentSkipListMap<Long, Long>()
         var through = false
@@ -100,31 +102,29 @@ internal class BorrowCompare(
             else proof.check(film!!, theirs, both, stop, hits) { offMs -> if (!stop()) likely(BorrowFit.Fits(offMs).laterUs) }.also { through = true }
         }
         compared++
+        copy.known = BorrowKnown()
         copy.fit = fit
         copy.hits = hits
-        copy.listen = null
-        copy.apart = false
         // (cuts of a few seconds each can be further apart than it looked: then only one place was found)
         copy.pieces = if (hits.isEmpty()) null else BorrowPieces(videoMs, pieceMs(copy), if (fit is BorrowFit.Fits) hits.mapValues { fit.offMs } else hits, fits = fit is BorrowFit.Fits)
         // (one that moves is looked at further before that's kept)
         if (fit !== BorrowFit.Moves) save(copy, videoMs)
         // (a connection that broke before anything was found says nothing)
-        if (fit is BorrowFit.Unsure && files.isNotEmpty() && (through || hits.isNotEmpty())) begun[files] = copy
+        if ((fit is BorrowFit.Unsure || fit === BorrowFit.Moves) && (through || hits.isNotEmpty())) goesOn(copy, videoMs)
         return fit
     }
 
-    /** The same two files were compared before, and it couldn't be told: what was found since goes on with [copy]. One that was listened to in vain is listened
-     *  to at other places now. */
-    private fun goOn(from: BorrowSpare, copy: BorrowSpare, free: Boolean): BorrowFit {
-        if (from !== copy) {
-            copy.hits = from.hits
-            copy.listen = from.listen
-            copy.pieces = from.pieces
-            copy.apart = from.apart
-            copy.anyway = from.anyway
-            copy.fit = from.fit
-        }
+    private fun goesOn(copy: BorrowSpare, videoMs: Long) {
+        val files = BorrowTiming.files(copy.size, copy.trackIndex, videoMs)
+        if (files.isNotEmpty()) begun[files] = copy.known
+    }
+
+    /** The same two files were compared before without an answer: [copy] goes on with what was found since. One that was listened to in vain is listened to at other
+     *  places now. */
+    private fun goOn(known: BorrowKnown, copy: BorrowSpare, videoMs: Long, free: Boolean): BorrowFit {
+        copy.known = known
         if (copy.fit is BorrowFit.Unsure && copy.listen?.verdict(free) is BorrowFit.Unsure) { copy.listen?.again(); copy.apart = false }
+        if (copy.fit === BorrowFit.Moves && copy.pieces == null) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), copy.listen?.places(BorrowFit.Moves) ?: copy.hits)
         return copy.fit!!
     }
 
@@ -155,15 +155,16 @@ internal class BorrowCompare(
 
     /** Whether a copy that's listened to is in pieces, going by every place that was found of it. true: it is, and it's known how it goes at [fromMs]. */
     suspend fun apart(copy: BorrowSpare, videoMs: Long, fromMs: Long, tillMs: Long, mostMs: Long): Boolean {
-        if (copy.pieces?.begun != true) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), tried(copy) + found(copy))
+        if (copy.pieces?.begun != true) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), tried(copy) + found(copy), wary = true)
         val known = pieces(copy, videoMs, fromMs, tillMs, mostMs, BorrowPace.LOW)
         // (cut short it isn't tried again either: listening goes on, and that may tell)
         if (!spent) copy.apart = true
+        goesOn(copy, videoMs)
         return known
     }
 
     /** What looking for its pieces found before that was cut short */
-    private fun tried(copy: BorrowSpare): Map<Long, Long> = copy.pieces?.takeIf { copy.apart && !it.begun }?.places.orEmpty()
+    private fun tried(copy: BorrowSpare): Map<Long, Long> = copy.pieces?.takeIf { !it.begun }?.places.orEmpty()
 
     fun found(copy: BorrowSpare): Map<Long, Long> = copy.listen?.found() ?: copy.hits
 
@@ -173,7 +174,7 @@ internal class BorrowCompare(
         if (fit == copy.fit) return fit
         copy.fit = fit
         val found = copy.listen!!.places(fit)
-        if (fit is BorrowFit.Fits || fit === BorrowFit.Moves) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), if (fit === BorrowFit.Moves) tried(copy) + found else found, fits = fit is BorrowFit.Fits)
+        if (fit is BorrowFit.Fits || fit === BorrowFit.Moves) copy.pieces = BorrowPieces(videoMs, pieceMs(copy), if (fit === BorrowFit.Moves) tried(copy).filterValues { off -> found.values.any { abs(it - off) <= BorrowFitRules.SAME_MS } } + found else found, fits = fit is BorrowFit.Fits)
         // (one that moves is looked at further before that's kept)
         if (fit !== BorrowFit.Moves) save(copy, videoMs)
         return fit
@@ -185,7 +186,7 @@ internal class BorrowCompare(
             if (theirs == null) false
             else (copy.listen ?: BorrowListen(videoMs, BorrowFitRules.pieceMs(both), both, copy.hits.toMap()).also { copy.listen = it })
                 .step(proof.ask(film!!, theirs, stop), stop)
-        }
+        }.also { if (it) goesOn(copy, videoMs) }
 
     /** One more thing about a copy that plays; false: there's nothing left to find out from [fromMs] to [tillMs] */
     suspend fun more(copy: BorrowSpare, videoMs: Long, fromMs: Long, tillMs: Long, mostMs: Long): Boolean {
@@ -210,14 +211,15 @@ internal class BorrowCompare(
     }
 
     /** How much is compared at a place, going by what's known of the video's sound: a dub alone takes more */
-    private fun pieceMs(copy: BorrowSpare): Long = BorrowFitRules.pieceMs(both(copy) ?: true)
+    private fun pieceMs(copy: BorrowSpare): Long =
+        copy.known.pieceMs ?: both(copy)?.let(BorrowFitRules::pieceMs)?.also { copy.known.pieceMs = it } ?: BorrowFitRules.pieceMs(true)
 
     private suspend fun <T> attempt(
         copy: BorrowSpare, mostMs: Long, leaves: Long, none: T, tell: (T) -> String, what: (BorrowEnd?, BorrowEnd?, Boolean, () -> Boolean) -> T,
     ): T {
         val began = now()
         val attempt = Attempt()
-        running = attempt
+        running += attempt
         try {
             val answer = withTimeoutOrNull(mostMs) {
                 suspendCancellableCoroutine<T> { wait ->
@@ -231,7 +233,7 @@ internal class BorrowCompare(
             attempt.close()
             wallMs += now() - began
             requests += attempt.requests
-            if (running === attempt) running = null
+            running -= attempt
             read.addAndGet(attempt.bytes)
         }
     }

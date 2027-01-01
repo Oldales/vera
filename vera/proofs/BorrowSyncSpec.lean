@@ -541,6 +541,21 @@ theorem not_given_up_untried (hs : List Hit) (h : hs ≠ []) : asksPieces hs fal
 
 theorem only_once (hs : List Hit) (ended : Bool) : asksPieces hs true ended = false := rfl
 
+/-- What listening found can all be in one part. So it's only taken to be in pieces when shifts that are backed cover the whole video, as for `verdict`. -/
+def mayBePieces (hs : List Hit) : Bool := covers (counted hs)
+
+/-- An opening that two episodes share is never a copy in pieces, however often it was heard, nor with the same credits. -/
+theorem one_part_is_never_pieces (hs : List Hit) (k : Nat) (hk : k ≤ 2) (h : ∀ x ∈ hs, x.third ≠ k) : mayBePieces hs = false := by
+  cases hv : mayBePieces hs with
+  | false => rfl
+  | true =>
+    simp only [mayBePieces, covers, Bool.and_eq_true, List.any_eq_true, decide_eq_true_eq] at hv
+    obtain ⟨⟨⟨a, ha, h0⟩, ⟨m, hm, h1⟩⟩, ⟨z, hz, h2⟩⟩ := hv
+    have := h a (List.mem_filter.mp ha).1
+    have := h m (List.mem_filter.mp hm).1
+    have := h z (List.mem_filter.mp hz).1
+    omega
+
 theorem nothing_to_go_on_from (tried ended : Bool) : asksPieces [] tried ended = false := by simp [asksPieces]
 
 /-- What was found takes the place of what the viewer set by ear while it wasn't known: the two don't add up. -/

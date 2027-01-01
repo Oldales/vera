@@ -163,7 +163,7 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    The viewer's languages are, in this order: this title's own pick, the one they picked last whatever they watched (`VeraPlayerPrefs.lastAudio`, per profile, on this phone only;
    it never chooses what plays), the two audio languages in the settings, and the phone's.
    When three places can't tell whether a copy fits, it goes on listening (below) and loads the first one that does (`hearEarly`, `BorrowMixSpec.lean` section 7). It only reads while 30 seconds
-   of video are loaded, and 300 MB of both files at most (`EARLY_BYTES`). Nothing is heard, shown or said of it, found or not. A tap meanwhile ends it after the place it's at and goes on from
+   of video are loaded, and 300 MB of both files at most (`EARLY_BYTES`). Nothing is heard, shown or said of it, found or not. A tap meanwhile ends it after the place or the copy it's at and goes on from
    what was found.
 5. `BorrowSource` pre-registers standby audio slots (`VeraStandbySlots` + `VeraTrackSelector`, masked from auto-selection),
    so activating or switching a borrowed language (once 3.5 seconds are loaded: 2 to start with, and the rest for the time until the player takes it) applies a `TrackSelectionOverride` in place
@@ -208,7 +208,8 @@ are the same episode and cut. So a few seconds of both are read at 10, 50 and 85
 - A shift counts once a second place has it within 100 ms, and it has to be found in each third of the video. A shared opening is never enough, however often it's heard. One place alone can be chance: it's left out.
 - It looks 2 s around what's known, and 30 s either way in a third where nothing is sure yet: a copy that was cut has another shift there. Shifts that differ, or that grow by a thousandth, make it *in pieces*.
 - Whether it's *in pieces* takes dozens of looks and nothing else is found meanwhile, so that's only asked once two places disagree, or when listening ended without an answer, and once a copy
-  (`BorrowListen.asksPieces`). Asked first, as it was, it cost a copy that only needed a shift 10 s.
+  (`BorrowListen.asksPieces`). Asked first, as it was, it cost a copy that only needed a shift 10 s. What listening found can all be in one part, so here each third of the video needs a shift that
+  a second place has too: an opening that two episodes share is never taken for a copy in pieces.
 - One look at a time, only when the video has enough loaded and both hosts have requests left. In the emulator a look took 1 to 4 s and 2 to 6 requests.
 - *Play anyway* plays it by the best guess at once. Listening goes on, and once it's known the sound moves there and the viewer's own − and + goes back to 0, as it was for want of this. Not mixed in, it starts again at the new place.
 - When it can't be told, the sound is left alone: *Couldn't sync*, with *Try again* at other places.

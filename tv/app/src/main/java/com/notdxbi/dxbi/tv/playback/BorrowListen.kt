@@ -24,7 +24,7 @@ class BorrowListen(private val videoMs: Long, private val pieceMs: Long, private
     /** Where something was found so far */
     @Synchronized fun found(): Map<Long, Long> = TreeMap(hits)
 
-    private fun third(place: Long) = (place * 3 / videoMs.coerceAtLeast(1)).toInt().coerceIn(0, 2)
+    private fun third(place: Long) = third(place, videoMs)
     private fun near(a: Long, b: Long) = abs(a - b) <= BorrowFitRules.SAME_MS
 
     /** `counted` in the proof, with [k] thousandths of another speed taken off */
@@ -94,6 +94,8 @@ class BorrowListen(private val videoMs: Long, private val pieceMs: Long, private
     }
 
     companion object {
+        fun third(place: Long, videoMs: Long) = (place * 3 / videoMs.coerceAtLeast(1)).toInt().coerceIn(0, 2)
+
         /** Whether a copy is in pieces takes dozens of looks to find out, and nothing else is found meanwhile. So it's only asked once two places disagree, or when
          *  listening [ended] without an answer. [tried]: it was, for this copy. (`asksPieces` in the proof) */
         fun asksPieces(found: Map<Long, Long>, tried: Boolean, ended: Boolean): Boolean =

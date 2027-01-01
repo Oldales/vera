@@ -418,7 +418,8 @@ def leftAfter (need : Nat) : Pick → Nat
   | .plays => 0
   | .listensFrom n => need - n
 
-/-- A pick never has more to do for the early work, wherever that was. -/
+/-- A pick never has more to do for the early work, wherever that was. This counts places: what it waits for is the one copy that's being compared, as
+  `makes_way_for_the_pick` ends the early work before the next one. -/
 theorem never_slower (need : Nat) (es : List (World × Found)) : ∀ a : Ahead,
     leftAfter need (pickTakes (es.foldl work a)) ≤ leftAfter need (.listensFrom a.places) := by
   induction es with

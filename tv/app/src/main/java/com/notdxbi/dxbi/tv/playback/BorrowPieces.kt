@@ -19,7 +19,11 @@ interface BorrowAsk {
  * is first ([step]). What isn't known isn't guessed: the video's own sound is heard there. A prototype on 17 real copies and some 200
  * made-up cuts set the numbers (`tv/README.md`): don't tune them on one.
  */
-class BorrowPieces(private val videoMs: Long, private val pieceMs: Long, found: Map<Long, Long> = emptyMap(), fits: Boolean = false) {
+class BorrowPieces(
+    private val videoMs: Long, private val pieceMs: Long, found: Map<Long, Long> = emptyMap(), fits: Boolean = false,
+    /** Listening found these, and they can all be in one part of the video: an opening that two episodes share (`one_part_is_never_pieces`) */
+    private val wary: Boolean = false,
+) {
     private sealed interface Between {
         data object Same : Between
         data object Unknown : Between
@@ -81,7 +85,7 @@ class BorrowPieces(private val videoMs: Long, private val pieceMs: Long, found: 
                 break
             }
         }
-        if (at.size < 3) return false
+        if (at.size < 3 || !covers()) return false
         if (level(at.values)) return true
         for (k in SLOPES) if (leans(k)) return true
         // (each of them alone could be anything)
@@ -89,8 +93,11 @@ class BorrowPieces(private val videoMs: Long, private val pieceMs: Long, found: 
             at.remove(place)
             take(place, off)
         }
-        at.size >= 2
+        at.size >= 2 && covers()
     }
+
+    /** Found near the start, in the middle and near the end, as [BorrowListen] asks for. [BorrowFitRules.check] looks in each of them to begin with. */
+    private fun covers() = !wary || at.keys.mapTo(HashSet()) { BorrowListen.third(it, videoMs) }.size == 3
 
     private fun level(of: Collection<Long>) = of.max() - of.min() <= NEAR_MS
 

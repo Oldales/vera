@@ -448,6 +448,8 @@ class BorrowedAudio(
         stopListening()
         asking?.cancel()
         asking = null
+        // (what was being got ready is nobody's again, with its limit)
+        if (aheadJob?.isActive == true && aheadAsked) { aheadAsked = false; compare?.most = aheadMost }
         // (the player never came to read it, so nobody else says it may rest)
         if (returning) track?.let { it.rest(); mix?.rest(it) }
         returning = false
@@ -540,13 +542,13 @@ class BorrowedAudio(
         // (it's being got ready already: that one is waited for)
         val coming = aheadJob?.takeIf { it.isActive && aheadLanguage == language }
         // (if it's only being listened to, that ends with the place it's at, and goes on here from what was found)
-        if (coming != null) aheadAsked = true
-        compare?.most = Long.MAX_VALUE
         if (!byItself) prefs.lastAudio = language.code
         val theirs = if (coming != null) trying else null
         if (coming == null) aheadJob?.cancel() else trying = null
         if (coming == null && ahead?.language != language) dropAhead()
         stop()
+        aheadAsked = coming != null
+        compare?.most = Long.MAX_VALUE
         spareJob?.cancel()
         compare?.count()
         trying = theirs
@@ -815,28 +817,32 @@ class BorrowedAudio(
     private var aheadLanguage: BorrowLanguage? = null
     /** They picked it while it was being got ready */
     private var aheadAsked = false
+    /** [BorrowCompare.most] while nobody asked for it */
+    private var aheadMost = Long.MAX_VALUE
 
     private class BorrowAhead(val language: BorrowLanguage, val round: Round, val track: BorrowTrack)
 
     private fun early(exo: ExoPlayer) {
         val aheadMs = if (exo.isLoading) exo.totalBufferedDuration else Long.MAX_VALUE
         if (!BorrowMixRules.early(mix != null, freeLine(), limits.behindBytes < BorrowTrack.DEFAULT_BEHIND_BYTES, exo.isPlaying, playedMs, aheadMs, aheadTried,
-                busy = asking?.isActive == true || track != null || !started)) return
+                busy = asking?.isActive == true || listenJob?.isActive == true || spareJob?.isActive == true || track != null || !started)) return
         aheadTried = true
         if (!stillAllowed()) return
         aheadJob = scope.launch {
             // (only from the list the page has already, and only what that says is ready: nobody asked for it)
             val all = parse(page("phone.veraAudioElsewhere", early = true) as? JSONArray) ?: return@launch
             if (languages == null) languages = all
-            val language = BorrowMixRules.which(wantedLanguages(), others()) ?: return@launch
+            // (not one they picked already, without luck)
+            val language = BorrowMixRules.which(wantedLanguages(), others().filter { it !in failed && it !in unfit && it != unsure?.language }) ?: return@launch
             aheadLanguage = language
             val began = now()
             val before = compare?.bytes ?: 0
             // (not once they picked it: then it's theirs)
-            if (!aheadAsked) compare?.most = before + BorrowMixRules.EARLY_BYTES
+            aheadMost = before + BorrowMixRules.EARLY_BYTES
+            if (!aheadAsked) compare?.most = aheadMost
             try {
-                // (the same time as for a pick, so one that waits for this never has longer to wait)
-                var round = look(language, byItself = true, left = { minOf(PRIME_MS, ALL_MS - (now() - began)) }, early = true)
+                // (once they picked it no other copy is begun with here: the one that's compared is what they wait for, and the rest is theirs)
+                var round = look(language, byItself = true, left = { minOf(PRIME_MS, ALL_MS - (now() - began)) }, early = true, goesOn = ::worksEarly)
                 if (round.found == null) round = round.unsure?.let { hearEarly(it) } ?: return@launch
                 val found = round.found ?: return@launch
                 trying = null
@@ -853,13 +859,15 @@ class BorrowedAudio(
         }
     }
 
+    private fun worksEarly() = BorrowMixRules.worksOn(freeLine(), stillAllowed(), aheadAsked, compare?.spent == true)
+
     /** Goes on with what the early look couldn't tell until one fits, and loads that one (`BorrowMixSpec.lean`, section 7). Nothing of it is heard or said: it isn't
      *  [listen], which belongs to a pick. null: none so far, and [BorrowCompare] keeps what's known for whoever picks it. */
     private suspend fun hearEarly(of: BorrowUnsure): Round? {
         val compare = compare ?: return null
         val till = now() + LISTEN_MS
         for (copy in of.all.take(LISTEN_COPIES)) {
-            val fit = hearOut(compare, copy, till, BorrowMixRules.EARLY_AHEAD_MS) { BorrowMixRules.worksOn(freeLine(), stillAllowed(), aheadAsked, compare.spent) } ?: return null
+            val fit = hearOut(compare, copy, till, BorrowMixRules.EARLY_AHEAD_MS, ::worksEarly) ?: return null
             if (fit is BorrowFit.Fits || fit === BorrowFit.Moves && placed(compare, copy, till)) return anyway(BorrowUnsure(of.language, copy, copy.fit!!), of.language) { PRIME_MS }
         }
         return null
@@ -925,7 +933,7 @@ class BorrowedAudio(
      */
     private suspend fun compared(
         compare: BorrowCompare, first: BorrowOpened, others: List<BorrowSpare>, language: BorrowLanguage,
-        without: MutableSet<String>, left: () -> Long, onWire: () -> Unit,
+        without: MutableSet<String>, left: () -> Long, goesOn: () -> Boolean, onWire: () -> Unit,
         done: (BorrowSpare?, BorrowOpened?, BorrowTrack?, BorrowFit?, List<BorrowSpare>, BorrowUnsure?, Boolean) -> Round,
     ): Round {
         val queue = ArrayDeque(others)
@@ -971,10 +979,10 @@ class BorrowedAudio(
             if (fit === BorrowFit.Another) without += opened.copy.url
             if (fit is BorrowFit.Unsure) maybe += index
             next = null
-            while (next == null && queue.isNotEmpty() && !compare.spent && left() > (if (moving.isEmpty()) LEAST_MS else PIECES_MS) && stillAllowed()) next = promoteSpareLink(queue.removeFirst(), without)
+            while (next == null && queue.isNotEmpty() && goesOn() && left() > (if (moving.isEmpty()) LEAST_MS else PIECES_MS) && stillAllowed()) next = promoteSpareLink(queue.removeFirst(), without)
         }
         for (index in moving) {
-            if (left() <= LEAST_MS || !stillAllowed()) break
+            if (left() <= LEAST_MS || !stillAllowed() || !goesOn()) break
             val (opened, sound) = inPieces(compare, index, language, without, left) ?: continue
             return done(index, opened, sound, sound.map.let { if (it.simple) BorrowFit.Fits(-it.laterAt(0) / 1000) else BorrowFit.Moves }, queue.toList() + (moving - index), null, false)
         }
@@ -1114,7 +1122,7 @@ class BorrowedAudio(
     }
 
     /** Asks the page for the copies that have [language], opens them and loads the best one's sound */
-    private suspend fun look(language: BorrowLanguage, byItself: Boolean, left: () -> Long, early: Boolean = false): Round {
+    private suspend fun look(language: BorrowLanguage, byItself: Boolean, left: () -> Long, early: Boolean = false, goesOn: () -> Boolean = { true }): Round {
         lengthMismatch = false
         val wire = java.util.concurrent.atomic.AtomicBoolean(false)
         val from = page("phone.veraAudioFrom", language.name, early = early) as? JSONObject
@@ -1143,7 +1151,7 @@ class BorrowedAudio(
         if (compare != null && openOutcome.winner != null) {
             val began = now()
             val queue = listOfNotNull(openOutcome.others.firstOrNull { it.copy === openOutcome.spare?.copy }).let { it + (openOutcome.others - it.toSet()) }
-            val round = compared(compare, openOutcome.winner, queue, language, without, left, { wire.set(true) }) { copy, opened, sound, fit, spares, unsure, others ->
+            val round = compared(compare, openOutcome.winner, queue, language, without, left, goesOn, { wire.set(true) }) { copy, opened, sound, fit, spares, unsure, others ->
                 Round(copies, openOutcome, opened, null, sound, link, wire.get(), now() - began, fit, spares, unsure, others, copy)
             }
             if (round.found != null || round.unsure != null || link.isEmpty() || without.isEmpty() || byItself) return round
