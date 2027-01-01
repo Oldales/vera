@@ -161,6 +161,12 @@ struct TitleView: View {
         return TitleIdentity.core(details, own: mine(own), ownSettled: ownSettled, id: id) == .other
     }
 
+    /** The engine's answer, unless it's about another title than Stremio's */
+    private var fitting: Details? {
+        guard let own = mine(own), let core = stremio.details, core.metaId == id else { return mine(own) }
+        return TitleIdentity.fills(core, own: own, id: id) ? own : nil
+    }
+
     private var about: TitleAbout? { stremio.titleLane.about(ref.type, id) }
     private var aboutKnown: Bool { !isHere || about != nil || aboutAnswered == askKey }
 
@@ -249,7 +255,7 @@ struct TitleView: View {
     private var title: Title {
         var named = Title(id: id, type: ref.type, name: show?.name ?? ref.name)
         if let preview, preview.id == id { named = TitleWords.mergeTitle(loaded: preview, preview: named) }
-        return TitleWords.mergeTitle(loaded: words?.title, preview: TitleWords.mergeTitle(loaded: mine(own)?.title, preview: named))
+        return TitleWords.mergeTitle(loaded: words?.title, preview: TitleWords.mergeTitle(loaded: fitting?.title, preview: named))
     }
 
     private var videos: [Video] { TitleWords.filled(words?.videos ?? [], with: mine(found) ?? [:]) }

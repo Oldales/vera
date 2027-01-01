@@ -63857,7 +63857,7 @@ const veraSearchLibrary = {
     if (page === 1 || !this.catalogPaging.has(key)) {
       this.catalogPaging.delete(key);
       while (this.catalogPaging.size >= 8) this.catalogPaging.delete(this.catalogPaging.keys().next().value);
-      this.catalogPaging.set(key, { at: { 1: 0 }, pages: {} });
+      this.catalogPaging.set(key, { at: { 1: 0 }, pages: {}, early: {} });
     }
     const state = this.catalogPaging.get(key);
     if (state.end && page > state.end) return { items: [], more: false };
@@ -63884,26 +63884,28 @@ const veraSearchLibrary = {
     const allowAdult = startedOn && this.allowAdult() === true;
     if (markedPage && !allowAdult) return { items: [], more: false };
     if (markedPage) items = items.map((t) => ({ ...t, adult: true }));
-    const earlier = new Set(Object.entries(state.pages).filter(([p]) => Number(p) < page).flatMap(([, ids]) => [...ids]));
+    const before = (pages) => new Set(Object.entries(pages).filter(([p]) => Number(p) < page).flatMap(([, ids]) => [...ids]));
+    const earlier = before(state.pages), earlyBefore = before(state.early);
     const count = items.length;
     const mine = new Set();
     const today = veraSearchLibrary.airingNow.isRow(id, cat.name) ? new Date().toISOString().slice(0, 10) : null;
-    let early = 0;
+    const early = new Set(); // (new ones only: an addon that sends the same page again is at its end)
     items = items.filter((t) => {
       if (!t || !t.id) return false;
       const id = t.type + ":" + t.id;
       if (earlier.has(id) || mine.has(id)) return false;
-      mine.add(id);
       if (today && !veraSearchLibrary.airingNow.isOut(t, today)) {
-        early++;
+        if (!earlyBefore.has(id)) early.add(id);
         return false;
       }
+      mine.add(id);
       if (!allowAdult && typeof this.isAdultItem === "function" && this.isAdultItem(t)) return false;
       return true;
     });
     state.pages[page] = mine;
+    state.early[page] = early;
     state.at[page + 1] = skip + count;
-    const more = cat.paging && count > 0 && items.length + early > 0;
+    const more = cat.paging && count > 0 && items.length + early.size > 0;
     if (!more) state.end = page;
     return { items, more };
   },

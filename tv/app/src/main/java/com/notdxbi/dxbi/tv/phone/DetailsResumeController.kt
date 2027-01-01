@@ -183,7 +183,10 @@ internal fun mergeDetails(
             } else null
     }
 
-    val readyNativeJson = nativeMetaJson?.takeIf { matchingNative?.result?.state == Load.Ready }
+    val coreMeta = effectiveCore?.optJSONObject("meta")
+    val readyNativeJson = nativeMetaJson?.takeIf {
+        matchingNative?.result?.state == Load.Ready && (coreMeta == null || VeraTitleIdentity.fills(coreMeta, it, curId))
+    }
     val repairedVideos = if (readyNativeJson != null) {
         val byId = HashMap<String, String>()
         val bySe = HashMap<Pair<Int, Int>, String>()

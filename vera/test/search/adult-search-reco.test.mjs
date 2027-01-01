@@ -230,7 +230,7 @@ describe("Finding #4: Installed catalogs, browseResult, and veraKeep honor row a
     const pages = {
       0: [early, { id: "tt17069148", type: "series", name: "Sakamoto", status: "Continuing" }, { id: "tt9", type: "series", name: "Far", released: "2999-01-01T00:00:00.000Z" }],
       3: [{ ...early, id: "mal:2" }], // (a page with nothing out isn't the end)
-      4: [{ id: "tt5", type: "series", name: "Later page" }],
+      4: [{ id: "tt5", type: "series", name: "Later page" }, { ...early, status: "Currently Airing", name: "Kaiju, out" }],
     };
     const { p } = loadSearchPlugin({
       key: "", addons,
@@ -243,7 +243,7 @@ describe("Finding #4: Installed catalogs, browseResult, and veraKeep honor row a
     };
     assert.deepEqual(await page(airing, 1), [["Sakamoto"], true]);
     assert.deepEqual(await page(airing, 2), [[], true]);
-    assert.deepEqual(await page(airing, 3), [["Later page"], true]);
+    assert.deepEqual(await page(airing, 3), [["Later page", "Kaiju, out"], true]);
     assert.deepEqual(await page(airing, 4), [[], false], "the same one again: the end");
     assert.deepEqual(await page(upcoming, 1), [["Kaiju", "Sakamoto", "Far"], true]);
   });

@@ -78,6 +78,15 @@ class VeraAnimeRulesTest {
         assertEquals(VeraTitleIdentity.Core.RIGHT, core(onePiece, true, meta("kitsu:48322")))
     }
 
+    @Test
+    fun anotherTitlesAnswerFillsNothingInOnTheRightPage() {
+        val core = meta("mal:57557", video = "kitsu:48322")
+        assertFalse(VeraTitleIdentity.fills(core, beyblade, "mal:57557"))
+        assertTrue(VeraTitleIdentity.fills(core, onePiece, "mal:57557"))
+        assertTrue("the same title elsewhere", VeraTitleIdentity.fills(core, meta("kitsu:48322"), "mal:57557"))
+        assertTrue("IMDb ids as before", VeraTitleIdentity.fills(meta("tt0388629"), meta("tmdb:5"), "tt0388629"))
+    }
+
     // ---- AiringNowSpec.lean ----
 
     @Test

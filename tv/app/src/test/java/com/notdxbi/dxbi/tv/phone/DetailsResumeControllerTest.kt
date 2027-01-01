@@ -588,6 +588,14 @@ class DetailsResumeControllerTest {
         assertEquals("mal:57557", read(beyblade, VeraAddonClient.NativeMetaResult(Load.Ready, elsewhere, "a"))?.metaId)
         assertEquals(1, page.streams.size)
 
+        // (the core is right and only the other show came back here: nothing of it gets onto the page)
+        val wrong = meta("kitsu:13510", "Beyblade Burst God", "kitsu:13510:1")
+        wrong.getJSONArray("videos").getJSONObject(0).put("thumbnail", "https://x/bey.png").put("overview", "Valt spins")
+        val right = requireNotNull(read(core(meta("mal:57557", "The One Piece", "kitsu:48322:1")), VeraAddonClient.NativeMetaResult(Load.Ready, wrong, "a")))
+        assertEquals("The One Piece", right.title?.name)
+        assertNull(right.videos.single().thumbnail)
+        assertNull(right.videos.single().overview)
+
         // (the core's right answer, or the same title under another id, is the page as before)
         assertTrue(requireNotNull(read(core(own), null)).coreReady)
         val kitsu = core(meta("kitsu:48322", "The One Piece", "kitsu:48322:1"))

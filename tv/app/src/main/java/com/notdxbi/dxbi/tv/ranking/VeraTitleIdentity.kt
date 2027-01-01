@@ -11,7 +11,7 @@ import org.json.JSONObject
  * An answer carrying the id that was asked for is *direct*. Any other was translated by its addon, and counts next to
  * a direct one only when both name the same title: a number in common, and no database where they differ (two seasons
  * can share an IMDb id). Specified and proved in `vera/proofs/TitleIdentitySpec.lean`; checked on the recorded answers
- * by `VeraTitleIdentityTest`.
+ * by `VeraAnimeRulesTest`.
  *
  * IMDb ids are left alone: every addon speaks those, so they aren't translated.
  */
@@ -102,6 +102,9 @@ object VeraTitleIdentity {
         ownSettled -> Core.RIGHT
         else -> Core.WAIT
     }
+
+    /** Whether [own] may fill in what the core's page lacks: not when the core answers for [id] itself and [own] is another title */
+    fun fills(core: JSONObject, own: JSONObject, id: String): Boolean = !direct(core, id) || direct(own, id) || same(core, own)
 
     private val KINDS = setOf("movie", "series")
 

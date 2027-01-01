@@ -36,6 +36,12 @@ enum TitleIdentity {
         }
     }
 
+    /** Whether [own] may fill in what Stremio's page lacks: not when that one is for [id] itself and [own] is another title */
+    static func fills(_ core: Details, own: Details, id: String) -> Bool {
+        guard core.state == .ready, core.title?.id == id, !isImdb(id) else { return true }
+        return own.title?.id == id || own.ids.contains(id) || same(numbers(core), numbers(own))
+    }
+
     private static func isImdb(_ id: String) -> Bool { id.hasPrefix("tt") && Int(id.dropFirst(2)) != nil }
 
     /** One number in common, and no database where they differ */
