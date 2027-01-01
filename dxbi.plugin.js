@@ -1313,7 +1313,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
     { key: "airingRow", type: "toggle", label: "Airing this week", description: "A row on Home with upcoming episodes of shows in your library, with countdowns.", defaultValue: DEFAULTS.airingRow },
     { key: "rememberPlayback", type: "toggle", label: "Remember volume & speed", description: "Every stream starts at the volume and speed you last used.", defaultValue: DEFAULTS.rememberPlayback },
     { key: "playerKeys", type: "toggle", label: "Extra keyboard shortcuts", description: "0–9 jump to 0–90% of the video, and ? shows every shortcut.", defaultValue: DEFAULTS.playerKeys },
-    { key: "watchStats", type: "toggle", label: "Watch stats", description: "Counts how long you watch (on this PC only). See them under your profile menu → Your stats.", defaultValue: DEFAULTS.watchStats },
+    { key: "watchStats", type: "toggle", label: "Watch stats", description: "Remembers what you watch and for how long, and syncs it with your other devices while sync is on. See it under your profile menu → Your stats.", defaultValue: DEFAULTS.watchStats },
     { key: "whoIsWatching", type: "toggle", label: "Who's watching?", description: "With more than one viewer, choose who's watching at start. Each viewer has their own library, stats, volume and party name.", defaultValue: DEFAULTS.whoIsWatching },
     { key: "pip", type: "toggle", label: "Picture-in-picture button", description: "Keep watching in a small floating window while you use other apps. In the Vera app it also keeps playing while you browse Vera.", defaultValue: DEFAULTS.pip },
     { key: "addonTools", type: "toggle", label: "Addon order & backup", description: "Adds a button to the Addons page to reorder your addons (the order streams and catalogs appear in) and to back them up or restore them.", defaultValue: DEFAULTS.addonTools },
@@ -24090,7 +24090,7 @@ const syncPack = {
   // ---------------------------------------------------------------------------
 
   // (Vera: never to dx.bi's report relay; vera/sync/log-client.js sends them)
-  const VERA_LOG_VERSION = "2.38.634";
+  const VERA_LOG_VERSION = "2.38.635";
 /* VERA:BEGIN vera/sync/log-redact.js */
 // Shared by the page and Worker. Redact before shortening any diagnostic.
 const VERA_LOG_SECRET_FIELD = /(?:authorization|cookie|key|token|secret|password|passphrase|passwd|credentials?|config)$|^(?:pass|pwd|pw)$/i;
@@ -32369,7 +32369,7 @@ accountSession.onAccountSwitch("diary", () => veraStats.accountSwitched());
               </div>
             </div>
           </div>
-          <p class="dxe-note">Stats stay on this PC (saved with Vera's data, per viewer). Only time spent actually playing counts.</p>
+          <p class="dxe-note">Stats are kept per viewer, and sync with your other devices while sync is on. Only time spent actually playing counts.</p>
         </div>`;
     },
   } : { close() {} };

@@ -1,7 +1,7 @@
 import Charts
 import SwiftUI
 
-/** Your stats: how long you've watched, what and when (dx.bi's Watch stats, counted on this phone) */
+/** Your stats: how long you've watched, what and when (dx.bi's Watch stats, counted on this phone, synced while Cloud sync is on) */
 struct StatsView: View {
     @Environment(Stremio.self) private var stremio
     @State private var stats: JSON?
@@ -84,7 +84,7 @@ struct StatsView: View {
                 fact("Busiest day", s.text("day") ?? "–")
                 fact("In your Stremio library", "\(s.int("movies")) films · \(s.int("series")) series")
             }
-            Text("Stats stay on this phone (saved with Vera's data). Only time spent actually playing counts.")
+            Text("Stats sync with your other devices while Cloud sync is on. Only time spent actually playing counts.")
                 .veraFont(.meta).foregroundStyle(Dx.quiet)
         }
         .padding(VeraSpace.gutter)
