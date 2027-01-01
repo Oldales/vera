@@ -382,6 +382,8 @@ class PhoneControls(
         skipOverlay = segment?.let { SkipOverlay(it, runsToEnd, onSkip) }
     }
 
+    override val upNextCanShow: Boolean get() = veraUpNextCanShow(shown, locked, sheetOpen = page != null, guideOpen = guide)
+
     override fun upNextState(visible: Boolean, title: String, thumbnail: String, secondsLeft: Int, totalSeconds: Int, onPlay: () -> Unit, onDismiss: () -> Unit) {
         upNextOverlay = if (visible) UpNextOverlay(title, thumbnail, secondsLeft, totalSeconds, onPlay, onDismiss) else null
     }
@@ -1203,7 +1205,7 @@ class PhoneControls(
         val calm = VeraCalm.current()
         val view = LocalView.current
         val current = upNextOverlay
-        val show = current != null && !shown && !locked && page == null && !guide
+        val show = current != null && upNextCanShow
         val last = remember { arrayOf<UpNextOverlay?>(null) }
         if (current != null) last[0] = current
         val item = last[0]

@@ -13,6 +13,10 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **The billboard goes by what you watch (all apps):** while *Match my taste* is on, titles from the last ten years that are close to what you watched and
   liked join it, and new titles of the same genres move up. It sends what For you already sends: catalog IDs, nothing else. Viewers without a
   TMDB key send them too now. IMDb IDs come from the daily ID list before TMDB is asked.
+- **A locked screen no longer cuts an episode short (Android phone and tablet):** the lock hides the Up Next card, but its countdown ran on unseen and
+  started the next episode up to 40 seconds early. It now waits while the screen is locked: the episode plays to its end and then goes on to the next one,
+  and unlocking before that brings the card back. The card and its countdown share one rule (`veraUpNextCanShow` in `PhoneHooks.kt`, `PhoneControls.kt`,
+  `PlayerActivity.kt`, `PlayerControlsSpec.lean`).
 
 ## 2.38.637
 
