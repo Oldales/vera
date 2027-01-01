@@ -84,6 +84,12 @@ class VeraAnimeRulesTest {
         assertFalse(VeraTitleIdentity.fills(core, beyblade, "mal:57557"))
         assertTrue(VeraTitleIdentity.fills(core, onePiece, "mal:57557"))
         assertTrue("the same title elsewhere", VeraTitleIdentity.fills(core, meta("kitsu:48322"), "mal:57557"))
+        // (a wrong translation that says elsewhere on it which id it was asked for is still another title, once noted too)
+        val claims = meta("kitsu:13510", video = "kitsu:13510", fields = arrayOf("mal_id" to 57557)).also { VeraTitleIdentity.note(it, "mal:57557") }
+        assertFalse(VeraTitleIdentity.direct(claims, "mal:57557"))
+        assertFalse(VeraTitleIdentity.fills(core, claims, "mal:57557"))
+        val answer = meta("mal:57557").also { VeraTitleIdentity.note(it, "mal:57557") }
+        assertTrue("its own answer stays one", VeraTitleIdentity.direct(answer.put("id", "kitsu:48322"), "mal:57557"))
         assertTrue("IMDb ids as before", VeraTitleIdentity.fills(meta("tt0388629"), meta("tmdb:5"), "tt0388629"))
     }
 

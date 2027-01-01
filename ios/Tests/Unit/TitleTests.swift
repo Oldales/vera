@@ -86,6 +86,8 @@ final class TitleTests: XCTestCase {
         // (nor does it fill anything in on the right page)
         XCTAssertFalse(TitleIdentity.fills(details("mal:57557", "kitsu:48322:1"), own: beyblade, id: "mal:57557"))
         XCTAssertTrue(TitleIdentity.fills(details("mal:57557", "kitsu:48322:1"), own: details("kitsu:48322", "kitsu:48322:1"), id: "mal:57557"))
+        // (also when it says elsewhere on it which id it was asked for)
+        XCTAssertFalse(TitleIdentity.fills(details("mal:57557", "kitsu:48322:1"), own: details("kitsu:13510", "kitsu:13510:1", ids: ["kitsu:13510", "mal:57557"]), id: "mal:57557"))
         XCTAssertTrue(TitleIdentity.fills(details("tt0388629", "tt0388629:1:1"), own: beyblade, id: "tt0388629"))
         let waiting = TitleIdentity.shown(beyblade, own: nil, ownSettled: false, id: "mal:57557")
         XCTAssertNil(waiting.title)

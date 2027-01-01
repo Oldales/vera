@@ -223,7 +223,7 @@ internal fun mergeDetails(
     val directors = coreDetails.directors.ifEmpty { nativeDetails?.directors.orEmpty() }
     val cast = coreDetails.cast.ifEmpty { nativeDetails?.cast.orEmpty() }
     // (series merge, REV 205: a merged show's name from another addon when it differs from Cinemeta's; display only)
-    val mergedName = nativeMetaJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")
+    val mergedName = readyNativeJson?.takeIf { it.optBoolean(VeraAddonClient.MERGED_NAME_KEY, false) }?.text("name")
     val title = if (mergedName != null) coreDetails.title?.copy(name = mergedName) else coreDetails.title
     val videoId = aliasedVideoId(target, coreDetails.videoId)
     return coreDetails.copy(cast = cast, directors = directors, videos = videos, vera = mergedVera, title = title, videoId = videoId)

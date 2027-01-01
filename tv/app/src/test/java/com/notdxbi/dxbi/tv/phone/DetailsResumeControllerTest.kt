@@ -590,6 +590,8 @@ class DetailsResumeControllerTest {
 
         // (the core is right and only the other show came back here: nothing of it gets onto the page)
         val wrong = meta("kitsu:13510", "Beyblade Burst God", "kitsu:13510:1")
+        wrong.put("mal_id", 57557).put(VeraAddonClient.MERGED_NAME_KEY, true)
+        com.notdxbi.dxbi.tv.ranking.VeraTitleIdentity.note(wrong, "mal:57557")
         wrong.getJSONArray("videos").getJSONObject(0).put("thumbnail", "https://x/bey.png").put("overview", "Valt spins")
         val right = requireNotNull(read(core(meta("mal:57557", "The One Piece", "kitsu:48322:1")), VeraAddonClient.NativeMetaResult(Load.Ready, wrong, "a")))
         assertEquals("The One Piece", right.title?.name)

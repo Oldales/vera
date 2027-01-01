@@ -16,7 +16,7 @@ import org.json.JSONObject
  * IMDb ids are left alone: every addon speaks those, so they aren't translated.
  */
 object VeraTitleIdentity {
-    /** On a title's details: the ids it goes by ("mal:57557"), kept with the saved page ([note]) */
+    /** On a title's details: the ids it goes by ("mal:57557"), kept with the saved page, the one it answered under first ([note]) */
     const val KEY = "veraIds"
 
     private val IMDB = Regex("^tt\\d+$")
@@ -58,8 +58,8 @@ object VeraTitleIdentity {
         if (IMDB.matches(id)) return true
         val own = text(meta, "id")
         if (own.isEmpty() || own == id) return true
-        val list = meta.optJSONArray(KEY) ?: return false
-        return (0 until list.length()).any { list.optString(it) == id }
+        // (one further on is only what the addon says elsewhere on it: a wrong translation can carry that too)
+        return meta.optJSONArray(KEY)?.optString(0) == id
     }
 
     fun same(a: JSONObject, b: JSONObject): Boolean {
@@ -82,10 +82,10 @@ object VeraTitleIdentity {
         return type in KINDS && kind in KINDS && kind != type && !direct(meta, id)
     }
 
-    /** Writes on [meta] the ids it goes by, and the one it was asked for when it's the answer for that one */
+    /** Writes on [meta] the ids it goes by: first the one it was asked for when it's the answer for that one, else its own */
     fun note(meta: JSONObject, id: String) {
         val all = LinkedHashSet<String>()
-        if (direct(meta, id)) all.add(id)
+        all.add(if (direct(meta, id)) id else text(meta, "id"))
         for ((base, number) in ids(meta)) all.add(if (base == "imdb") number else "$base:$number")
         meta.put(KEY, JSONArray(all.toList()))
     }
