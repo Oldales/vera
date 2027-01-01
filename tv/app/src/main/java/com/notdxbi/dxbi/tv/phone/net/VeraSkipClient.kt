@@ -1,8 +1,12 @@
 package com.notdxbi.dxbi.tv.phone.net
 
 import com.notdxbi.dxbi.tv.diagnostics.VeraHttp
+import com.notdxbi.dxbi.tv.ranking.VeraSeriesMerge
+import com.notdxbi.dxbi.tv.ranking.VeraSkipNumbers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.json.JSONArray
@@ -23,6 +27,8 @@ class VeraSkipClient(
     private val jikanBase: String = "https://api.jikan.moe/v4",
     private val aniSkipBase: String = "https://api.aniskip.com/v2",
     private val kitsuBase: String = "https://kitsu.app/api/edge",
+    private val cinemetaBase: String = "https://v3-cinemeta.strem.io",
+    private val anilistUrl: String = "https://graphql.anilist.co",
     private val clientOverride: OkHttpClient? = null,
 ) {
     private val TTL_MS = 3L * 86400_000L
@@ -230,7 +236,8 @@ class VeraSkipClient(
     }
 
     private suspend fun veraMal(imdb: String, season: Int, episode: Int): MalLookup {
-        val cacheKey = "veramal2:$imdb"
+        // (veramal3 keeps the entries without a season too, and which are series: VeraSkipNumbers)
+        val cacheKey = "veramal3:$imdb"
         var list = withContext(Dispatchers.IO) { diskCache?.getJsonArray(cacheKey) }
         if (list == null) {
             val url = "${armBase.trimEnd('/')}/imdb?id=${veraPctEncode(imdb)}"
@@ -246,39 +253,30 @@ class VeraSkipClient(
                     // without caching malformed/non-JSON responses.
                     if (runCatching { JSONObject(resp.body) }.isSuccess) JSONArray() else return MalLookup.RetryableError
                 }
-                val fallbackMals = ArrayList<Int>()
                 for (i in 0 until rawArr.length()) {
                     val entry = rawArr.optJSONObject(i) ?: continue
                     val mal = optStrictInt(entry, "myanimelist") ?: continue
-                    fallbackMals.add(mal)
-                    val tvdbSeason = optStrictInt(entry, "thetvdb-season") ?: continue
-                    filtered.put(JSONObject().put("mal", mal).put("season", tvdbSeason))
-                }
-                if (filtered.length() == 0 && fallbackMals.size == 1) {
-                    filtered.put(JSONObject().put("mal", fallbackMals[0]))
+                    filtered.put(
+                        JSONObject().put("mal", mal)
+                            .put("season", optStrictInt(entry, "thetvdb-season") ?: JSONObject.NULL)
+                            .put("tv", entry.veraOptText("media") in SERIES_MEDIA),
+                    )
                 }
             }
             withContext(Dispatchers.IO) { diskCache?.put(cacheKey, filtered, TTL_MS) }
             list = filtered
         }
 
-        val inSeason = ArrayList<Int>()
-        val seasonless = ArrayList<Int>()
-        for (i in 0 until list.length()) {
-            val entry = list.optJSONObject(i) ?: continue
-            val mal = optStrictInt(entry, "mal") ?: continue
-            val entrySeason = optStrictInt(entry, "season")
-            if (entrySeason == null) {
-                seasonless.add(mal)
-            } else if (entrySeason == season) {
-                inSeason.add(mal)
-            }
+        val entries = (0 until list.length()).mapNotNull { i ->
+            val entry = list.optJSONObject(i) ?: return@mapNotNull null
+            val mal = optStrictInt(entry, "mal") ?: return@mapNotNull null
+            VeraSkipNumbers.Entry(mal, optStrictInt(entry, "season"), entry.optBoolean("tv"))
         }
-        if (inSeason.isEmpty() && season == 1 && seasonless.size == 1) {
-            inSeason.add(seasonless[0])
+        val inSeason = entries.filter { it.season == season }.map { it.mal }.sorted()
+        if (inSeason.isEmpty()) {
+            val only = entries.singleOrNull()?.takeIf { season == 1 && it.season == null }
+            return if (only != null) MalLookup.Found(MalTarget(only.mal, episode)) else runOn(imdb, entries, season, episode)
         }
-        if (inSeason.isEmpty()) return MalLookup.NotAnime
-        inSeason.sort()
         if (inSeason.size == 1) return MalLookup.Found(MalTarget(inSeason[0], episode))
 
         var left = episode
@@ -294,6 +292,73 @@ class VeraSkipClient(
             left -= count
         }
         return MalLookup.NotAnime
+    }
+
+    /** A season without an entry of its own: the episode's number in the entry that runs on through it */
+    private suspend fun runOn(imdb: String, entries: List<VeraSkipNumbers.Entry>, season: Int, episode: Int): MalLookup {
+        val runs = VeraSkipNumbers.runs(entries, season)
+        if (runs.isEmpty()) return MalLookup.NotAnime
+        val (episodes, counts) = coroutineScope {
+            val shown = async { shownEpisodes(imdb) }
+            val counted = async { entryCounts(runs.flatMap { it.entries }.distinct().sorted().take(50)) }
+            shown.await() to counted.await()
+        }
+        if (episodes == null || counts == null) return MalLookup.RetryableError
+        for (run in runs) {
+            VeraSkipNumbers.place(run, episodes, counts, season, episode)?.let { return MalLookup.Found(MalTarget(it.mal, it.number)) }
+        }
+        return MalLookup.NotAnime
+    }
+
+    /** The show's episodes as Cinemeta cuts them, which is how the ids are numbered. Null: it didn't answer */
+    private suspend fun shownEpisodes(imdb: String): List<VeraSkipNumbers.Episode>? {
+        val resp = fetchGet("${cinemetaBase.trimEnd('/')}/meta/series/$imdb.json", timeoutMs = 6_000, policy = SHOWN_POLICY, maxBytes = 16L * 1024 * 1024)
+            ?: return null
+        if (resp.code == 404) return emptyList()
+        if (resp.code !in 200..299) return null
+        val meta = runCatching { JSONObject(resp.body) }.getOrNull() ?: return null
+        val videos = meta.optJSONObject("meta")?.optJSONArray("videos") ?: return emptyList()
+        val today = VeraSeriesMerge.isoOfDay(VeraSeriesMerge.todayEpochDay())
+        return (0 until videos.length()).mapNotNull { i ->
+            val v = videos.optJSONObject(i) ?: return@mapNotNull null
+            val season = optStrictInt(v, "season") ?: return@mapNotNull null
+            val number = optStrictInt(v, "episode") ?: optStrictInt(v, "number") ?: return@mapNotNull null
+            VeraSkipNumbers.Episode(season, number, aired = v.veraOptText("released")?.take(10)?.let { it <= today } ?: false)
+        }
+    }
+
+    /** How many episodes each MyAnimeList entry has, all in one question to AniList. Null: it didn't answer */
+    private suspend fun entryCounts(mals: List<Int>): Map<Int, VeraSkipNumbers.Count>? {
+        val cacheKey = "veramalcounts:${mals.joinToString(",")}"
+        var saved = withContext(Dispatchers.IO) { diskCache?.getJsonArray(cacheKey) }
+        if (saved == null) {
+            val body = JSONObject()
+                .put("query", "query(\$ids:[Int]){Page(perPage:50){media(idMal_in:\$ids,type:ANIME){idMal episodes nextAiringEpisode{episode}}}}")
+                .put("variables", JSONObject().put("ids", JSONArray(mals)))
+            val resp = withContext(Dispatchers.IO) {
+                try {
+                    VeraHttp.postJson(anilistUrl, body.toString(), mapOf("Accept" to "application/json"), timeoutMs = 6_000, clientOverride = clientOverride)
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    null
+                }
+            }
+            if (resp == null || resp.code !in 200..299) return null
+            val media = runCatching { JSONObject(resp.body) }.getOrNull()?.optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return null
+            saved = JSONArray()
+            for (i in 0 until media.length()) {
+                val m = media.optJSONObject(i) ?: continue
+                val next = m.optJSONObject("nextAiringEpisode")?.let { optStrictInt(it, "episode") }
+                saved.put(JSONObject().put("mal", m.opt("idMal")).put("total", m.opt("episodes")).put("aired", next?.let { it - 1 } ?: JSONObject.NULL))
+            }
+            val fresh = saved
+            withContext(Dispatchers.IO) { diskCache?.put(cacheKey, fresh, TTL_MS) }
+        }
+        return (0 until saved.length()).mapNotNull { i ->
+            val o = saved.optJSONObject(i) ?: return@mapNotNull null
+            val mal = optStrictInt(o, "mal") ?: return@mapNotNull null
+            mal to VeraSkipNumbers.Count(optStrictInt(o, "total")?.takeIf { it > 0 }, optStrictInt(o, "aired"))
+        }.toMap()
     }
 
     private suspend fun veraEpisodes(mal: Int): EpisodesResult {
@@ -343,10 +408,17 @@ class VeraSkipClient(
         return out
     }
 
-    private suspend fun fetchGet(url: String, timeoutMs: Int): VeraHttp.VeraHttpResponse? =
+    private suspend fun fetchGet(
+        url: String,
+        timeoutMs: Int,
+        policy: VeraHttp.VeraCachePolicy? = null,
+        maxBytes: Long = 4L * 1024 * 1024,
+    ): VeraHttp.VeraHttpResponse? =
         withContext(Dispatchers.IO) {
             try {
-                VeraHttp.getCached(
+                if (policy != null) {
+                    VeraHttp.getCached(url = url, policy = policy, timeoutMs = timeoutMs, clientOverride = clientOverride, maxBytes = maxBytes)
+                } else VeraHttp.getCached(
                     url = url,
                     forceNetwork = true,
                     timeoutMs = timeoutMs,
@@ -360,6 +432,10 @@ class VeraSkipClient(
 
     private companion object {
         private const val MAX_MEMORY_ENTRIES = 200
+        private val SERIES_MEDIA = setOf("TV", "ONA")
+
+        /** (the title page just asked for the same list) */
+        private val SHOWN_POLICY = VeraHttp.VeraCachePolicy(maxAgeSeconds = 900, staleOnErrorSeconds = 604_800)
         private val KITSU_RE = Regex("^kitsu:\\d+$")
         private val IMDB_RE = Regex("^tt\\d+$")
         private val TMDB_RE = Regex("^tmdb:\\d+$")

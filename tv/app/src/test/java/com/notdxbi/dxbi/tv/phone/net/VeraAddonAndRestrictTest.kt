@@ -1709,4 +1709,92 @@ class VeraAddonAndRestrictTest {
             }
         }
     }
+
+    private fun metaAddon(base: String, name: String) = AddonDescriptor(
+        transportUrl = "$base/$name/manifest.json", id = name, name = name, types = listOf("series", "movie"), idPrefixes = null,
+        resources = listOf(AddonResource("meta", null, null)), catalogs = emptyList(),
+    )
+
+    private fun episodes(prefix: String, count: Int) = (1..count).joinToString(",") { """{"id":"$prefix:$it","season":1,"episode":$it,"title":"$it"}""" }
+
+    /** mal:57557 as recorded on 2027-01-01: one addon right and slow, the other fast with Beyblade and more episodes */
+    @Test
+    fun fetchMetaNeverTakesAnotherTitlesAnswer() = runBlocking {
+        VeraHttp.initApiCacheDir(tmp.newFolder("other_title_http"))
+        val ageLookup = VeraAgeLookup(VeraDiskCache(tmp.newFolder("other_title_disk")), { _, _ -> null })
+        LocalHttpServer { _, path, _, _ ->
+            when (path.replace("%3A", ":")) {
+                "/fast/meta/series/mal:57557.json" -> jsonResp(
+                    200, """{"meta":{"id":"kitsu:13510","type":"series","name":"Beyblade Burst God","imdb_id":"tt6348126","logo":"https://x/b.png","videos":[${episodes("kitsu:13510", 51)}]}}""",
+                )
+                "/slow/meta/series/mal:57557.json" -> {
+                    Thread.sleep(400)
+                    jsonResp(200, """{"meta":{"id":"mal:57557","type":"series","name":"The One Piece","_kitsuId":48322,"videos":[${episodes("kitsu:48322", 7)}]}}""")
+                }
+                // (a film asked for, a series answered: no answer)
+                "/fast/meta/movie/mal:65302.json" -> jsonResp(200, """{"meta":{"id":"kitsu:47985","type":"series","name":"Magical Explorer"}}""")
+                // (only under another id: it's what there is, once the others are done)
+                "/fast/meta/series/mal:60253.json" -> jsonResp(200, """{"meta":{"id":"kitsu:49923","type":"series","name":"Munchkin","videos":[${episodes("kitsu:49923", 3)}]}}""")
+                else -> jsonResp(404, "{}")
+            }
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            val client = VeraAddonClient(ageLookup)
+            val addons = listOf(metaAddon(base, "fast"), metaAddon(base, "slow"))
+            val plain = client.fetchMeta(addons, "series", "mal:57557")
+            assertEquals("The One Piece", plain.metaJson?.optString("name"))
+            assertEquals(7, plain.metaJson?.optJSONArray("videos")?.length())
+            assertEquals("", plain.metaJson?.optString("logo"))
+            assertEquals("slow", plain.sourceAddonId)
+
+            // (the title page's way: the first answer at once, the rest after)
+            val shown = java.util.Collections.synchronizedList(ArrayList<String>())
+            kotlinx.coroutines.coroutineScope {
+                val first = client.fetchMeta(addons, "series", "mal:57557", forceNetwork = true, repairAsyncScope = this, onRepaired = { shown.add(it.metaJson!!.optString("name")) })
+                shown.add(0, first.metaJson!!.optString("name"))
+            }
+            assertEquals(listOf("The One Piece"), shown.distinct())
+
+            assertEquals(Load.Err, client.fetchMeta(addons, "movie", "mal:65302").state)
+            val began = System.nanoTime()
+            val only = client.fetchMeta(addons, "series", "mal:60253")
+            assertEquals("Munchkin", only.metaJson?.optString("name"))
+            assertTrue("not held up when nobody else answers", System.nanoTime() - began < 3_000_000_000L)
+        }
+    }
+
+    @Test
+    fun airingNowRowsLeaveOutWhatIsntOutAndStillPage() = runBlocking {
+        VeraHttp.initApiCacheDir(tmp.newFolder("airing_http"))
+        val ageLookup = VeraAgeLookup(VeraDiskCache(tmp.newFolder("airing_disk")), { _, _ -> null })
+        LocalHttpServer { _, path, _, _ ->
+            if (!path.startsWith("/m/catalog/")) return@LocalHttpServer jsonResp(404, "{}")
+            jsonResp(
+                200,
+                """{"metas":[{"id":"mal:63136","type":"movie","name":"Kaiju","status":"Not yet aired","released":"2027-01-01T00:00:00.000Z"},
+                    {"id":"tt17069148","type":"series","name":"Sakamoto","status":"Continuing","released":"2025-01-10T15:00:00.000Z"},
+                    {"id":"tt17069148","type":"series","name":"Sakamoto, twice","status":"Continuing"},
+                    {"id":"tt9","type":"series","name":"Far","released":"2999-01-01T00:00:00.000Z"}]}""",
+            )
+        }.use { srv ->
+            val addon = AddonDescriptor(
+                transportUrl = "http://127.0.0.1:${srv.port}/m/manifest.json", id = "m", name = "M", types = listOf("anime"), idPrefixes = null,
+                resources = listOf(AddonResource("catalog", null, null)),
+                catalogs = listOf(AddonCatalog("mal.airing", "anime", "MAL Airing Now", emptyList()), AddonCatalog("mal.upcoming", "anime", "MAL Upcoming", emptyList())),
+            )
+            val client = VeraAddonClient(ageLookup)
+            var rows = emptyList<VeraAddonClient.RawCatalogRow>()
+            client.loadBoard(listOf(addon)) { rows = it }
+            assertEquals(listOf(listOf("Sakamoto"), listOf("Kaiju", "Sakamoto", "Far")), rows.map { r -> r.rawItems.map { it.optString("name") } })
+
+            val open = RulesSnapshot("v", "V", "", 0, unlocked = false, canAllow = true, hidden = emptySet(), allowed = emptySet())
+            val page = client.loadDiscover(addon.transportUrl, "anime", "mal.airing", emptyList(), skip = 0, rules = open, expectedViewer = "v", supportsSkip = true)
+            assertEquals(listOf("Sakamoto"), page.items.map { it.optString("name") })
+            assertEquals("the addon's own page size", 4, page.rawCount)
+            assertTrue(page.nextPage)
+            // (known by its name alone)
+            val named = client.loadDiscover(addon.transportUrl, "anime", "list.7", emptyList(), skip = 0, rules = open, expectedViewer = "v", supportsSkip = true, name = "Airing Now")
+            assertEquals(listOf("Sakamoto"), named.items.map { it.optString("name") })
+        }
+    }
 }

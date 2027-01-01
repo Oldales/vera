@@ -242,6 +242,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   the typed words through `Title.searchName`. The watch diary has the same rule in
   `vera/stats/series-merge.js`: change both, `verdicts.json` has the answers of the two. Continue Watching resumes a split as saved; Library opens the merged show
   at the saved episode. Nothing is written to the account.
+- **Ids from other databases:** an addon can answer a `mal:` or `kitsu:` id with another show. Pick between addons' answers, and read the core's
+  title, through `main/.../ranking/VeraTitleIdentity.kt` (`TitleIdentitySpec.lean`; iPhone: `TitleIdentity` in `TitleRules.swift`).
 - **Calls:** phone playback during calls lives in `mobile/.../playback/CallAudioFocus.kt`; TV keeps the player's
   normal audio focus. Check with `CallAudioFocusTest` and `lean vera/proofs/CallAudioFocusSpec.lean`.
 - **The TV at the film's own frame rate** (TV only): `VeraFilmMode.kt` has the rules, `VeraFilmDisplay.kt` the player's side

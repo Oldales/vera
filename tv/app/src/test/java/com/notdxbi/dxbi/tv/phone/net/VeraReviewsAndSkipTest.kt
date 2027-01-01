@@ -1029,13 +1029,67 @@ class VeraReviewsAndSkipTest {
             client.fetchSegments("series", "tt0009999", "tt0009999:1:1") { s1.add(it) }
             assertEquals(1, s1.size)
             assertEquals("intro", s1[0].single().getString("type"))
-            assertNotNull(disk.getJsonArray("veramal2:tt0009999"))
+            assertNotNull(disk.getJsonArray("veramal3:tt0009999"))
 
-            // Season 2 must NOT reuse the seasonless fallback, and ARM response is served from veramal2 disk cache
+            // Season 2 must NOT reuse the seasonless fallback, and ARM response is served from veramal3 disk cache
             val s2 = ArrayList<List<JSONObject>>()
             client.fetchSegments("series", "tt0009999", "tt0009999:2:1") { s2.add(it) }
             assertTrue(s2.isEmpty())
             assertEquals(1, armCalls.get())
+        }
+    }
+
+    /** Naruto: ARM has its one entry without a season, next to specials that have one (recorded 2027-01-01) */
+    @Test
+    fun skipFindsASeasonInsideAnEntryThatRunsOn() = runBlocking {
+        val countsUp = AtomicInteger(200)
+        val asked = CopyOnWriteArrayList<String>()
+        LocalHttpServer { _, path, _, _, _ ->
+            asked.add(path)
+            when {
+                path.startsWith("/introdb/") -> jsonResp("{}", 404)
+                path == "/arm/imdb?id=tt0409591" -> jsonResp(
+                    """[{"myanimelist":20,"media":"TV","thetvdb-season":null},{"myanimelist":7367,"media":"SPECIAL","thetvdb-season":0},
+                        {"myanimelist":1074,"media":"OVA","thetvdb-season":0}]""",
+                )
+                path == "/cinemeta/meta/series/tt0409591.json" -> {
+                    val videos = JSONArray()
+                    for ((i, size) in listOf(35, 48, 48, 48, 41).withIndex()) for (e in 1..size) {
+                        videos.put(JSONObject().put("id", "tt0409591:${i + 1}:$e").put("season", i + 1).put("episode", e).put("released", "2005-01-01T00:00:00.000Z"))
+                    }
+                    jsonResp(JSONObject().put("meta", JSONObject().put("videos", videos)).toString())
+                }
+                path == "/anilist" -> jsonResp("""{"data":{"Page":{"media":[{"idMal":20,"episodes":220,"nextAiringEpisode":null}]}}}""", countsUp.get())
+                path.startsWith("/aniskip/skip-times/20/36") -> jsonResp("""{"results":[{"skipType":"op","interval":{"startTime":20.0,"endTime":110.0}}]}""")
+                else -> jsonResp("{}", 404)
+            }
+        }.use { srv ->
+            val base = "http://127.0.0.1:${srv.port}"
+            val client = VeraSkipClient(
+                settings = { PluginSettings(skipButtons = true) },
+                diskCache = VeraDiskCache(tmp.newFolder("skip_run_on")),
+                theIntroDbBase = "$base/introdb", armBase = "$base/arm", jikanBase = "$base/jikan", aniSkipBase = "$base/aniskip",
+                cinemetaBase = "$base/cinemeta", anilistUrl = "$base/anilist",
+            )
+            val got = ArrayList<List<JSONObject>>()
+            suspend fun ask(s: Int, e: Int) = client.fetchSegments("series", "tt0409591", "tt0409591:$s:$e") { got.add(it) }
+
+            // (AniList down: nothing, and asked again next time)
+            countsUp.set(500)
+            ask(2, 1)
+            assertTrue(got.isEmpty())
+            assertNull(client.cached("tt0409591:2:1"))
+
+            countsUp.set(200)
+            ask(2, 1)
+            assertEquals("intro", got.single().single().getString("type"))
+            assertEquals(20.0, got.single().single().getDouble("start"), 0.0)
+
+            // (the next episode: its entry's count is known already)
+            val before = asked.count { it == "/anilist" }
+            ask(2, 2)
+            assertEquals(before, asked.count { it == "/anilist" })
+            assertTrue(asked.any { it.startsWith("/aniskip/skip-times/20/37") })
         }
     }
 }

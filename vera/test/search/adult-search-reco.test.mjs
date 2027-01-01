@@ -223,6 +223,31 @@ describe("Finding #4: Installed catalogs, browseResult, and veraKeep honor row a
     }
   });
 
+  test("See all on an airing row leaves out what isn't out yet, and still pages (AiringNowSpec.lean)", async () => {
+    const list = (id, name) => ({ id, name, type: "anime", extra: [{ name: "skip" }] });
+    const addons = [{ ...ADDON[0], manifest: { ...ADDON[0].manifest, catalogs: [list("mal.airing", "MAL Airing Now"), list("mal.upcoming", "MAL Upcoming")] } }];
+    const early = { id: "mal:63136", type: "movie", name: "Kaiju", status: "Not yet aired", released: "2027-01-01T00:00:00.000Z" };
+    const pages = {
+      0: [early, { id: "tt17069148", type: "series", name: "Sakamoto", status: "Continuing" }, { id: "tt9", type: "series", name: "Far", released: "2999-01-01T00:00:00.000Z" }],
+      3: [{ ...early, id: "mal:2" }], // (a page with nothing out isn't the end)
+      4: [{ id: "tt5", type: "series", name: "Later page" }, { ...early, status: "Currently Airing", name: "Kaiju, out" }],
+    };
+    const { p } = loadSearchPlugin({
+      key: "", addons,
+      catalogItems: (u) => pages[/skip=(\d+)/.exec(u.pathname)[1]] || [early],
+    });
+    const { catalogs: [airing, upcoming] } = await p.config("*");
+    const page = async (cat, n) => {
+      const got = await p.catalogPage(cat, { genres: {} }, n, "v1");
+      return [plain(got.items.map((t) => t.name)), got.more];
+    };
+    assert.deepEqual(await page(airing, 1), [["Sakamoto"], true]);
+    assert.deepEqual(await page(airing, 2), [[], true]);
+    assert.deepEqual(await page(airing, 3), [["Later page", "Kaiju, out"], true]);
+    assert.deepEqual(await page(airing, 4), [[], false], "the same one again: the end");
+    assert.deepEqual(await page(upcoming, 1), [["Kaiju", "Sakamoto", "Far"], true]);
+  });
+
   test("required genres skip marked defaults and stale choices cannot fetch an adult catalog", async () => {
     const catalog = (id, options) => ({ id, type: "movie", extra: [{ name: "genre", isRequired: true, options }] });
     const addons = [{ ...ADDON[0], manifest: { ...ADDON[0].manifest, catalogs: [

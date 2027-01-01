@@ -51,6 +51,51 @@ final class TitleTests: XCTestCase {
         XCTAssertTrue(DetailAnswerRules.tallHero(asks: true, titleWide: false, background: "b", about: some))
     }
 
+    // MARK: - Another title under the same id
+
+    /** The recorded answers for mal:57557 ("The One Piece"): one addon took it for Beyblade */
+    func testAnotherTitlesAnswerIsNeverThePage() {
+        func details(_ id: String, _ video: String, ids: [String] = [], state: String = "Ready") -> Details {
+            Details([
+                "state": state, "selected": ["metaPath": ["type": "series", "id": "mal:57557"], "streamPath": ["type": "series", "id": "v"]],
+                "meta": ["id": id, "type": "series", "name": id, "veraIds": ids, "videos": [["id": video, "title": "1"]]],
+                "resume": ["videoId": video, "timeOffset": 5],
+            ])
+        }
+        let own = details("mal:57557", "kitsu:48322:1", ids: ["mal:57557", "kitsu:48322"])
+        let beyblade = details("kitsu:13510", "kitsu:13510:1")
+        func core(_ d: Details, _ own: Details?, settled: Bool = false, id: String = "mal:57557") -> TitleIdentity.Core {
+            TitleIdentity.core(d, own: own, ownSettled: settled, id: id)
+        }
+        XCTAssertEqual(core(beyblade, own), .other)
+        XCTAssertEqual(core(beyblade, nil), .wait)
+        XCTAssertEqual(core(beyblade, nil, settled: true), .right)
+        XCTAssertEqual(core(own, nil), .right)
+        // (the same title under another database's id)
+        XCTAssertEqual(core(details("kitsu:48322", "kitsu:48322:1"), own), .right)
+        // (IMDb ids aren't translated)
+        XCTAssertEqual(core(beyblade, nil, id: "tt0388629"), .right)
+
+        let shown = TitleIdentity.shown(beyblade, own: own, ownSettled: true, id: "mal:57557")
+        XCTAssertEqual(shown.title?.id, "mal:57557")
+        XCTAssertEqual(shown.videos.map(\.id), ["kitsu:48322:1"])
+        XCTAssertEqual(shown.videoId, "v")
+        XCTAssertEqual(shown.metaId, "mal:57557")
+        // (the own answer may come under the same title's id elsewhere: still the page that was asked for)
+        XCTAssertEqual(TitleIdentity.shown(beyblade, own: details("kitsu:48322", "kitsu:48322:1"), ownSettled: true, id: "mal:57557").metaId, "mal:57557")
+        // (nor does it fill anything in on the right page)
+        XCTAssertFalse(TitleIdentity.fills(details("mal:57557", "kitsu:48322:1"), own: beyblade, id: "mal:57557"))
+        XCTAssertTrue(TitleIdentity.fills(details("mal:57557", "kitsu:48322:1"), own: details("kitsu:48322", "kitsu:48322:1"), id: "mal:57557"))
+        // (also when it says elsewhere on it which id it was asked for)
+        XCTAssertFalse(TitleIdentity.fills(details("mal:57557", "kitsu:48322:1"), own: details("kitsu:13510", "kitsu:13510:1", ids: ["kitsu:13510", "mal:57557"]), id: "mal:57557"))
+        XCTAssertTrue(TitleIdentity.fills(details("tt0388629", "tt0388629:1:1"), own: beyblade, id: "tt0388629"))
+        let waiting = TitleIdentity.shown(beyblade, own: nil, ownSettled: false, id: "mal:57557")
+        XCTAssertNil(waiting.title)
+        XCTAssertNil(waiting.resumeVideoId)
+        XCTAssertEqual(waiting.state, .loading)
+        XCTAssertTrue(waiting.videos.isEmpty)
+    }
+
     // MARK: - Season packs
 
     func testAPacksFilesGoWhereTheyBelong() {

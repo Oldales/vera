@@ -193,6 +193,8 @@ android {
     testOptions {
         unitTests.all { test ->
             for ((key, value) in forwardedUnitProps) test.systemProperty(key, value)
+            // (the log says what a failed test expected: GitHub keeps nothing else of it)
+            test.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
             // The data files the tests read (search set answers/baseline, shared fixtures): editing one reruns
             // the tests instead of reporting UP-TO-DATE. (Relative paths resolve from tv/app, the tests' own
             // working directory, as the tests resolve them.)

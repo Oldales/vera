@@ -13,6 +13,16 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 - **The billboard goes by what you watch (all apps):** while *Match my taste* is on, titles from the last ten years that are close to what you watched and
   liked join it, and new titles of the same genres move up. It sends what For you already sends: catalog IDs, nothing else. Viewers without a
   TMDB key send them too now. IMDb IDs come from the daily ID list before TMDB is asked.
+- **An anime's page never mixes in another show (Android phone and tablet, iPhone and iPad):** *The One Piece* opened with Beyblade's logo. An addon had
+  taken its MyAnimeList id for another show's, answered first and had more episodes, and the wrong logo was then remembered for two weeks. An answer under
+  another id now counts only when it names the same title as the one for the id itself, and logos remembered so far are looked up again
+  (`VeraTitleIdentity.kt`, `TitleIdentity` in `TitleRules.swift`, `TitleIdentitySpec.lean`).
+- **Anime Airing Now shows what's airing (Android phone and tablet; its *See all* on iPhone and iPad too):** on the first day of a season MyAnimeList's list is mostly titles that
+  haven't started, such as *Kaiju No. 8: The Final Mission*, whose page is empty. Rows called "airing" leave those out; *Upcoming* keeps them
+  (`VeraAiringNow.kt`, `airingNow` in `vera/search/library.js`, `AiringNowSpec.lean`).
+- **Skip intro on long anime (all apps):** Naruto, Bleach, One Piece and others are cut into seasons here, while the site with the skip times counts
+  their episodes straight through, so most had no times. Vera now counts through too (Naruto S2 E1 is episode 36), and only when both sides have the same
+  number of episodes (`VeraSkipNumbers.kt`, `veraRunOn` in `dxbi.plugin.js`, `SkipNumberSpec.lean`).
 
 ## 2.38.636
 

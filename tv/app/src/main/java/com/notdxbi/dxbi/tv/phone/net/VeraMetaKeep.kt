@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv.phone.net
 
+import com.notdxbi.dxbi.tv.ranking.VeraTitleIdentity
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -9,7 +10,11 @@ import org.json.JSONObject
  * the viewer's own marks are left out. A saved answer goes through the same viewer rules as a new one when it's read.
  */
 internal class VeraMetaKeep(private val disk: VeraDiskCache) {
-    fun get(viewer: String, type: String, id: String): JSONObject? = disk.getJsonObject(key(viewer, type, id))
+    /** (under another database's id only its own answer: one an addon translated could be another title's page) */
+    fun get(viewer: String, type: String, id: String): JSONObject? =
+        disk.getJsonObject(key(viewer, type, id))?.takeIf { id.startsWith("tt") || sure(it, id) }
+
+    private fun sure(meta: JSONObject, id: String) = meta.has(VeraTitleIdentity.KEY) && VeraTitleIdentity.direct(meta, id)
 
     fun put(viewer: String, type: String, id: String, slim: JSONObject) = disk.put(key(viewer, type, id), slim, KEEP_MS)
 
@@ -24,6 +29,7 @@ internal class VeraMetaKeep(private val disk: VeraDiskCache) {
         private val META = listOf(
             "id", "type", "name", "poster", "background", "logo", "posterShape", "releaseInfo", "runtime", "imdbRating",
             "description", "genres", "genre", "cast", "director", "directors", VeraAddonClient.MERGED_NAME_KEY,
+            VeraTitleIdentity.KEY,
         )
         private val VIDEO = listOf(
             "id", "title", "name", "season", "episode", "number", "thumbnail", "released", "overview", "description",
