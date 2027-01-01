@@ -331,6 +331,8 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
     }
     override fun failureStats() = veraPlayback.withFailure()
     override fun bandwidthFailed() = veraPlayback.gaveUpOnBandwidth()
+    override fun standIn(durationMs: Long): Throwable? = veraPlayback.standIn(durationMs)
+    override val filmPlaceMs: Long? get() = veraPlayback.filmPlaceMs
     override fun closing(positionMs: Long, durationMs: Long) {
         borrowedSubs.release()
         veraPlayback.closing(positionMs, durationMs)

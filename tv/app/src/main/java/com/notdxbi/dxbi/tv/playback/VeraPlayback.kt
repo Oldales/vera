@@ -193,6 +193,24 @@ internal class VeraPlayback(
             .addInterceptor { chain ->
                 val request = chain.request()
                 val response = chain.proceed(request)
+                val curResolved = host.activeResolvedHint(url)?.toHttpUrlOrNull()
+                if ((own != null && request.url == own) || (curResolved != null && request.url == curResolved)) {
+                    val total = when (response.code) {
+                        206 -> response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+                        200 -> response.body?.contentLength() ?: -1L
+                        else -> -1L
+                    }
+                    // (before its first picture, and before a resume could land past its end, which counts as watched. Each answer:
+                    // after a lost connection the link may have only a clip left)
+                    val start = { runCatching { response.peekBody(512L).string() }.getOrElse { response.close(); throw it } }
+                    if (response.isSuccessful && answers.clip(total, response.header("Content-Type"), start)) {
+                        val why = VeraStandIn.whyOf(response.request.url.encodedPath)
+                        response.close()
+                        android.util.Log.i("VeraPlayback", "a notice clip of $total bytes instead of the video: $why")
+                        throw VeraStandIn(why)
+                    }
+                    if (health.fileSizeBytes <= 0) health.fileSizeBytes = total
+                }
                 val from = request.header("Range")?.let { RANGE_BYTES_REGEX.find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L
                 // (a server that ignores where to start sends the whole file again: Media3 would read and drop gigabytes)
                 // (only once it plays: an MKV's index is read from the end before the first frame, which such a server can
@@ -201,18 +219,21 @@ internal class VeraPlayback(
                     response.close()
                     throw VeraRangeIgnored()
                 }
-                val curResolved = host.activeResolvedHint(url)?.toHttpUrlOrNull()
-                if (health.fileSizeBytes <= 0 && ((own != null && request.url == own) || (curResolved != null && request.url == curResolved))) {
-                    health.fileSizeBytes = when (response.code) {
-                        206 -> response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
-                        200 -> response.body?.contentLength() ?: -1L
-                        else -> -1L
-                    }
-                }
                 response
             }
             .build().also { client = it }
     }
+
+    // (what the addon listed and what the page knows of the title: VeraStandIn)
+    private val answers = VeraStandInAnswers(stream.optLong("veraSize", 0L), stream.optString("metaType") in setOf("movie", "series", "anime"), stream.optLong("veraRuntime", 0L))
+
+    /** Where the film itself last was, null before it played: a notice clip that comes after a lost connection has a place of its own */
+    var filmPlaceMs: Long? = null
+        private set
+
+    /** The video that came is a notice clip, by its length: only for a server that didn't say how big the file is */
+    fun standIn(durationMs: Long): VeraStandIn? =
+        if (streaming && answers.clipByLength(durationMs)) VeraStandIn(VeraStandIn.Why.UNKNOWN) else null
 
     /** Wraps the online data source to count main-stream wire bytes and TTFB (sidecar subtitles pass through untouched) */
     fun dataSource(online: DataSource.Factory): DataSource.Factory =
@@ -398,7 +419,7 @@ internal class VeraPlayback(
         retryTracker.reset()
         host.consumeResolvedHint(url)
         poolExecutor.execute { client?.connectionPool?.evictAll() }
-        exo.seekTo(exo.currentPosition)
+        exo.seekTo(exo.currentPosition) // (and with it filmPlaceMs)
         exo.prepare()
     }
 
@@ -500,6 +521,7 @@ internal class VeraPlayback(
         override fun run() {
             if (closed) return
             val exo = exo ?: return
+            if (exo.playbackState == Player.STATE_READY) filmPlaceMs = exo.currentPosition
             val pip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode
             val res = health.onTick(
                 PlaybackHealthEngine.TickInput(
@@ -552,6 +574,8 @@ internal class VeraPlayback(
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            // (where the viewer wants to be, also when what loads there is a clip)
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) filmPlaceMs = newPosition.positionMs
             if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
                 syncDuration()
                 execute(health.onSeek())
@@ -697,6 +721,7 @@ internal enum class VeraCause(val word: String, val transient: Boolean = false, 
     RANGE("range ignored", refused = true),
     TLS("TLS", fatal = true),
     UNREADABLE("unreadable", fatal = true),
+    CLIP("notice clip", fatal = true),
     OFFLINE("no network", transient = true),
     OTHER("other"),
 }
@@ -729,6 +754,7 @@ internal fun veraCause(error: Throwable): VeraCause {
                 else -> if (code in 500..599) VeraCause.HTTP_5XX else VeraCause.HTTP_OTHER
             }
             is VeraRangeIgnored -> return VeraCause.RANGE
+            is VeraStandIn -> return VeraCause.CLIP
             is ParserException -> return VeraCause.UNREADABLE
             is HttpDataSource.CleartextNotPermittedException -> return VeraCause.TLS
             is javax.net.ssl.SSLHandshakeException, is javax.net.ssl.SSLPeerUnverifiedException,

@@ -34,6 +34,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
@@ -883,6 +884,13 @@ class PlayerActivity : AppCompatActivity() {
                 ownText.playing = player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             }
 
+            // (as soon as the length is known: a clip that still loads could be closed at its end, which counts as watched)
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                val clip = (if (closed) null else extras?.standIn(exo.duration)) ?: return
+                exo.stop()
+                veraPlayerFailed(PlaybackException(clip.message, clip, PlaybackException.ERROR_CODE_IO_UNSPECIFIED))
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 keepScreen()
                 if (state == Player.STATE_READY) pushValidSkips(exo.duration)
@@ -990,7 +998,10 @@ class PlayerActivity : AppCompatActivity() {
                 veraPlayerFailed(error)
             }
 
-            fun veraPlayerFailed(error: PlaybackException) {
+            fun veraPlayerFailed(failure: PlaybackException) {
+                // (a notice clip comes as a failed load: told as what it is, a server that sent something else)
+                val clip = com.notdxbi.dxbi.tv.playback.VeraStandIn.of(failure)
+                val error = if (clip == null) failure else PlaybackException(clip.message, clip, PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)
                 veraLogCode = error.errorCode
                 // Vera: kept on the phone at once (the offer may stay open, or no page may be there for a download)
                 VeraCrashLog.record(this@PlayerActivity, "player", "failed", null, error.errorCode,
@@ -1002,10 +1013,10 @@ class PlayerActivity : AppCompatActivity() {
                     stats = extras?.failureStats())
                 // Vera: from here the position isn't where the viewer got to (its close says what to keep)
                 handler.removeCallbacks(reportProgress)
-                lastError = (if (torrent) TorrentEngine.failed() else null) ?: describe(error)
+                lastError = (if (torrent) TorrentEngine.failed() else null) ?: clip?.why?.words ?: describe(error)
                 // A phone: a format this player can't handle may play in another app. Handed on, it
                 // closes without an error (the page would otherwise move on to another stream)
-                val retryCode = if (extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream) &&
+                val retryCode = if (clip == null && extras?.bandwidthFailed() == true && veraBlamesConnection(error.errorCode) && hasVeraSpare(stream) &&
                     !veraServerSaidNo(stream, error.errorCode, error.cause, veraOnline())) "ERROR_CODE_IO_VERA_BANDWIDTH"
                     else error.errorCodeName.takeIf { error.errorCode in VERA_TRY_NEXT || veraServerGone(stream, error.errorCode, error.cause, veraOnline()) }
                 // Give Vera's untried streams the first chance before stopping for a choice.
@@ -1015,7 +1026,8 @@ class PlayerActivity : AppCompatActivity() {
                         if (elsewhere) finishWith(positionMs = 0L.takeIf { veraPlaybackId.isNotEmpty() })
                         else finishWith(error = lastError, veraFailed = retryCode)
                     }) return
-                finishWith(error = lastError, veraFailed = retryCode)
+                // (where a clip stands says nothing of the film: the next stream starts where the film was, or was to start)
+                finishWith(error = lastError, veraFailed = retryCode, positionMs = if (clip == null) null else (extras?.filmPlaceMs ?: startMs).coerceAtLeast(0L), notice = clip != null)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1632,7 +1644,7 @@ class PlayerActivity : AppCompatActivity() {
     internal fun matchesPlaybackId(pid: String): Boolean =
         pid.isEmpty() || pid == veraPlaybackId
 
-    private fun finishWith(ended: Boolean = false, error: String? = null, next: Boolean = false, positionMs: Long? = null, durationMs: Long? = null, veraFailed: String? = null) {
+    private fun finishWith(ended: Boolean = false, error: String? = null, next: Boolean = false, positionMs: Long? = null, durationMs: Long? = null, veraFailed: String? = null, notice: Boolean = false) {
         if (closed) return
         closed = true
         if (PlaybackBus.player === this) PlaybackBus.player = null
@@ -1640,7 +1652,7 @@ class PlayerActivity : AppCompatActivity() {
         handler.removeCallbacksAndMessages(null)
         if (::controls.isInitialized) controls.release()
         val exo = player
-        val duration = durationMs?.takeIf { it > 0 } ?: exo?.duration?.takeIf { it != C.TIME_UNSET } ?: 0L
+        val duration = if (notice) 0L else durationMs?.takeIf { it > 0 } ?: exo?.duration?.takeIf { it != C.TIME_UNSET } ?: 0L
         val posNow = positionMs ?: exo?.currentPosition ?: 0L
         // (Vera: where this player's credits start, its own skip times', told with the close: closed past them is
         // finished, marked watched, but not "ended": a Quality pick in the credits still switches, and no Player Ended)

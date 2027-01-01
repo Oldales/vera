@@ -6,6 +6,11 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **A "downloading" clip isn't taken for the film any more (Android phone, tablet and TV):** an addon whose debrid service hasn't got a file sends a small clip that says so (AIOStreams' runs
+  two minutes). Play already skipped those, but not a stream you tapped yourself, one you went on with from Continue Watching, or one that took over 6 seconds to answer. Such a clip played like the film, and when it
+  ended the title was marked watched; going on at 30 minutes landed past its end at once. Now the player stops it before its first picture. Vera's own pick goes to the next stream from the same
+  place, a resume looks for another stream, and for one you tapped the list opens again and says why ("your debrid hasn't got it yet"). It goes by the file's size, and by its length only when
+  the server doesn't give a size, also when the link has only a clip left after a lost connection. Not for casting or downloads yet (`VeraStandIn.kt`, `StandInSpec.lean`).
 - **Another language's sound is ready sooner (Android phone and tablet):** on Wi-Fi, Vera gets the language you're likely to want ready while you watch, now also when it has to listen longer
   to know whether that copy fits. So a tap brings it on in about a second. Which language that is now counts the one you picked last, whatever you watched. Nothing shows or plays until you tap, and it
   reads 300 MB a film at most. A tap nobody saw coming is quicker too: both files are read at once, and a copy that only needs a shift doesn't wait until Vera has checked whether it was cut

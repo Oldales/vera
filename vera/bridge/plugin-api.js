@@ -316,6 +316,19 @@
       } catch (_) { return false; }
     },
     veraTraitsOfLabel: (text) => veraTraitsOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
+    // The title's own running time in seconds, 0 when it isn't known
+    veraRuntimeOf(meta, videoId, type) {
+      if (typeof veraRuntimeSec !== "function") return 0;
+      const videos = meta && Array.isArray(meta.videos) ? meta.videos : [];
+      const video = videos.find((v) => v && v.id === videoId);
+      // (a special may run two minutes: how long the series' episodes run says nothing about it. Its season may be given in
+      // other ways, or wrongly: epNum in views.js)
+      const season = [video && video.season, video && video.seriesInfo && video.seriesInfo.season, (/:(\d+):\d+$/.exec(videoId || "") || [])[1]]
+        .map((s) => (typeof s === "string" ? (s.trim() ? Number(s) : NaN) : s)).find((n) => Number.isInteger(n) && n >= 0);
+      const special = season === 0;
+      const r = veraRuntimeSec(special ? { type: meta && meta.type } : meta, video, type);
+      return r.runtimeKnown ? r.runtimeSec : 0;
+    },
     veraSoundOfLabel: (text) => veraSoundOf(typeof veraFold === "function" ? veraFold(String(text || "")) : String(text || "")),
     // (P0-A HIGH 1) What a download of [stream] keeps about itself, as phone.download's spec stores it on Android
     // (AdultSafetySpec storedAtSave): "clean" | "adult" | "legacy" (the title isn't known: checked when connected).

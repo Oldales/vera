@@ -13,7 +13,7 @@
 
 ## You've probably run into these
 
-**Forty streams, all called something like `2160p.WEB-DL.DV.HEVC`.** Press Play. Vera takes the best one your device can handle, in your language. If the link is dead, it goes to the next. The list is still there if you like lists.
+**Forty streams, all called something like `2160p.WEB-DL.DV.HEVC`.** Press Play. Vera takes the best one your device can handle, in your language. If the link is dead, or all it has is a clip saying "downloading", it goes to the next. The list is still there if you like lists.
 
 **Subtitles that are two seconds late.** Vera listens to the voices and moves the subtitles to match. We tried it on seven episodes: 15% of the lines were on time before, 88% after. [Here's the test.](tv/README.md#subtitles-that-sync-themselves-phone-player-and-casts) *(Android phone, iPhone and iPad)*
 

@@ -386,7 +386,9 @@ export function createRetryCloseController({
       const retryCancelled = cancelled() || !online();
       if (veraTo && !retryCancelled) {
         api.streams.retried(veraTo);
-        toast(closing.veraUsedMirror ? "Trying the same file on another server…" : `That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
+        // (its server said no, or sent something else: that's not this device's doing)
+        const linkFailed = /^ERROR_CODE_IO_(?:BAD_HTTP_STATUS|FILE_NOT_FOUND|INVALID_HTTP_CONTENT_TYPE)$/.test(veraFailed);
+        toast(closing.veraUsedMirror ? "Trying the same file on another server…" : linkFailed ? "That stream isn't working right now. Trying the next one…" : `That stream couldn't play on ${PHONE ? "this phone" : "this TV"}. Trying the next one…`, 4000);
       } else if (!retryCancelled && !veraResumed && VERA_OFFER_ELSEWHERE.has(veraFailed) && !closing.torrent && !(api.viewer && typeof api.viewer.isKids === "function" && api.viewer.isKids())) {
         if (tok) endTransition();
         try {
