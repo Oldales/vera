@@ -120,9 +120,10 @@ class VeraSkipMergeTest {
         assertFalse(veraValidSegment(Segment("credits", 681.966, -1.0), dur682))
         assertFalse(veraValidSegment(Segment("credits", 677.1, -1.0), dur682))
         assertTrue(veraValidSegment(Segment("credits", 677.0, -1.0), dur682))
-        // Credits in first half (<= 50%) are rejected; strictly past 50% are accepted
-        assertFalse(veraValidSegment(Segment("credits", 341.0, -1.0), dur682))
-        assertTrue(veraValidSegment(Segment("credits", 341.1, -1.0), dur682))
+        // Credits up to 60% are rejected (two episodes in one file have the first one's at half)
+        assertFalse(veraValidSegment(Segment("credits", 409.2, -1.0), dur682))
+        assertTrue(veraValidSegment(Segment("credits", 409.3, -1.0), dur682))
+        assertFalse(veraValidSegment(Segment("credits", 672.0, 705.0), 1_340_000L))
         assertTrue(veraValidSegment(Segment("credits", 630.0, 680.0), dur682))
         // Preview uses the same second-half & 5 s-before-end rules
         assertFalse(veraValidSegment(Segment("preview", 300.0, 320.0), dur682))
@@ -164,13 +165,14 @@ class VeraSkipMergeTest {
         assertEquals(0L, veraUpNextCardWindowMs(29_000L, card, cd))
         assertEquals(10_000L, veraUpNextCardWindowMs(30_000L, card, cd))
         assertEquals(10_000L, veraUpNextCardWindowMs(120_000L, card, cd))
-        assertEquals(15_000L, veraUpNextCardWindowMs(180_000L, card, cd))
-        assertEquals(35_000L, veraUpNextCardWindowMs(420_000L, card, cd))
-        assertEquals(50_000L, veraUpNextCardWindowMs(600_000L, card, cd))
-        assertEquals(50_000L, veraUpNextCardWindowMs(682_000L, card, cd))
+        assertEquals(11_000L, veraUpNextCardWindowMs(180_000L, card, cd))
+        assertEquals(15_000L, veraUpNextCardWindowMs(420_000L, card, cd))
+        assertEquals(19_000L, veraUpNextCardWindowMs(660_000L, card, cd))
+        assertEquals(23_000L, veraUpNextCardWindowMs(900_000L, card, cd))
+        assertEquals(60_000L, veraUpNextCardWindowMs(1_200_000L, 60_000L, cd))
         assertEquals(0L, veraUpNextCardWindowMs(682_000L, 0L, cd))
         // Respects smaller cardMs cap and durSec / 3 cap at higher playback speeds
-        assertEquals(20_000L, veraUpNextCardWindowMs(600_000L, 20_000L, cd))
+        assertEquals(15_000L, veraUpNextCardWindowMs(600_000L, 15_000L, cd))
         assertEquals(10_000L, veraUpNextCardWindowMs(30_000L, card, 15_000L))
         assertEquals(15_000L, veraUpNextCardWindowMs(120_000L, card, 15_000L))
     }
@@ -195,8 +197,9 @@ class VeraSkipMergeTest {
         assertEquals(false, veraClosedInCredits(0L, dur, 2460.0))
         assertEquals(false, veraClosedInCredits(2_460_000L, 0L, 2460.0))
         assertEquals(false, veraClosedInCredits(2_460_000L, dur, Double.NaN))
-        assertEquals(false, veraClosedInCredits(100L, 12_000L, 6.5))
-        assertEquals(false, veraClosedInCredits(6_200L, 12_000L, 6.5))
-        assertEquals(true, veraClosedInCredits(6_500L, 12_000L, 6.5))
+        assertEquals(false, veraClosedInCredits(100L, 20_000L, 13.0))
+        assertEquals(false, veraClosedInCredits(12_500L, 20_000L, 13.0))
+        assertEquals(true, veraClosedInCredits(13_000L, 20_000L, 13.0))
+        assertEquals(false, veraClosedInCredits(11_500L, 20_000L, 11.0))
     }
 }

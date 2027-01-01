@@ -30,26 +30,31 @@ export function veraFirstOut(videos) {
 }
 
 // (REV 131) How long before the end the Up next card opens without credit times: the setting's seconds, at most a
-// third of the video, and on a short show the countdown plus a twelfth of what runs past 2 minutes, so 30 s - 2:00
-// get the countdown alone (10 s), 3:00 15 s, a 7 minute show 35 s and 10 minutes or more the whole 50 s, with no
-// cliff between. The phone's PlayerActivity.kt opens its card by the same rule.
+// third of the video, and in a short episode the countdown plus a second for each minute after the second: 10 s up to
+// 2:00, 15 s at 7 minutes, 19 s at 11, 23 s at 15, then quickly more, so 20 minutes or more get the whole setting. The
+// credits of an 11 minute cartoon run about 35 s: 50 s before the end was in the middle of the story. Measured on IntroDB's
+// episodes (PlayerControlsSpec.lean section 5). Android (veraUpNextCardWindowMs) and the iPhone (upNextWindow) use the same rule.
 export function veraNextCardWindowSec(durSec, cardSec, countdownSec = 10) {
   const d = Number(durSec) || 0;
   const c = Number(cardSec) || 0;
   const cd = Math.max(0, Number(countdownSec) || 0);
   if (!(d >= 30) || !(c > 0)) return 0;
-  return Math.min(c, d / 3, cd + Math.max(0, (d - 120) / 12));
+  return Math.min(c, d / 3, cd + Math.max(0, (d - 120) / 60) + Math.max(0, (d - 900) / 8));
 }
+
+// Where a credits time can be, as a share of the video: of 74,000 episodes 3 in 10,000 had theirs sooner. With two episodes in
+// one file, the first one's own credits are at about half of it: they're not the file's.
+export const VERA_CREDITS_FROM = 0.6;
 
 // Shared pure helper for Play Next timing (REV 128).
 // Trigger seconds for next-episode preparation: supports 30 s shorts, 7/11 min cartoons, 22 min sitcoms/anime,
-// and 45-60 min dramas, anchored ahead of validated second-half credits and Up Next card opening.
+// and 45-60 min dramas, anchored ahead of validated credits and Up Next card opening.
 export function veraNextTriggerSec(durSec, creditsAtSec, nextCardSec = 50) {
   if (!(durSec >= 30)) return Infinity;
   if (durSec <= 90) return Math.min(5, durSec * 0.15);
   const cardWindow = veraNextCardWindowSec(durSec, nextCardSec, 10);
   const cardAt = cardWindow > 0 ? durSec - cardWindow : Infinity;
-  const credits = creditsAtSec > durSec / 2 && creditsAtSec <= durSec - 5 ? creditsAtSec : Infinity;
+  const credits = creditsAtSec > durSec * VERA_CREDITS_FROM && creditsAtSec <= durSec - 5 ? creditsAtSec : Infinity;
   const base = Math.max(durSec - 420, durSec * 0.70);
   return Math.max(15, Math.min(base, credits - 150, cardAt - 90));
 }

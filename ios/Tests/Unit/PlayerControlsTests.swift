@@ -608,6 +608,7 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertFalse(valid("intro", 60, 1200), "an intro of half the episode")
         XCTAssertFalse(valid("recap", 10, 10.5))
         XCTAssertFalse(valid("credits", 900, -1), "credits in the first half")
+        XCTAssertFalse(PlayerControlsModel.validPart(.init(type: "credits", start: 672, end: 705), duration: 1340), "the first of two episodes in one file")
         XCTAssertFalse(valid("credits", 2397, -1), "credits in the last seconds")
         XCTAssertFalse(valid("intro", 60, 150, of: 0))
     }
@@ -671,6 +672,8 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertNil(at(nil, 2400, card: 0), "the card is off")
         XCTAssertEqual(at(2300, 2400, card: 0), 2310)
         XCTAssertEqual(try XCTUnwrap(at(nil, 60)), 50, accuracy: 0.001, "a short one has a shorter wait")
+        XCTAssertEqual(try XCTUnwrap(at(nil, 660)), 641, accuracy: 0.001, "a cartoon's credits are shorter than the setting")
+        XCTAssertEqual(try XCTUnwrap(at(nil, 1200, card: 60)), 1140, accuracy: 0.001, "20 minutes: the whole setting")
         XCTAssertNil(at(nil, 29))
 
         var state = PlayerControlsModel.UpNextState()

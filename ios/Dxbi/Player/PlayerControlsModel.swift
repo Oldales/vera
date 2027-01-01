@@ -894,11 +894,14 @@ enum PlayerControlsModel {
 
     // MARK: - Parts to skip (`PhoneHooks.kt`)
 
+    /** Where a credits time can be, as a share of the video (`VERA_CREDITS_FROM`): the first one's in a file of two episodes is at half */
+    static let creditsFrom = 0.6
+
     /** Whether a part can be right for a video this long (`veraValidSegment`): bogus times never skip or show anything */
     static func validPart(_ part: Playback.Segment, duration: Double) -> Bool {
         guard duration > 0, part.start.isFinite, part.end.isFinite, part.start >= 0, part.start < duration else { return false }
         if part.end >= 0 && part.end <= part.start + 1 { return false }
-        if part.type == "credits" { return part.start > duration * 0.5 && part.start <= duration - 5 }
+        if part.type == "credits" { return part.start > duration * creditsFrom && part.start <= duration - 5 }
         return part.end >= 0 && part.end < duration - 5 && part.end - part.start <= duration * 0.4
     }
 
@@ -951,10 +954,10 @@ enum PlayerControlsModel {
         upNextEligible(hasNext: hasNext, guest: guest, countdown: countdown, timer: timer) && !dismissed
     }
 
-    /** How long before the end the card comes when nobody knows where the credits are (`veraUpNextCardWindowMs`) */
+    /** How long before the end the card comes when nobody knows where the credits are (`veraUpNextCardWindowMs`): less in a short episode */
     static func upNextWindow(duration: Double, card: Double, countdown: Double) -> Double {
         guard duration >= 30, card > 0 else { return 0 }
-        return min(card, duration / 3, max(0, countdown) + max(0, (duration - 120) / 12))
+        return min(card, duration / 3, max(0, countdown) + max(0, (duration - 120) / 60) + max(0, (duration - 900) / 8))
     }
 
     /** Where the card comes: 10 s into the credits, with time for the countdown before the end. nil: no card */

@@ -209,7 +209,7 @@
       if (veraNext.retryAt && Date.now() < veraNext.retryAt) return;
       const triggerAt = typeof veraNextTriggerSec === "function"
         ? veraNextTriggerSec(dur, creditsAtSec, nextCardSec)
-        : (dur <= 90 ? Math.min(5, dur * 0.15) : Math.max(15, Math.min(Math.max(dur - 420, dur * 0.70), (creditsAtSec > dur / 2 && creditsAtSec <= dur - 5 ? creditsAtSec : Infinity) - 150, (nextCardSec > 0 ? dur - Math.min(nextCardSec, dur / 3, 10 + Math.max(0, (dur - 120) / 12)) : Infinity) - 90)));
+        : (dur <= 90 ? Math.min(5, dur * 0.15) : Math.max(15, Math.min(Math.max(dur - 420, dur * 0.70), (creditsAtSec > dur * 0.6 && creditsAtSec <= dur - 5 ? creditsAtSec : Infinity) - 150, (nextCardSec > 0 ? dur - Math.min(nextCardSec, dur / 3, 10 + Math.max(0, (dur - 120) / 60) + Math.max(0, (dur - 900) / 8)) : Infinity) - 90)));
       if (veraNext.started || t < triggerAt) return;
       veraNext.start(key, { playbackId, durSec: dur, ...(castOnly ? { target: "Cast" } : {}) });
     },

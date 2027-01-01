@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import vm from "node:vm";
+import { veraNextCardWindowSec } from "../../core/episodes.js";
 import { repoRoot as _veraRepoRoot } from "../repo.mjs";
 
 const root = (process.env.VERA_BUILD || _veraRepoRoot) ? resolve((process.env.VERA_BUILD || _veraRepoRoot)) : null;
@@ -19,7 +20,7 @@ function upNext({ credits = null, duration = 1440, countdown = "10", cardS, auto
     settings: { upNext: countdown },
     viewers: { current: () => ({ id: "main", veraAutoplay: autoplay }) },
     skip: { segments: credits == null ? [] : [{ type: "credits", start: credits, end: null }] },
-    parseInt, Math, Number, Promise, setTimeout, document: { querySelector: () => null, body: { classList: { toggle() {} } } },
+    veraNextCardWindowSec, parseInt, Math, Number, Promise, setTimeout, document: { querySelector: () => null, body: { classList: { toggle() {} } } },
   };
   const u = vm.runInNewContext(`${source.slice(a, b)}\n  };\nupNext`, ctx);
   u.video = { duration };
@@ -51,7 +52,13 @@ describe("Next episode card on the computer (patch section 19)", { skip }, () =>
     assert.equal(upNext({ credits: 1300, autoplay: "off" }).triggerAt(), Infinity);
     assert.equal(upNext({ cardS: 35, autoplay: "off" }).triggerAt(), Infinity);
   });
-  test("credits in the first half (a cold open's) don't count", () => {
+  test("a short episode: later than the setting, and never too late for the countdown", () => {
+    assert.equal(upNext({ duration: 660, cardS: 50 }).triggerAt(), 641);
+    assert.equal(upNext({ duration: 660 }).triggerAt(), 641, "setting not read yet");
+    assert.equal(upNext({ duration: 150, cardS: 50 }).triggerAt(), 138);
+  });
+  test("credits in the first half (a cold open's) don't count, nor the first one's in a file of two episodes", () => {
     assert.equal(upNext({ credits: 300, cardS: 20 }).triggerAt(), 1420);
+    assert.equal(upNext({ credits: 740, cardS: 20 }).triggerAt(), 1420);
   });
 });

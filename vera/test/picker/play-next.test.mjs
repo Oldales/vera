@@ -973,7 +973,7 @@ describe("REV 128 Play Next picker, short-show timing, Watch Party & lifecycle r
     close(veraNextTriggerSec(30, 0, 35), 4.5);
     close(veraNextTriggerSec(60, 0, 35), 5);
     close(veraNextTriggerSec(90, 0, 35), 5);
-    close(veraNextTriggerSec(180, 0, 35), 75); // REV 131: card window 15 s at 3:00, cardAt=165, cardAt-90=75
+    close(veraNextTriggerSec(180, 0, 35), 79); // card window 11 s at 3:00, cardAt=169, cardAt-90=79
     close(veraNextTriggerSec(420, 0, 35), 294); // 7m Bluey: 4:54
     close(veraNextTriggerSec(660, 0, 35), 462); // 11m Adventure Time: 7:42
     close(veraNextTriggerSec(1320, 0, 35), 924); // 22m sitcom/anime: 15:24
@@ -981,7 +981,9 @@ describe("REV 128 Play Next picker, short-show timing, Watch Party & lifecycle r
     close(veraNextTriggerSec(3600, 0, 35), 3180); // 60m: 53:00
     // Valid second-half credits pull trigger earlier
     close(veraNextTriggerSec(1320, 1020, 35), 870); // 1020 - 150
-    // Bogus early credits (<= dur/2) and degenerate EOF credits (> dur - 5) are ignored
+    // Two episodes in one file: the first one's credits, just past half way, aren't the file's
+    close(veraNextTriggerSec(1340, 672, 35), 938);
+    // Bogus early credits and degenerate EOF credits (> dur - 5) are ignored
     close(veraNextTriggerSec(1320, 10, 35), 924);
     close(veraNextTriggerSec(682, 681.966, 35), 682 * 0.70);
     // nextCardSec=0 disables cardAt term
@@ -997,13 +999,15 @@ describe("REV 128 Play Next picker, short-show timing, Watch Party & lifecycle r
     const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `expected ${a} ≈ ${b}`);
     close(w(30, 50, 10), 10); // the countdown alone
     close(w(120, 50, 10), 10);
-    close(w(180, 50, 10), 15); // no cliff past 2:00
-    close(w(420, 50, 10), 35); // 7 min (Bluey)
-    close(w(600, 50, 10), 50); // 10 min: the whole setting
+    close(w(180, 50, 10), 11); // no cliff past 2:00
+    close(w(420, 50, 10), 15); // 7 min (Bluey)
+    close(w(660, 50, 10), 19); // 11 min: a cartoon's credits run about 35 s
+    close(w(900, 50, 10), 23);
+    close(w(1200, 60, 10), 60); // 20 min: the whole setting, the longest one too
     close(w(1320, 50, 10), 50); // 22 min
     close(w(1320, 35, 10), 35); // a shorter setting is kept
     close(w(1320, 60, 10), 60);
-    close(w(150, 60, 10), 12.5); // countdown + (150-120)/12
+    close(w(150, 60, 10), 10.5); // countdown + (150-120)/60
     close(w(60, 50, 30), 20); // a long countdown is held to a third of the video
     // Off, no duration, and under 30 s: no card window
     assert.equal(w(1320, 0, 10), 0);

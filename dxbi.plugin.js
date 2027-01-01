@@ -503,26 +503,31 @@ function veraFirstOut(videos) {
 }
 
 // (REV 131) How long before the end the Up next card opens without credit times: the setting's seconds, at most a
-// third of the video, and on a short show the countdown plus a twelfth of what runs past 2 minutes, so 30 s - 2:00
-// get the countdown alone (10 s), 3:00 15 s, a 7 minute show 35 s and 10 minutes or more the whole 50 s, with no
-// cliff between. The phone's PlayerActivity.kt opens its card by the same rule.
+// third of the video, and in a short episode the countdown plus a second for each minute after the second: 10 s up to
+// 2:00, 15 s at 7 minutes, 19 s at 11, 23 s at 15, then quickly more, so 20 minutes or more get the whole setting. The
+// credits of an 11 minute cartoon run about 35 s: 50 s before the end was in the middle of the story. Measured on IntroDB's
+// episodes (PlayerControlsSpec.lean section 5). Android (veraUpNextCardWindowMs) and the iPhone (upNextWindow) use the same rule.
 function veraNextCardWindowSec(durSec, cardSec, countdownSec = 10) {
   const d = Number(durSec) || 0;
   const c = Number(cardSec) || 0;
   const cd = Math.max(0, Number(countdownSec) || 0);
   if (!(d >= 30) || !(c > 0)) return 0;
-  return Math.min(c, d / 3, cd + Math.max(0, (d - 120) / 12));
+  return Math.min(c, d / 3, cd + Math.max(0, (d - 120) / 60) + Math.max(0, (d - 900) / 8));
 }
+
+// Where a credits time can be, as a share of the video: of 74,000 episodes 3 in 10,000 had theirs sooner. With two episodes in
+// one file, the first one's own credits are at about half of it: they're not the file's.
+const VERA_CREDITS_FROM = 0.6;
 
 // Shared pure helper for Play Next timing (REV 128).
 // Trigger seconds for next-episode preparation: supports 30 s shorts, 7/11 min cartoons, 22 min sitcoms/anime,
-// and 45-60 min dramas, anchored ahead of validated second-half credits and Up Next card opening.
+// and 45-60 min dramas, anchored ahead of validated credits and Up Next card opening.
 function veraNextTriggerSec(durSec, creditsAtSec, nextCardSec = 50) {
   if (!(durSec >= 30)) return Infinity;
   if (durSec <= 90) return Math.min(5, durSec * 0.15);
   const cardWindow = veraNextCardWindowSec(durSec, nextCardSec, 10);
   const cardAt = cardWindow > 0 ? durSec - cardWindow : Infinity;
-  const credits = creditsAtSec > durSec / 2 && creditsAtSec <= durSec - 5 ? creditsAtSec : Infinity;
+  const credits = creditsAtSec > durSec * VERA_CREDITS_FROM && creditsAtSec <= durSec - 5 ? creditsAtSec : Infinity;
   const base = Math.max(durSec - 420, durSec * 0.70);
   return Math.max(15, Math.min(base, credits - 150, cardAt - 90));
 }
@@ -1351,7 +1356,7 @@ function selectBrandPills(type, networks, companies, { anime = false, originCoun
       type: "select",
       tvOnly: true,
       label: "When credit times aren't known",
-      description: "How long before the end the Up next card shows when an episode's credits aren't known.",
+      description: "How long before the end the Up next card shows when an episode's credits aren't known. Short episodes show it later.",
       defaultValue: DEFAULTS.veraUpNextCard,
       options: [
         { label: "Off", value: "0" },
@@ -28559,8 +28564,9 @@ const VERA_CREDITS_SLACK_MS = 10000;
 // Vera (REV 140): finished, as a close counts it (marked watched, Continue Watching moves on): played to the end; at
 // 90% or more (Stremio's own line: past it, its core starts the episode over next time, so it must be marked too); or
 // closed in the credits, or in the 10 s before them (left as they start: the credit times are a few seconds off, and
-// the page's and the player's can differ, so either counts). A credits time counts only in the second half and 5 s or
-// more before the end (REV 131: an end-of-file marker or one near the start would mark a barely started episode watched);
+// the page's and the player's can differ, so either counts). A credits time counts only past 60% and 5 s or
+// more before the end (REV 131: an end-of-file marker or one near the start would mark a barely started episode watched, and the
+// first one's in a file of two episodes is at half);
 // the slack is at most 2% of the video and the close itself past half way, so a short clip isn't watched at its start.
 function veraFinished(timeMs, durationMs, ended, error, creditsAt) {
   if (error) return false;
@@ -28569,7 +28575,7 @@ function veraFinished(timeMs, durationMs, ended, error, creditsAt) {
   if (timeMs >= durationMs * 0.9) return true;
   return (Array.isArray(creditsAt) ? creditsAt : [creditsAt]).some((sec) => {
     const c = Number(sec) * 1000;
-    return c > durationMs * 0.5 && c <= durationMs - 5000 && timeMs > durationMs * 0.5 &&
+    return c > durationMs * 0.6 && c <= durationMs - 5000 && timeMs > durationMs * 0.5 &&
       timeMs >= c - Math.min(VERA_CREDITS_SLACK_MS, durationMs * 0.02);
   });
 }
@@ -53285,11 +53291,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       const credits = skip.segments.find((s) => s.type === "credits");
       // Vera: 10 s into the credits (with time for the countdown), else Stremio's "Next episode card" setting
       const count = parseInt(settings.upNext, 10) || 10;
-      if (credits && credits.start > v.duration * 0.5 && credits.start <= v.duration - 5) return Math.min(credits.start + 10, v.duration - count - 2);
+      if (credits && credits.start > v.duration * 0.6 && credits.start <= v.duration - 5) return Math.min(credits.start + 10, v.duration - count - 2);
       // (Off: no card; a setting shorter than the countdown: early enough for the countdown to finish;
-      // not read yet: dx.bi's 30 s)
+      // not read yet: dx.bi's 30 s; a short episode: less, as on the phone)
       if (this.veraCardS === 0) return Infinity;
-      return v.duration - Math.max(this.veraCardS > 0 ? this.veraCardS : 30, count + 2);
+      return v.duration - Math.max(veraNextCardWindowSec(v.duration, this.veraCardS > 0 ? this.veraCardS : 30, count), count + 2);
     },
 
     tick() {
@@ -55852,7 +55858,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (veraNext.retryAt && Date.now() < veraNext.retryAt) return;
       const triggerAt = typeof veraNextTriggerSec === "function"
         ? veraNextTriggerSec(dur, creditsAtSec, nextCardSec)
-        : (dur <= 90 ? Math.min(5, dur * 0.15) : Math.max(15, Math.min(Math.max(dur - 420, dur * 0.70), (creditsAtSec > dur / 2 && creditsAtSec <= dur - 5 ? creditsAtSec : Infinity) - 150, (nextCardSec > 0 ? dur - Math.min(nextCardSec, dur / 3, 10 + Math.max(0, (dur - 120) / 12)) : Infinity) - 90)));
+        : (dur <= 90 ? Math.min(5, dur * 0.15) : Math.max(15, Math.min(Math.max(dur - 420, dur * 0.70), (creditsAtSec > dur * 0.6 && creditsAtSec <= dur - 5 ? creditsAtSec : Infinity) - 150, (nextCardSec > 0 ? dur - Math.min(nextCardSec, dur / 3, 10 + Math.max(0, (dur - 120) / 60) + Math.max(0, (dur - 900) / 8)) : Infinity) - 90)));
       if (veraNext.started || t < triggerAt) return;
       veraNext.start(key, { playbackId, durSec: dur, ...(castOnly ? { target: "Cast" } : {}) });
     },

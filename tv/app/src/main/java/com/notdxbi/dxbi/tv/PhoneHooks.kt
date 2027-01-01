@@ -79,8 +79,14 @@ internal fun veraMergeSkips(have: List<Segment>, gapTypes: Set<String>, incoming
 }
 
 /**
+ * Vera: where a credits time can be, as a share of the video (`VERA_CREDITS_FROM` in vera/core/episodes.js). With two episodes in one
+ * file, the first one's own credits are at about half of it: they're not the file's (PlayerControlsSpec.lean: first_of_two_never_counts).
+ */
+internal const val VERA_CREDITS_FROM = 0.6
+
+/**
  * Vera (REV 131): sanity-checks a skip segment against the media's known duration so bogus markers
- * (e.g. end-of-file outro gaps, open-ended intros, >40% intros, first-half credits) never drive UI or handoff.
+ * (e.g. end-of-file outro gaps, open-ended intros, >40% intros, credits before [VERA_CREDITS_FROM]) never drive UI or handoff.
  */
 internal fun veraValidSegment(seg: Segment, durationMs: Long): Boolean {
     if (durationMs <= 0L) return false
@@ -91,7 +97,7 @@ internal fun veraValidSegment(seg: Segment, durationMs: Long): Boolean {
     if (seg.type == "intro" || seg.type == "recap") {
         if (seg.end < 0.0 || seg.end >= durSec - 5.0 || (seg.end - seg.start) > durSec * 0.40) return false
     } else if (seg.type == "credits" || seg.type == "preview") {
-        if (seg.start <= durSec * 0.50 || seg.start > durSec - 5.0) return false
+        if (seg.start <= durSec * VERA_CREDITS_FROM || seg.start > durSec - 5.0) return false
     }
     return true
 }
@@ -101,13 +107,13 @@ internal fun veraValidSegments(list: List<Segment>, durationMs: Long): List<Segm
 
 /**
  * Vera (REV 140): a download closed in its credits, or in the 10 s before them, counts as finished, as the page's
- * veraFinished does (dxbi-tv.js): a credits time only in the second half and 5 s or more before the end (REV 131),
+ * veraFinished does (dxbi-tv.js): a credits time only past [VERA_CREDITS_FROM] and 5 s or more before the end (REV 131),
  * the slack at most 2% of the video and the close past half way (a short clip isn't watched at its start).
  */
 internal fun veraClosedInCredits(positionMs: Long, durationMs: Long, creditsAtSec: Double): Boolean {
     if (positionMs <= 0L || durationMs <= 0L || !(creditsAtSec > 0.0) || !creditsAtSec.isFinite()) return false
     val c = creditsAtSec * 1000.0
-    return c > durationMs * 0.5 && c <= durationMs - 5000.0 && positionMs > durationMs * 0.5 &&
+    return c > durationMs * VERA_CREDITS_FROM && c <= durationMs - 5000.0 && positionMs > durationMs * 0.5 &&
         positionMs >= c - minOf(10_000.0, durationMs * 0.02)
 }
 
@@ -120,14 +126,15 @@ internal fun veraUpNextCanShow(controlsVisible: Boolean, locked: Boolean, sheetO
 
 /**
  * Vera (REV 131): continuous fallback Up Next card window (ms before end) when credit times aren't known.
- * Smoothly scales from the countdown length on short clips (30 s–2 min) up to [cardMs] by 10 min.
+ * The countdown's length on short clips (30 s–2 min), a second more for each minute after that (19 s at 11 min), and quickly up to
+ * [cardMs] from 15 to 20 min: a cartoon's credits are shorter than the setting (`veraNextCardWindowSec`, PlayerControlsSpec.lean section 5).
  */
 internal fun veraUpNextCardWindowMs(durationMs: Long, cardMs: Long, countdownMs: Long): Long {
     if (durationMs < 30_000L || cardMs <= 0L) return 0L
     val durSec = durationMs / 1000.0
     val cardSec = cardMs / 1000.0
     val cdSec = (countdownMs / 1000.0).coerceAtLeast(0.0)
-    val winSec = minOf(cardSec, durSec / 3.0, cdSec + maxOf(0.0, (durSec - 120.0) / 12.0))
+    val winSec = minOf(cardSec, durSec / 3.0, cdSec + maxOf(0.0, (durSec - 120.0) / 60.0) + maxOf(0.0, (durSec - 900.0) / 8.0))
     return (winSec * 1000.0).toLong()
 }
 

@@ -26,16 +26,18 @@ test("closed as the credits start, or a few seconds before, is finished; well be
   assert.equal(veraFinished(2380000, dur, false, null, [2460, 2385]), true);
   assert.equal(veraFinished(2380000, dur, false, null, [0, 2385]), true);
   assert.equal(veraFinished(2380000, dur, false, null, [2460, 600]), false, "a first-half time is ignored");
+  assert.equal(veraFinished(680000, 1340000, false, null, 672), false, "two episodes in one file: the first one's credits aren't the end");
   // (90%: Stremio's own line, past which its core starts the episode over)
   assert.equal(veraFinished(dur * 0.9, dur, false, null, [0, 0]), true);
   assert.equal(veraFinished(dur * 0.9 - 1000, dur, false, null, [0, 0]), false);
   assert.equal(veraFinished(0, dur, false, null, [2460, 0]), false, "no place: never");
   assert.equal(veraFinished(dur, dur, true, "boom", [2460, 0]), false, "a failed stream never");
-  // (a short clip: the slack is at most 2% of it, and the close past half way)
-  assert.equal(veraFinished(100, 12000, false, null, [6.5, 0]), false, "a 12 s extra closed at once");
-  assert.equal(veraFinished(6400, 12000, false, null, [6.5, 0]), true, "within its 2% (0.24 s)");
-  assert.equal(veraFinished(6200, 12000, false, null, [6.5, 0]), false, "past its 2%");
-  assert.equal(veraFinished(6500, 12000, false, null, [6.5, 0]), true);
+  // (a short clip: the slack is at most 2% of it, and the close past half way; credits before 60% don't count)
+  assert.equal(veraFinished(100, 20000, false, null, [13, 0]), false, "a 20 s extra closed at once");
+  assert.equal(veraFinished(12700, 20000, false, null, [13, 0]), true, "within its 2% (0.4 s)");
+  assert.equal(veraFinished(12500, 20000, false, null, [13, 0]), false, "past its 2%");
+  assert.equal(veraFinished(13000, 20000, false, null, [13, 0]), true);
+  assert.equal(veraFinished(11500, 20000, false, null, [11, 0]), false, "credits at 55%");
 });
 
 test("the TV marks a finished close watched too; only the phone's title page follows it", () => {

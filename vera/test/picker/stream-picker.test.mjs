@@ -90,8 +90,9 @@ describe("vera/core/episodes.js: episode progression, timing, and same-file dete
   test("veraNextCardWindowSec and veraNextTriggerSec scale cleanly from 30s shorts to 60m dramas", () => {
     assert.equal(veraNextCardWindowSec(25, 50), 0);
     assert.equal(veraNextCardWindowSec(60, 50, 10), 10);
-    assert.equal(veraNextCardWindowSec(180, 50, 10), 15);
-    assert.equal(veraNextCardWindowSec(600, 50, 10), 50);
+    assert.equal(veraNextCardWindowSec(180, 50, 10), 11);
+    assert.equal(veraNextCardWindowSec(600, 50, 10), 18);
+    assert.equal(veraNextCardWindowSec(1200, 50, 10), 50);
 
     assert.equal(veraNextTriggerSec(20, 0), Infinity);
     assert.equal(veraNextTriggerSec(60, 0), 5);

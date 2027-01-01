@@ -289,6 +289,38 @@ def upNextAt (credits : Option Nat) (duration countdownSec window : Nat) : Optio
     | some c => some (min (c + 10000) (max c (duration - (countdownSec + 2) * 1000)))
     | none => if window = 0 then none else some (duration - window)
 
+/-- How long before the end the card comes when nobody knows where the credits are (`veraUpNextCardWindowMs`,
+    `veraNextCardWindowSec`, `upNextWindow`), in ms: the setting `card`, at most a third of the video, and in a short episode
+    the countdown and a second for each minute after the second. Past 15 minutes that grows fast, so 20 minutes have it all. -/
+def cardWindow (duration card countdown : Nat) : Nat :=
+  if duration < 30000 ∨ card = 0 then 0
+  else min (min card (duration / 3)) (countdown + (duration - 120000) / 60 + (duration - 900000) / 8)
+
+/-- What someone picked is never made longer. -/
+theorem window_keeps_to_the_setting (d card cd : Nat) : cardWindow d card cd ≤ card := by
+  unfold cardWindow; split <;> omega
+
+/-- A longer episode never has a shorter one: no step back at 2, 15 or 20 minutes. -/
+theorem window_grows_with_the_episode (d e card cd : Nat) (h : d ≤ e) : cardWindow d card cd ≤ cardWindow e card cd := by
+  unfold cardWindow; split <;> split <;> omega
+
+/-- From 20 minutes on the setting counts as it is (its longest is 60 s, the shortest countdown 5 s). -/
+theorem full_setting_from_twenty_minutes (d card cd : Nat) (h : 1200000 ≤ d) (hc : card ≤ 60000) (hcd : 5000 ≤ cd) :
+    cardWindow d card cd = card := by
+  unfold cardWindow; split <;> omega
+
+/-- An episode of 11 minutes: 19 s with the standard 50 s and a countdown of 10 s. It was 50, longer than most of their credits. -/
+theorem eleven_minutes : cardWindow 660000 50000 10000 = 19000 := by decide
+
+/-- A credits time counts from 60% of the video to 5 s before its end (`veraValidSegment`, `veraFinished`, `validPart`). -/
+def creditsCount (c duration : Nat) : Bool := decide (3 * duration < 5 * c) && decide (c + 5000 ≤ duration)
+
+/-- Two episodes in one file: the credits of the first one on its own (at most `part` long, with up to a fifth of it more in the
+    file, for a title card in between) never count as the file's. Half way let them through. -/
+theorem first_of_two_never_counts (c part duration : Nat) (hc : c ≤ part) (hd : 2 * part ≤ duration + part / 5) :
+    creditsCount c duration = false := by
+  unfold creditsCount; simp; omega
+
 /-- With credits times the card never comes before the credits, nor later than 10 s into them. -/
 theorem card_comes_in_the_credits (c duration countdown window a : Nat)
     (h : upNextAt (some c) duration countdown window = some a) : c ≤ a ∧ a ≤ c + 10000 := by
