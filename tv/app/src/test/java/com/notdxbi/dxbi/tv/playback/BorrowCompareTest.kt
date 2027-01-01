@@ -44,6 +44,12 @@ class BorrowCompareTest {
                             if (path == "gone") { out.write("HTTP/1.1 404 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return@runCatching }
                             fun piece(of: String) = of.split('-').let { (a, b) -> a.toInt()..minOf(b.toIntOrNull() ?: (bytes.size - 1), bytes.size - 1) }
                             val all = range.split(',').map(::piece)
+                            if (path == "short") { // (it says all of it comes, and breaks off halfway)
+                                val p = all[0]
+                                out.write("HTTP/1.1 206 P\r\nContent-Range: bytes ${p.first}-${p.last}/${bytes.size}\r\nContent-Length: ${p.count()}\r\nConnection: close\r\n\r\n".toByteArray() + bytes.sliceArray(p.first..p.first + p.count() / 2))
+                                out.flush()
+                                return@runCatching
+                            }
                             if (all.size == 1 || path == "single") {
                                 val p = all[0]
                                 out.write("HTTP/1.1 206 P\r\nContent-Range: bytes ${p.first}-${p.last}/${bytes.size}\r\nContent-Length: ${p.count()}\r\nConnection: close\r\n\r\n".toByteArray() + bytes.sliceArray(p))
@@ -186,11 +192,14 @@ class BorrowCompareTest {
 
     @Test fun oneThatWasFoundInOnePlaceOnlyIsLookedAtFurtherToo() = runBlocking<Unit> {
         val video = 1_800_000L
+        compare { _, _ -> BorrowFit.Unsure(1_000) }.let { c ->
+            val none = spare("a")
+            c.fit(none, video, 10_000)
+            assertFalse("nowhere: there's nothing to go on from", c.pieces(none, video, 0, 60_000, 10_000))
+        }
+        places = mapOf(900_000L to 1_000L)
         val c = compare { _, _ -> BorrowFit.Unsure(1_000) }
         val a = spare("a")
-        c.fit(a, video, 10_000)
-        assertFalse("nowhere: there's nothing to go on from", c.pieces(a, video, 0, 60_000, 10_000))
-        places = mapOf(900_000L to 1_000L)
         c.fit(a, video, 10_000)
         asks = { object : BorrowAsk {
             override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(null)
@@ -199,11 +208,236 @@ class BorrowCompareTest {
         assertFalse(c.pieces(a, video, 0, 60_000, 10_000))
         assertEquals("it still can't be told, and the viewer is asked", BorrowFit.Unsure(1_000), a.fit)
         assertTrue(kept.isEmpty())
+        // (asked once more, it begins again from that place)
         c.fit(a, video, 10_000)
         asks = { copy -> Cuts(copy, video) }
-        assertTrue(c.pieces(a, video, 0, 60_000, 10_000))
+        assertTrue(c.apart(a, video, 0, 60_000, 10_000))
         assertSame(BorrowFit.Moves, a.fit)
         assertTrue(kept.values.single().startsWith("cut:"))
+    }
+
+    /** What was got ready early goes on when they tap: the same two files aren't compared again */
+    @Test fun oneThatCouldntBeToldGoesOnFromWhatWasFound() = runBlocking<Unit> {
+        val video = 3_600_000L
+        var checks = 0
+        val c = compare { _, _ -> checks++; BorrowFit.Unsure(null) }
+        places = mapOf(360_000L to 2_500L)
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(2_500L.takeIf { kotlin.math.abs(it - aroundMs) < reachMs })
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        assertTrue(c.listen(a, video, 10_000))
+        // (a new look at the page's list, with a new link)
+        val b = spare("b")
+        assertEquals(BorrowFit.Unsure(null), c.fit(b, video, 10_000))
+        assertEquals(1, checks)
+        assertEquals("with what listening found", 2, c.found(b).size)
+        c.fit(spare("b", track = 1), video, 10_000)
+        assertEquals("another track is another sound", 2, checks)
+        // listened to in vain: then it's other places' turn
+        while (c.verdict(b, video, free = true) == null) assertTrue(c.listen(b, video, 10_000))
+        assertEquals(BorrowFit.Fits(2_500), c.fit(spare("d"), video, 10_000))
+    }
+
+    @Test fun listenedToInVainItsTriedElsewhere() = runBlocking<Unit> {
+        val video = 3_600_000L
+        val c = compare { _, _ -> BorrowFit.Unsure(null) }
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        val looked = HashSet<Long>()
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look { looked += placeMs; return BorrowFitRules.Look(null, heard = false) }
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        while (c.verdict(a, video, free = true) == null) assertTrue(c.listen(a, video, 10_000))
+        a.apart = true
+        val b = spare("b")
+        assertEquals(BorrowFit.Unsure(null), c.fit(b, video, 10_000))
+        assertFalse(b.apart)
+        assertNull("it goes on", c.verdict(b, video, free = true))
+        val before = HashSet(looked)
+        looked.clear()
+        assertTrue(c.listen(b, video, 10_000))
+        assertTrue("$looked", looked.isNotEmpty() && looked.none(before::contains))
+    }
+
+    @Test fun aConnectionThatBrokeBeforeAnythingWasFoundIsTriedAgain() {
+        var checks = 0
+        val c = compare { _, _ -> if (++checks == 1) throw IOException("cut off"); BorrowFit.Fits(0) }
+        assertEquals(BorrowFit.Unsure(null), c.ask(spare("a")))
+        assertEquals(BorrowFit.Fits(0), c.ask(spare("a")))
+    }
+
+    /** The first look broke off, listening got somewhere, and then they tap */
+    @Test fun whatListeningFoundAfterABrokenConnectionIsKept() = runBlocking<Unit> {
+        val video = 3_600_000L
+        var checks = 0
+        val c = compare { _, _ -> checks++; throw IOException("cut off") }
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(2_500L.takeIf { kotlin.math.abs(it - aroundMs) < reachMs })
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        assertTrue(c.listen(a, video, 10_000))
+        val b = spare("b")
+        c.fit(b, video, 10_000)
+        assertEquals(1, checks)
+        assertEquals(1, c.found(b).size)
+    }
+
+    /** `one_part_is_never_pieces`: two episodes share an opening, and the credits. However often that's heard, it's another episode. */
+    @Test fun aSharedOpeningIsNeverInPieces() = runBlocking<Unit> {
+        val video = 600_000L
+        for (credits in listOf(false, true)) {
+            val c = compare { _, _ -> BorrowFit.Unsure(0) }
+            places = mapOf(60_000L to 0L)
+            val a = spare("a")
+            c.fit(a, video, 10_000)
+            asks = { object : BorrowAsk {
+                override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) =
+                    BorrowFitRules.Look((if (placeMs + longMs < 130_000) 0L else if (credits && placeMs > 520_000) 3_000L else null)?.takeIf { kotlin.math.abs(it - aroundMs) < reachMs })
+                override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+            } }
+            while (c.verdict(a, video, free = true) == null) assertTrue(c.listen(a, video, 10_000))
+            assertTrue("${a.fit}", a.fit is BorrowFit.Unsure)
+            assertTrue("it was heard often enough to be taken for it", c.found(a).size >= 3)
+            assertFalse(c.apart(a, video, 0, 60_000, 10_000))
+            assertTrue("${a.fit}", a.fit is BorrowFit.Unsure && a.pieces == null)
+            assertTrue(kept.isEmpty())
+        }
+    }
+
+    /** A dub takes 15 seconds a place, also when the video's file was closed since and has to be opened again */
+    @Test fun aDubIsComparedAsLongAfterABreak() = runBlocking<Unit> {
+        val video = 3_600_000L
+        val c = BorrowCompare(
+            object : BorrowProof {
+                override fun hears(format: Format) = true
+                override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, found: (Long) -> Unit): BorrowFit = BorrowFit.Unsure(null)
+                override fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk = asks(copy)
+            },
+            at("film"), BorrowLimits(), "jpn",
+            link = { copy, size -> BorrowLink(OkHttpClient.Builder(), copy.url, "test", VeraMediaGuard(JSONObject()), {}, { BorrowPace { 0 } }, size) },
+            // (the copy has nothing but the dub)
+            spoken = { f, plays -> BorrowSpoken(if (file.sounds.any { it === f }) "spa" else "jpn", null, plays) }, allowed = { true }, inOneGo = { true }, saved = { null }, save = { _, _ -> },
+        )
+        val longs = HashSet<Long>()
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look { longs += longMs; return BorrowFitRules.Look(if (placeMs < video / 2) 0L else 2_000L) }
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        repeat(2) { c.listen(a, video, 10_000) }
+        val dub = longs.single()
+        c.done()
+        val b = spare("b")
+        c.fit(b, video, 10_000)
+        c.apart(b, video, 0, 60_000, 10_000)
+        assertEquals(setOf(dub), longs)
+        assertEquals("the test has to be about a dub", BorrowFitRules.DUB_MS, dub)
+    }
+
+    /** They tapped while the last place was listened to: what that says is there at once */
+    @Test fun theLastPlaceIsntForgottenByATap() = runBlocking<Unit> {
+        val video = 3_600_000L
+        val c = compare { _, _ -> BorrowFit.Unsure(null) }
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(2_500L.takeIf { kotlin.math.abs(it - aroundMs) < reachMs })
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        while (a.listen?.verdict(true) == null) assertTrue(c.listen(a, video, 10_000))
+        assertTrue("nobody was told", a.fit is BorrowFit.Unsure)
+        assertEquals(BorrowFit.Fits(2_500), c.fit(spare("b"), video, 10_000))
+        assertTrue(kept.values.single().startsWith("fits:2500"))
+    }
+
+    /** Three places on one line aren't enough for another speed (`slope_needs_four`), also when the fourth look broke off and they tap again */
+    @Test fun aSpeedThatWasntCheckedIsntTakenForAFit() = runBlocking<Unit> {
+        val video = 1_800_000L
+        val c = compare { _, _ -> BorrowFit.Moves }
+        places = mapOf(180_000L to 180L, 900_000L to 900L, 1_530_000L to 1_530L)
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look = throw IOException("cut off")
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        assertFalse(c.pieces(a, video, 0, 60_000, 10_000))
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(null)
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        val b = spare("b")
+        c.fit(b, video, 10_000)
+        assertFalse(c.pieces(b, video, 0, 60_000, 10_000))
+        assertEquals("no speed is kept", listOf("cut"), kept.values.toList())
+    }
+
+    /** One that moves has no answer that's kept until it's known how: the next tap has what was found */
+    @Test fun oneThatMovesGoesOnToo() = runBlocking<Unit> {
+        val video = 1_800_000L
+        var checks = 0
+        val c = compare { _, _ -> checks++; BorrowFit.Moves }
+        places = mapOf(180_000L to 0L, 900_000L to 1_000L)
+        c.fit(spare("a"), video, 10_000)
+        val b = spare("b")
+        assertSame(BorrowFit.Moves, c.fit(b, video, 10_000))
+        assertEquals(1, checks)
+        asks = { copy -> Cuts(copy, video) }
+        assertTrue(c.pieces(b, video, 0, 60_000, 10_000))
+    }
+
+    /** What broke off halfway took its data too, and it's asked for again */
+    @Test fun whatArrivedCountsAlsoWhenTheRestDidnt() {
+        val link = BorrowLink(OkHttpClient.Builder(), at("short").url, "test", VeraMediaGuard(JSONObject()), {}, { BorrowPace { 0 } }, bytes.size.toLong())
+        val reads = thread { runCatching { link.read(0, 100_000) } }
+        val end = System.nanoTime() + 5_000_000_000
+        while (link.byteCount < 50_000 && System.nanoTime() < end) Thread.sleep(5)
+        link.close()
+        reads.join(5_000)
+        assertTrue("${link.byteCount}", link.byteCount >= 50_000)
+    }
+
+    /** `takes_so_much_at_most` */
+    @Test fun whatNobodyAskedForReadsSoMuchAtMost() = runBlocking<Unit> {
+        var read = 0
+        val c = compare { copy, stop -> while (!stop()) { copy.bytes.read(0, 1_000); read++ }; throw BorrowStopped() }
+        // (finding out what the video has comes first)
+        c.most = 300_000
+        assertFalse(c.spent)
+        assertEquals(BorrowFit.Unsure(null), c.fit(spare("a"), file.durationMs, 10_000))
+        assertTrue("${c.bytes}", c.spent && c.bytes in 300_000..302_000 && read > 1)
+        assertTrue("no answer", kept.isEmpty())
+        // they picked it: then there's no such limit
+        c.most = Long.MAX_VALUE
+        assertFalse(c.spent)
+    }
+
+    @Test fun oneThatIsListenedToIsFoundToBeInPieces() = runBlocking<Unit> {
+        val video = 1_800_000L
+        val c = compare { _, _ -> BorrowFit.Unsure(null) }
+        places = mapOf(180_000L to 0L)
+        val a = spare("a")
+        c.fit(a, video, 10_000)
+        asks = { copy -> Cuts(copy, video) }
+        assertTrue(c.apart(a, video, 0, 60_000, 10_000))
+        assertTrue(a.apart && a.fit === BorrowFit.Moves)
+        assertTrue(kept.values.single().startsWith("cut:"))
+        // one that isn't: it was asked, and listening goes on
+        val b = spare("b", track = 1)
+        c.fit(b, video, 10_000)
+        asks = { object : BorrowAsk {
+            override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long) = BorrowFitRules.Look(null)
+            override fun cut(fromMs: Long, toMs: Long, leftMs: Long, rightMs: Long): LongRange? = null
+        } }
+        assertFalse(c.apart(b, video, 0, 60_000, 10_000))
+        assertTrue(b.apart && b.fit is BorrowFit.Unsure)
     }
 
     @Test fun theViewersYesIsKept() {

@@ -88,6 +88,18 @@ class BorrowListenTest {
     }
 
     /** `never_another` */
+    /** `one_shift_doesnt_wait`, `not_given_up_untried`, `only_once`, `nothing_to_go_on_from` */
+    @Test fun itsOnlyAskedForPiecesWhenTwoPlacesDisagreeOrNothingElseIsLeft() {
+        fun asks(vararg found: Long, tried: Boolean = false, ended: Boolean = false) =
+            BorrowListen.asksPieces(found.withIndex().associate { (i, off) -> i * 60_000L to off }, tried, ended)
+        assertFalse(asks(12_900) || asks(12_900, 12_950, 12_880))
+        assertTrue(asks(12_900, 13_100) && asks(12_900, ended = true))
+        assertFalse(asks(12_900, 13_100, tried = true) || asks(12_900, tried = true, ended = true))
+        assertFalse(asks() || asks(ended = true))
+        val (_, listen) = run(Copy({ 700 }), found = mapOf(360_000L to 700L))
+        assertTrue(listen.found().size > 1 && listen.found().values.all { it == 700L })
+    }
+
     @Test fun whatWasFoundToBeSomethingElseIsntOffered() {
         assertEquals(0, BorrowListen.offers(listOf(BorrowFit.Unsure(0), BorrowFit.Unsure(5))))
         assertEquals("the first is another episode", 1, BorrowListen.offers(listOf(BorrowFit.Another, BorrowFit.Unsure(5))))

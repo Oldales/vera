@@ -5,7 +5,7 @@ import android.content.Context
 /**
  * Vera: what the phone player remembers, per profile. For each series or film: subtitles on or off
  * (and their language), the audio language (and whether it comes from another copy) and the speed.
- * Everywhere: the subtitle size, Auto-sync, the sound mode and the picture's fit and zoom. Subtitle
+ * Everywhere: the audio language picked last, the subtitle size, Auto-sync, the sound mode and the picture's fit and zoom. Subtitle
  * timing and the stream aren't kept: they belong to one file (a borrowed sound's is, with the file it's for). The series page's episode filter and
  * order are kept here too, per series. Kept on this phone.
  */
@@ -24,6 +24,10 @@ class VeraPlayerPrefs(context: Context, viewer: String, title: String) {
     var audioLanguage: String?
         get() = get(forTitle + "audio")
         set(v) = put(forTitle + "audio", v)
+    /** The one they picked last, whatever they watched: only for what's got ready early ([BorrowMixRules.which]). It never chooses what plays. */
+    var lastAudio: String?
+        get() = get(everywhere + "lastAudio")
+        set(v) = put(everywhere + "lastAudio", v)
     /** The language whose sound comes from another copy (BorrowedAudio.kt): its name, code and region */
     var borrowed: String?
         get() = get(forTitle + "borrowed")

@@ -19,7 +19,11 @@ interface BorrowAsk {
  * is first ([step]). What isn't known isn't guessed: the video's own sound is heard there. A prototype on 17 real copies and some 200
  * made-up cuts set the numbers (`tv/README.md`): don't tune them on one.
  */
-class BorrowPieces(private val videoMs: Long, private val pieceMs: Long, found: Map<Long, Long> = emptyMap(), fits: Boolean = false) {
+class BorrowPieces(
+    private val videoMs: Long, private val pieceMs: Long, found: Map<Long, Long> = emptyMap(), fits: Boolean = false,
+    /** Listening found these, and they can all be in one part of the video: an opening that two episodes share (`one_part_is_never_pieces`) */
+    private val wary: Boolean = false,
+) {
     private sealed interface Between {
         data object Same : Between
         data object Unknown : Between
@@ -81,7 +85,7 @@ class BorrowPieces(private val videoMs: Long, private val pieceMs: Long, found: 
                 break
             }
         }
-        if (at.size < 3) return false
+        if (at.size < 3 || !covers()) return false
         if (level(at.values)) return true
         for (k in SLOPES) if (leans(k)) return true
         // (each of them alone could be anything)
@@ -89,8 +93,11 @@ class BorrowPieces(private val videoMs: Long, private val pieceMs: Long, found: 
             at.remove(place)
             take(place, off)
         }
-        at.size >= 2
+        at.size >= 2 && covers()
     }
+
+    /** Found near the start, in the middle and near the end, as [BorrowListen] asks for. [BorrowFitRules.check] looks in each of them to begin with. */
+    private fun covers() = !wary || at.keys.mapTo(HashSet()) { BorrowListen.third(it, videoMs) }.size == 3
 
     private fun level(of: Collection<Long>) = of.max() - of.min() <= NEAR_MS
 
@@ -98,19 +105,24 @@ class BorrowPieces(private val videoMs: Long, private val pieceMs: Long, found: 
         val flat = at.mapValues { (place, off) -> off - k * place / 1000 }
         if (!level(flat.values)) return false
         val had = TreeMap(at)
-        at.clear(); at += flat; slope = k
-        val around = flat.values.sorted()[flat.size / 2]
-        for (share in doubleArrayOf(.3, .7)) {
-            val place = (videoMs * share).toLong()
-            for (on in longArrayOf(0, BorrowFitRules.ON_MS)) {
-                at[place + on] = at(place + on, BorrowFitRules.NARROW_MS, around) ?: continue
-                break
+        var sure = false
+        try {
+            at.clear(); at += flat; slope = k
+            val around = flat.values.sorted()[flat.size / 2]
+            for (share in doubleArrayOf(.3, .7)) {
+                val place = (videoMs * share).toLong()
+                for (on in longArrayOf(0, BorrowFitRules.ON_MS)) {
+                    at[place + on] = at(place + on, BorrowFitRules.NARROW_MS, around) ?: continue
+                    break
+                }
             }
+            // (`slope_needs_four`)
+            sure = at.size >= SLOPE_PLACES && level(at.values)
+        } finally {
+            // (a look can be cut short: another try must not take the levelled places for what was found)
+            if (!sure) { at.clear(); at += had; slope = 0 }
         }
-        // (`slope_needs_four`)
-        if (at.size >= SLOPE_PLACES && level(at.values)) return true
-        at.clear(); at += had; slope = 0
-        return false
+        return sure
     }
 
     /** What's known, for other threads: whoever looks on changes the rest meanwhile */

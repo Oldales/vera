@@ -312,6 +312,137 @@ def goesOn (freeLine asked : Bool) : Bool := freeLine || asked
 theorem stops_on_mobile_data : goesOn false false = false := rfl
 theorem never_taken_from_who_asked (freeLine : Bool) : goesOn freeLine true = true := by cases freeLine <;> rfl
 
+/-! ### When the early look can't tell
+
+  Then it goes on listening, as after a pick (`BorrowSyncSpec.lean` section 6), and loads the copy that turns out to fit. Nobody asked, so
+  there is a limit to the data it takes, nothing of it is heard or said, and a pick takes over what is known by then. -/
+
+inductive Stage | looking | listening | loading | ready | over
+  deriving DecidableEq
+
+structure Ahead where
+  stage : Stage := .looking
+  places : Nat := 0        -- of the copy that were compared, kept for the pick
+  spent : Nat := 0         -- bytes read for it
+  heard : Bool := false    -- the other sound is on
+  said : Bool := false     -- the menu or a message says something of it
+  deriving DecidableEq
+
+/-- The line and the viewer, at each step. `asked`: they picked that language by now. -/
+structure World where
+  freeLine : Bool
+  allowed : Bool
+  asked : Bool
+
+def mostEarly : Nat := 300 * 1024 * 1024
+
+def worksOn (w : World) (spent : Nat) : Bool := w.freeLine && w.allowed && !w.asked && decide (spent < mostEarly)
+
+theorem not_on_counted_data (w : World) (n : Nat) (h : w.freeLine = false) : worksOn w n = false := by simp [worksOn, h]
+theorem not_for_another_viewer (w : World) (n : Nat) (h : w.allowed = false) : worksOn w n = false := by simp [worksOn, h]
+theorem makes_way_for_the_pick (w : World) (n : Nat) (h : w.asked = true) : worksOn w n = false := by simp [worksOn, h]
+theorem not_past_the_limit (w : World) (n : Nat) (h : mostEarly ≤ n) : worksOn w n = false := by simp [worksOn]; omega
+
+/-- What one step finds: a piece of a file was read, one more place was compared, the copy fits, its sound is there, or there's nothing more to find. -/
+inductive Found | bytes (n : Nat) | place | fits | loaded | nothing
+
+def work (a : Ahead) (e : World × Found) : Ahead :=
+  if a.stage = .ready ∨ a.stage = .over then a
+  else if !worksOn e.1 a.spent then { a with stage := .over }
+  else match e.2 with
+    | .bytes n => { a with spent := a.spent + n }
+    | .place => { a with stage := .listening, places := a.places + 1 }
+    | .fits => { a with stage := .loading }
+    | .loaded => { a with stage := if a.stage = .loading then .ready else a.stage }
+    | .nothing => { a with stage := .over }
+
+theorem work_is_silent (a : Ahead) (e : World × Found) : (work a e).heard = a.heard ∧ (work a e).said = a.said := by
+  unfold work; split
+  · exact ⟨rfl, rfl⟩
+  · split
+    · exact ⟨rfl, rfl⟩
+    · split <;> exact ⟨rfl, rfl⟩
+
+/-- Whatever it finds, nothing is heard and nothing is said before the viewer picks it. -/
+theorem nobody_notices (es : List (World × Found)) : ∀ a : Ahead, a.heard = false → a.said = false →
+    (es.foldl work a).heard = false ∧ (es.foldl work a).said = false := by
+  induction es with
+  | nil => intro a h s; exact ⟨h, s⟩
+  | cons e rest ih =>
+    intro a h s
+    have := work_is_silent a e
+    exact ih _ (this.1.trans h) (this.2.trans s)
+
+/-- It stops within a piece of the limit: that's looked at before each one is asked for, and as it comes in. -/
+theorem takes_so_much_at_most (most : Nat) (es : List (World × Found)) (hp : ∀ e ∈ es, ∀ n, e.2 = .bytes n → n ≤ most) :
+    ∀ a : Ahead, a.spent ≤ mostEarly + most → (es.foldl work a).spent ≤ mostEarly + most := by
+  induction es with
+  | nil => intro a h; exact h
+  | cons e rest ih =>
+    intro a h
+    refine ih (fun x hx => hp x (by simp [hx])) _ ?_
+    unfold work; split
+    · exact h
+    · split
+      · exact h
+      · rename_i hw
+        have hs : a.spent < mostEarly := by
+          simp only [worksOn, Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true, decide_eq_true_eq] at hw; exact hw.2
+        split
+        · rename_i n hn
+          have := hp e (by simp) n hn
+          simp only; omega
+        all_goals exact h
+
+/-- On data that's counted it takes nothing more, whatever else happens. -/
+theorem counted_data_is_left_alone (a : Ahead) (w : World) (f : Found) (h : w.freeLine = false) : (work a (w, f)).spent = a.spent := by
+  unfold work; split
+  · rfl
+  · simp [worksOn, h]
+
+theorem places_are_kept (a : Ahead) (e : World × Found) : a.places ≤ (work a e).places := by
+  unfold work; split
+  · exact Nat.le_refl _
+  · split
+    · exact Nat.le_refl _
+    · split <;> simp
+
+/-- What a pick does with it: what's ready is heard at once, and else the listening goes on from the places there are. -/
+inductive Pick | plays | listensFrom (places : Nat)
+  deriving DecidableEq
+
+def pickTakes (a : Ahead) : Pick := if a.stage = .ready then .plays else .listensFrom a.places
+
+/-- How many places are still to be compared after the pick, of those the copy needs -/
+def leftAfter (need : Nat) : Pick → Nat
+  | .plays => 0
+  | .listensFrom n => need - n
+
+/-- A pick never has more to do for the early work, wherever that was. This counts places: what it waits for is the one copy that's being compared, as
+  `makes_way_for_the_pick` ends the early work before the next one. -/
+theorem never_slower (need : Nat) (es : List (World × Found)) : ∀ a : Ahead,
+    leftAfter need (pickTakes (es.foldl work a)) ≤ leftAfter need (.listensFrom a.places) := by
+  induction es with
+  | nil => intro a; by_cases h : a.stage = .ready <;> simp [pickTakes, leftAfter, h]
+  | cons e rest ih =>
+    intro a
+    have h := ih (work a e)
+    have := places_are_kept a e
+    simp only [leftAfter, List.foldl_cons] at h ⊢; omega
+
+/-! What the viewer picked last, for any title, comes right after this title's own pick. It only says what's got ready. -/
+
+def wantedOnes (title last : Option Nat) (settings : List Nat) : List Nat := title.toList ++ last.toList ++ settings
+
+theorem this_title_goes_first (t : Nat) (last : Option Nat) (settings others : List Nat) (h : t ∈ others) :
+    which (wantedOnes (some t) last settings) others = some t := by
+  simp [which, wantedOnes, h]
+
+theorem then_the_last_pick (l : Nat) (settings others : List Nat) (h : l ∈ others) : which (wantedOnes none (some l) settings) others = some l := by
+  simp [which, wantedOnes, h]
+
+theorem nothing_picked_changes_nothing (settings : List Nat) : wantedOnes none none settings = settings := rfl
+
 /-! ## 8. A hole in the other copy
 
   What's decoded is one stretch without a gap, `start` to `stop`; the mixer is at `need`. A short hole is silence with soft edges, so

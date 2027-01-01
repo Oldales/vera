@@ -264,10 +264,10 @@ class BorrowLink(
         val most = pieces.sumOf { it.length.toLong() } + pieces.size * 1024L + 64 * 1024
         if (body.contentLength() > most) throw BorrowRefused("the link sent more than it was asked for")
         val all = (if (body.contentLength() >= 0) exactly(body.source(), body.contentLength().toInt()) else body.source().let { source ->
-            source.request(most + 1)
+            try { source.request(most + 1) } finally { received.addAndGet(source.buffer.size) }
             if (source.buffer.size > most) throw BorrowRefused("the link sent more than it was asked for")
             source.readByteArray()
-        }).also { received.addAndGet(it.size.toLong()) }
+        })
         val parts = if (type?.type == "multipart") parts(all, type.parameter("boundary") ?: throw BorrowRefused("no boundary"))
             else listOf((range(answer.header("Content-Range")) ?: throw BorrowRefused("no Content-Range")) to (0 to all.size))
         return pieces.map { piece ->
@@ -290,6 +290,8 @@ class BorrowLink(
         while (at < length) {
             val n = source.read(all, at, length - at)
             if (n < 0) throw IOException("the link's answer was cut off")
+            // (counted as it comes: one that breaks off and is asked for again took its data too)
+            received.addAndGet(n.toLong())
             at += n
         }
         return all

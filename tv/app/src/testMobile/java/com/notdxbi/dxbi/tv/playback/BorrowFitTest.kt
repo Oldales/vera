@@ -238,7 +238,11 @@ class BorrowFitTest {
         assertEquals(BorrowFit.Unsure(null), fit(film, Sound(FloatArray(shared.size), listOf("en"))))
         val quiet = Sound(FloatArray(shared.size), listOf("en"))
         val copy = Sound(shared, listOf("en"))
-        assertEquals(BorrowFit.Unsure(null), fit(quiet, copy))
+        // (both are read at once, so the first copy is asked for it: the next one isn't)
+        val heard = HashMap<Pair<Long, Long>, FloatArray?>()
+        fun with(copy: Sound) = prover.check(BorrowEnd(quiet, 0, Budget(Long.MAX_VALUE), heard = heard), BorrowEnd(copy, 0, Budget(Long.MAX_VALUE)), true, { false }, HashMap()) {}
+        assertEquals(BorrowFit.Unsure(null), with(Sound(shared, listOf("en"))))
+        assertEquals(BorrowFit.Unsure(null), with(copy))
         assertEquals("nothing to compare it with, so it isn't asked for", 0, copy.reads)
     }
 
@@ -250,6 +254,16 @@ class BorrowFitTest {
         val once = film.reads
         with(Sound(later(0.4), listOf("en")))
         assertEquals(once, film.reads)
+        // listening on and looking for pieces know those places too, and a wide look has the narrow one's
+        val ask = prover.ask(BorrowEnd(film, 0, Budget(Long.MAX_VALUE), heard = heard), BorrowEnd(Sound(later(0.4), listOf("en")), 0, Budget(Long.MAX_VALUE)), { false })
+        val (place, long) = heard.keys.first()
+        assertEquals(400.0, ask.look(place, long, BorrowFitRules.NARROW_MS, 0).offMs!!.toDouble(), 6.0)
+        assertEquals(once, film.reads)
+        ask.look(place + 7_000, long, BorrowFitRules.NARROW_MS, 9_000)
+        val more = film.reads
+        assertTrue(more > once)
+        assertEquals(400.0, ask.look(place + 7_000, long, BorrowFitRules.WIDE_MS, 0).offMs!!.toDouble(), 6.0)
+        assertEquals(more, film.reads)
     }
 
     @Test fun itStopsForWhatPlaysAndWhenItsTold() {

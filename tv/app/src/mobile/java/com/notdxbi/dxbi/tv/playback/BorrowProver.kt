@@ -24,11 +24,8 @@ internal class BorrowProver(private val decoder: (Format) -> MixDecoder = ::Ffmp
         val theirs = Reading(copy)
         var told = false
         return BorrowFitRules.check(film.file.durationMs, copy.file.durationMs, both, hits) { place, reach, around ->
-            val a = film.heard.getOrPut(place to piece) { mine.hear(place, piece, stop) }
-            // (nothing to compare: the copy isn't asked for it)
-            if (a == null || !BorrowSyncMatch.speaks(a)) return@check BorrowFitRules.Look(null, heard = false)
-            val b = theirs.hear(place + around - reach, piece + 2 * reach, stop)
-            if (b == null || !BorrowSyncMatch.speaks(b)) return@check BorrowFitRules.Look(null, heard = false)
+            val (a, b) = both(film.heard, place to piece, { mine.hear(place, piece, stop) }) { theirs.hear(place + around - reach, piece + 2 * reach, stop) }
+                ?: return@check NOTHING
             val look = BorrowSyncMatch.look(a, b, reach, reach)
             val off = look.hit?.let { around + it.offMs.roundToLong() }
             if (off != null && !told) { told = true; found(off) }
@@ -39,6 +36,8 @@ internal class BorrowProver(private val decoder: (Format) -> MixDecoder = ::Ffmp
     override fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk = object : BorrowAsk {
         private val mine = Reading(film)
         private val theirs = Reading(copy)
+        /** The place looked at last: a wide look often follows a narrow one. Only that one, as there can be dozens. */
+        private var last = HashMap<Pair<Long, Long>, FloatArray?>()
 
         override fun look(placeMs: Long, longMs: Long, reachMs: Long, aroundMs: Long): BorrowFitRules.Look {
             // (a wide look near the beginning or the end of the copy goes as far as that)
@@ -47,8 +46,9 @@ internal class BorrowProver(private val decoder: (Format) -> MixDecoder = ::Ffmp
             val before = placeMs + aroundMs - from
             val reach = minOf(before, to - longMs - placeMs - aroundMs)
             if (reach < BorrowFitRules.LEAST_MS) return NOTHING
-            val (a, b) = atOnce({ mine.hear(placeMs, longMs, stop) }) { theirs.hear(placeMs + aroundMs - reach, longMs + 2 * reach, stop) }
-            if (a == null || b == null || !BorrowSyncMatch.speaks(a) || !BorrowSyncMatch.speaks(b)) return NOTHING
+            val key = placeMs to longMs
+            if (key !in last) last = HashMap<Pair<Long, Long>, FloatArray?>().also { if (key in film.heard) it[key] = film.heard[key] }
+            val (a, b) = both(last, key, { mine.hear(placeMs, longMs, stop) }) { theirs.hear(placeMs + aroundMs - reach, longMs + 2 * reach, stop) } ?: return NOTHING
             return BorrowFitRules.Look(BorrowSyncMatch.look(a, b, reach, reach).hit?.let { aroundMs + it.offMs.roundToLong() })
         }
 
@@ -64,6 +64,15 @@ internal class BorrowProver(private val decoder: (Format) -> MixDecoder = ::Ffmp
             }
             return BorrowSyncMatch.cut(a, part(leftMs), part(rightMs), maxOf(0, leftMs - rightMs))?.let { fromMs + it.first..fromMs + it.last }
         }
+    }
+
+    /** A place of the video and the copy's part for it, read at once; null: one of them says nothing there. The video's is kept in [heard]: once that says nothing
+     *  the copy isn't asked for it. */
+    private fun both(heard: HashMap<Pair<Long, Long>, FloatArray?>, key: Pair<Long, Long>, mine: () -> FloatArray?, theirs: () -> FloatArray?): Pair<FloatArray, FloatArray>? {
+        fun says(a: FloatArray?) = a?.takeIf(BorrowSyncMatch::speaks)
+        if (key in heard) return says(heard[key])?.let { a -> says(theirs())?.let { a to it } }
+        val (a, b) = atOnce({ mine().also { heard[key] = it } }, theirs)
+        return says(a)?.let { one -> says(b)?.let { one to it } }
     }
 
     /** Both files take their time to answer. Neither is still being read when this is through. */
