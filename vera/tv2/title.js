@@ -724,7 +724,11 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       },
 
       topAction(act, anchor) {
-        if (act === "play") return this.play(null, anchor);
+        if (act === "play") {
+          if (!this.model || !this.model.coming) return this.play(null, anchor);
+          T.toast("Not out yet. Anything found already is under Streams.");
+          return true;
+        }
         if (act === "mylist") return this.toggleList();
         if (act === "streams") return this.streamsWindow(this.model.series ? this.model.resume.video : null, anchor);
         if (act === "watched") return this.toggleWatched();

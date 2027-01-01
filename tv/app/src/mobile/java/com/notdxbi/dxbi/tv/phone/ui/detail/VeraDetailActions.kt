@@ -98,12 +98,18 @@ internal fun VeraDetailPlayActionRow(
     onRestart: () -> Unit,
     combined: Boolean = VeraLook.combinedRating.value,
     restartAccent: Boolean = VeraLook.restartAccent.value,
+    /** "Coming Jan 9": it isn't out, and that takes Play's place */
+    coming: String? = null,
 ) {
     Row(
         Modifier.padding(pad).padding(start = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, end = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, top = topPad),
         horizontalArrangement = Arrangement.spacedBy(VeraSpace.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (coming != null) {
+            ComingPill(coming, Modifier.weight(1f))
+            return@Row
+        }
         RatedPlayButton(rating, Modifier.weight(1f), effectivePlayLabel, ready, playBusy,
             isResuming, effectiveResumeProgress, playLabelAlpha, onPlay, combined = combined)
         if (isResuming) {
@@ -452,6 +458,28 @@ internal fun VeraCastMember(p: VeraPerson, onClick: () -> Unit) {
         Text(p.name, color = Dx.Text, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         p.character?.let {
             Text(it, color = Dx.Muted, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Where Play would be, for a title that isn't out: its size, in a quiet colour, and nothing to tap */
+@Composable
+private fun ComingPill(words: String, modifier: Modifier) {
+    Box(modifier.height(48.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 38.dp).clip(CircleShape).background(VeraTokens.Surface3)
+                .border(1.dp, VeraTokens.Divider, CircleShape)
+                .padding(horizontal = VeraSpace.lg, vertical = VeraSpace.sm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                words,
+                color = VeraTokens.TextSecondary,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

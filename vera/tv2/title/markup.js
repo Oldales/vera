@@ -41,7 +41,8 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
         ${m.summary ? `<p class="vt-desc">${esc(m.summary)}</p>` : ""}
         ${m.credit.names.length ? `<div class="vt-credit">${esc(m.credit.label)} <b>${esc(m.credit.names.join(", "))}</b></div>` : ""}
         <div class="vt-actions">
-          <div class="vt-f vt-play" tabindex="-1" role="button" data-k="top:0" data-act="play">${ICON.play}<span>${esc(r.text)}</span>${r.sub ? `<span class="sm">· ${esc(r.sub)}</span>` : ""}</div>
+          ${m.coming ? `<div class="vt-f vt-play vt-soon" tabindex="-1" role="button" aria-disabled="true" data-k="top:0" data-act="play"><span>${esc(m.coming)}</span></div>`
+    : `<div class="vt-f vt-play" tabindex="-1" role="button" data-k="top:0" data-act="play">${ICON.play}<span>${esc(r.text)}</span>${r.sub ? `<span class="sm">· ${esc(r.sub)}</span>` : ""}</div>`}
           ${topButtons(m).map((b, i) => `<div class="vt-f vt-rnd" tabindex="-1" role="button" data-k="top:${i + 1}" data-act="${b.act}"><span class="c">${b.icon}</span><span class="l">${esc(b.label)}</span></div>`).join("")}
         </div>
       </section>`;

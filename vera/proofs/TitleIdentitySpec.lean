@@ -20,6 +20,11 @@ this file and `VeraAnimeRulesTest` checks the recorded answers.
   With none, the first answer stands, and others count when they are the same.
   "None" is only known once every addon has answered or failed, so a translated
   answer waits for that, and a direct one is the page at once.
+* One addon that hangs made that wait 15 seconds. ARM, a public list of anime ids,
+  says which numbers belong to the id asked for. A translated answer that agrees
+  with it in an anime database, and differs in none, is **listed**: it needn't wait,
+  and with no direct answer it goes before the others. ARM silent changes nothing.
+  Agreeing on the number that was asked for is no proof: a wrong answer repeats it.
 -/
 
 namespace TitleIdentity
@@ -110,6 +115,82 @@ theorem usable_nonempty (l : List Answer) (h : l ≠ []) : usable l ≠ [] := by
 
 /-! Databases in the cases: 0 IMDb, 1 Kitsu, 2 MyAnimeList. -/
 
+/-- ARM's answer: the database the id asked for is in, and the numbers. -/
+structure Known where
+  asked : Nat
+  ids : List (Nat × Nat)
+
+def listed (k : Known) (a : Answer) : Bool :=
+  (a.ids.any fun p => p.1 != k.asked && k.ids.contains p) && !clash ⟨false, k.ids⟩ a
+
+/-- The answers the page may use when ARM said `known` (its anime databases only). -/
+def usableBy (known : Option Known) (l : List Answer) : List Answer :=
+  match known with
+  | none => usable l
+  | some k =>
+    if l.any (·.direct) then usable l
+    else match l.find? (listed k) with
+      | some c => l.filter fun a => listed k a || same c a
+      | none => usable l
+
+/-- An answer that needn't wait for the other addons. -/
+def sure (known : Option Known) (a : Answer) : Bool :=
+  a.direct || (match known with | some k => listed k a | none => false)
+
+theorem silent_list_changes_nothing (l : List Answer) : usableBy none l = usable l := rfl
+
+/-- A direct answer still decides, whatever the list says. -/
+theorem direct_still_decides (k : Known) (l : List Answer) (h : l.any (·.direct) = true) :
+    usableBy (some k) l = usable l := by
+  simp [usableBy, h]
+
+/-- A translated answer that differs from the list never shows without waiting. -/
+theorem clashing_never_sure (k : Known) (a : Answer) (ht : a.direct = false)
+    (hc : clash ⟨false, k.ids⟩ a = true) :
+    sure (some k) a = false := by
+  simp [sure, listed, ht, hc]
+
+/-- Nor does one that only repeats the number that was asked for. -/
+theorem echo_never_sure (k : Known) (a : Answer) (ht : a.direct = false)
+    (he : ∀ p ∈ a.ids, k.ids.contains p = true → p.1 = k.asked) : sure (some k) a = false := by
+  have : (a.ids.any fun p => p.1 != k.asked && k.ids.contains p) = false := by
+    rw [List.any_eq_false]
+    intro p hp
+    cases hc : k.ids.contains p with
+    | true => simp [he p hp hc]
+    | false => simp only [Bool.and_false, Bool.false_eq_true, not_false_eq_true]
+  simp only [sure, listed, ht, this, Bool.false_and, Bool.or_false]
+
+/-- What showed without waiting stays usable, as long as no direct answer comes. -/
+theorem listed_stays (k : Known) (a : Answer) (l : List Answer) (h : a ∈ l) (hl : listed k a = true)
+    (hd : l.any (·.direct) = false) : a ∈ usableBy (some k) l := by
+  simp only [usableBy, hd]
+  cases hf : l.find? (listed k) with
+  | none =>
+    have := List.find?_eq_none.mp hf a h
+    simp [hl] at this
+  | some c => exact List.mem_filter.mpr ⟨h, by simp [hl]⟩
+
+/-- The list never turns an answer into a failure either. -/
+theorem usableBy_nonempty (k : Option Known) (l : List Answer) (h : l ≠ []) : usableBy k l ≠ [] := by
+  cases k with
+  | none => exact usable_nonempty l h
+  | some k =>
+    unfold usableBy
+    by_cases hd : l.any (·.direct) = true
+    · simp only [hd, ite_true]; exact usable_nonempty l h
+    · simp only [hd]
+      cases hf : l.find? (listed k) with
+      | none => exact usable_nonempty l h
+      | some c =>
+        intro he
+        have hm : c ∈ l := List.mem_of_find?_eq_some hf
+        have hp : listed k c = true := List.find?_some hf
+        have : c ∈ l.filter fun a => listed k a || same c a := List.mem_filter.mpr ⟨hm, by simp [hp]⟩
+        simp only [Bool.false_eq_true, ite_false] at he
+        rw [he] at this
+        simp at this
+
 def onePiece : Answer := ⟨true, [(2, 57557), (1, 48322)]⟩
 def beyblade : Answer := ⟨false, [(1, 13510), (0, 6348126)]⟩
 def munchkin : Answer := ⟨true, [(2, 60253), (1, 49923)]⟩
@@ -122,5 +203,13 @@ example : usable [beyblade, onePiece] = [onePiece] := by decide
 example : usable [munchkin, munchkinKitsu] = [munchkin, munchkinKitsu] := by decide
 /-- Alone, a translated answer is all there is. -/
 example : usable [munchkinKitsu] = [munchkinKitsu] := by decide
+/-- ARM's answer for mal:57557. The right show under Kitsu's id needn't wait, Beyblade does, and comes second to it. -/
+def armPiece : Known := ⟨2, [(2, 57557), (1, 48322)]⟩
+def onePieceKitsu : Answer := ⟨false, [(1, 48322)]⟩
+example : sure (some armPiece) onePieceKitsu = true := by decide
+example : sure (some armPiece) beyblade = false := by decide
+example : sure (some armPiece) ⟨false, [(3, 67667), (2, 57557)]⟩ = false := by decide
+example : sure none onePieceKitsu = false := by decide
+example : usableBy (some armPiece) [beyblade, onePieceKitsu] = [onePieceKitsu] := by decide
 
 end TitleIdentity

@@ -318,8 +318,9 @@ function createDesktopTitle(assets) {
         function hero() {
             const person = m.people.filter(p => p.photo && !["Creator", "Director"].includes(p.role)).slice(0, 3);
             const cast = btn("cast", '<span class="stack">' + person.map(p => img(p.photo)).join("") + "</span>Cast & info" + icon("next"), "faces");
-            const play = icon("play") + esc(principal());
-            const controls = btn("play", play + (resume(playing()) ? '<span class="remain">' + remaining() + '</span>' : ""), "primary")
+            const play = m.coming ? esc(m.coming) : icon("play") + esc(principal());
+            const main = m.coming ? "primary coming" : "primary", off = m.coming ? 'aria-disabled="true"' : "";
+            const controls = btn("play", play + (resume(playing()) ? '<span class="remain">' + remaining() + '</span>' : ""), main, "", off)
                 + btn("stream", icon("streams") + "Streams" + icon("down"), "glass")
                 + btn("trailer", icon("trailer") + "Trailer", "glass")
                 + ib("save", listed() ? "tick" : "plus", listed() ? "Remove from My List" : "Add to My List", "circle", 'aria-pressed="' + listed() + '"')
@@ -328,7 +329,7 @@ function createDesktopTitle(assets) {
             const marks = scores();
             $("nav").innerHTML = ib("back", "back", "Back") + btn("home", "VERA", "brand", "Vera home")
                 + '<div class="navlinks">' + btn("home", "Home") + btn("discover", "Discover") + btn("library", "My List") + '</div>'
-                + '<div class="miniResume">' + logo() + btn("mini", play, "primary") + '</div>'
+                + '<div class="miniResume">' + logo() + btn("mini", play, main, "", off) + '</div>'
                 + '<div class="navright">' + btn("search", icon("search") + 'Search <kbd class="key">/</kbd>', "shortcut", "Search titles and episodes")
                 + (settings.watchParty ? ib("party", "users", "Watch Party") : "")
                 + btn("profile", esc(model.initials(viewer.name) || "V"), "who", viewer.name || "Profile") + "</div>";
@@ -767,6 +768,8 @@ function createDesktopTitle(assets) {
                     return downloads.download(type, id, [v?.id || id], m.name, code(v), selectVideo);
                 case "play":
                 case "mini":
+                    if (m.coming) return toast("Not out yet. Anything found already is under Streams.");
+                    return select(v, true);
                 case "playep":
                 case "stream": return select(v, k !== "stream");
                 case "source": {

@@ -96,6 +96,20 @@ final class TitleTests: XCTestCase {
         XCTAssertTrue(waiting.videos.isEmpty)
     }
 
+    // MARK: - Not out yet
+
+    func testThePageKnowsWhetherItsOut() {
+        let core = Details([
+            "state": "Ready", "selected": ["metaPath": ["type": "movie", "id": "mal:63136"]],
+            "meta": ["id": "mal:63136", "type": "movie", "name": "Kaiju", "year": "2027", "released": "2027-01-01T00:00:00.000Z"],
+        ])
+        XCTAssertEqual(core.released, "2027-01-01T00:00:00.000Z")
+        XCTAssertNil(core.status)
+        XCTAssertEqual(Details(["state": "Ready", "meta": ["id": "mal:63136", "status": "Not yet aired"]]).status, "Not yet aired")
+        XCTAssertTrue(ReleaseBadge(["label": "Coming Mar 5", "kind": "UPCOMING"]).upcoming)
+        XCTAssertFalse(ReleaseBadge(["label": "In theaters", "tone": "AMBER", "kind": "IN_THEATERS"]).upcoming)
+    }
+
     // MARK: - Season packs
 
     func testAPacksFilesGoWhereTheyBelong() {

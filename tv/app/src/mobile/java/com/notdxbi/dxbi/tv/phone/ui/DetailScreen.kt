@@ -319,21 +319,18 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
         val vid = details?.videoId ?: return@LaunchedEffect
         if (type == "series" && c.settled && c.items.isEmpty()) stremio.openSplitStreams(type, id, vid)
     }
-    val movieStreamState = remember(episodic, current) {
-        if (episodic) com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata.StreamState.PENDING
-        else {
-            val c = current
-            com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata.classifyStreamState(
-                items = c?.items?.map {
-                    com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata.StreamSignal(
-                        source = it.source,
-                        clip = it.clip,
-                        pending = it.pending,
-                    )
-                },
-                settled = c?.settled == true,
-            )
-        }
+    val streamState = remember(current) {
+        val c = current
+        com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata.classifyStreamState(
+            items = c?.items?.map {
+                com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata.StreamSignal(
+                    source = it.source,
+                    clip = it.clip,
+                    pending = it.pending,
+                )
+            },
+            settled = c?.settled == true,
+        )
     }
     var movieReleaseBadge by remember(type, id) { mutableStateOf<com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata.ReleaseBadge?>(null) }
 
@@ -653,7 +650,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                     onCloseStreams = { paneStreams = false; waitingFor = null; downloadMode = false },
                     playBusy = resumeLookup,
                     failed = detailsFailed, failHeld = retryHeld, onRetryDetails = { retryDetails() }, failSecond = failSecond, onFailSecond = { onFailSecond() }, scoresAnswered = scoresAnswered,
-                    streamState = movieStreamState,
+                    streamState = streamState,
                     onReleaseBadge = { movieReleaseBadge = it },
                     streamsPane = streamsPane,
                 ) {
@@ -677,6 +674,7 @@ fun DetailScreen(stremio: Stremio, type: String, id: String, preview: Title?, pl
                     playBusy = resumeLookup,
                     failed = detailsFailed, failHeld = retryHeld, onRetryDetails = { retryDetails() }, failSecond = failSecond, onFailSecond = { onFailSecond() }, scoresAnswered = scoresAnswered,
                     onActiveListState = { activeListState = it },
+                    streamState = streamState,
                     streamsPane = streamsPane,
                 ) {
                     VeraReviews(reviews)

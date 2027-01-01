@@ -28,8 +28,8 @@ internal class VeraMetaKeep(private val disk: VeraDiskCache) {
 
         private val META = listOf(
             "id", "type", "name", "poster", "background", "logo", "posterShape", "releaseInfo", "runtime", "imdbRating",
-            "description", "genres", "genre", "cast", "director", "directors", VeraAddonClient.MERGED_NAME_KEY,
-            VeraTitleIdentity.KEY,
+            "description", "genres", "genre", "cast", "director", "directors", "status", "released",
+            VeraAddonClient.MERGED_NAME_KEY, VeraTitleIdentity.KEY,
         )
         private val VIDEO = listOf(
             "id", "title", "name", "season", "episode", "number", "thumbnail", "released", "overview", "description",

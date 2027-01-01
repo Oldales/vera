@@ -261,3 +261,18 @@ test("desktop related() works keyless when veraCatalog.fetchFranchise is present
     assert.equal(out.like.length, 1);
     assert.equal(out.like[0].id, "tt0816692");
 });
+
+test("desktop: Play on a title that isn't out says so and starts nothing, its streams still open", async () => {
+    const said = [], picked = [];
+    const context = (m) => ({
+        live: () => true, playing: () => null, m, toast: (t) => said.push(t), select: (v, play) => picked.push(play), dismiss() {},
+    });
+    const press = (m, k) => handler("activate", context(m))({ dataset: { k }, focus() {} });
+    await press({ coming: "Coming Mar 5", videosAll: [] }, "play");
+    await press({ coming: "Coming Mar 5", videosAll: [] }, "mini");
+    assert.equal(said.length, 2);
+    assert.deepEqual(picked, []);
+    await press({ coming: "Coming Mar 5", videosAll: [] }, "stream");
+    await press({ coming: "", videosAll: [] }, "play");
+    assert.deepEqual(picked, [false, true]);
+});

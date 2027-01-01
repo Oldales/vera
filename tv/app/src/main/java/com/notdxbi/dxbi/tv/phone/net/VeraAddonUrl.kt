@@ -531,6 +531,8 @@ fun metaJsonToDetailsJson(meta: JSONObject, vera: VeraTitle? = null): JSONObject
         }
     }
 
+    preview.put("status", meta.optText("status") ?: JSONObject.NULL)
+    preview.put("released", meta.optText("released") ?: JSONObject.NULL)
     preview.put("cast", JSONArray(cast))
     preview.put("directors", JSONArray(directors))
     preview.put("videos", videosOut)

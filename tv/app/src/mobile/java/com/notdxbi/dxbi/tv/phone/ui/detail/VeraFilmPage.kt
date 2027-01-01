@@ -152,7 +152,7 @@ internal fun VeraFilmPage(
     streamsPane: (@Composable () -> Unit)? = null,
     /** Play was tapped and its saved route is being looked up (DetailScreen's resumeLookup, up to 2.5 s): a spinner */
     playBusy: Boolean = false,
-    /** Observed addon stream state for a movie, used to suppress or refine the digital-release status tag */
+    /** What the addons found for the film or the episode picked: it suppresses or refines the release tag and "Coming ..." in Play's place */
     streamState: VeraTitleMetadata.StreamState = VeraTitleMetadata.StreamState.PENDING,
     /** Reports the computed movie release badge back to DetailScreen (for StreamPicker's empty/CAM-only note) */
     onReleaseBadge: (VeraTitleMetadata.ReleaseBadge?) -> Unit = {},
@@ -399,6 +399,20 @@ internal fun VeraFilmPage(
         }
     }
     LaunchedEffect(releaseBadge) { onReleaseBadge(releaseBadge) }
+    val savedCopy = download.item?.done == true
+    val coming = remember(details, about?.release, about?.released, about?.status, streamState, ready, finished, isResuming, knownContinue, savedCopy) {
+        if (!ready || details == null) null
+        else VeraTitleMetadata.comingWhen(
+            type = title.type,
+            status = details.status ?: about?.status?.takeIf { isSeries },
+            released = details.released ?: about?.released,
+            year = details.title?.year ?: title.year,
+            episodes = details.videos.map { VeraTitleMetadata.EpisodeFact(it.season, it.released, it.upcoming) },
+            release = about?.release,
+            streamState = streamState,
+            started = finished || isResuming || knownContinue != null || savedCopy || details.videos.any { it.watched || (it.progress ?: 0f) > 0f },
+        )?.let { VeraTitleMetadata.comingLabel(it) }
+    }
 
     val facts = remember(title.type, about, details) {
         listOfNotNull(
@@ -568,7 +582,8 @@ internal fun VeraFilmPage(
             about = about,
             scores = scores,
             metaExtra = metaExtra,
-            releaseBadge = releaseBadge,
+            // (not said twice: "Coming ..." is on the button then)
+            releaseBadge = releaseBadge?.takeUnless { coming != null && it.kind == VeraTitleMetadata.ReleaseKind.UPCOMING },
             wide = wide,
             calm = calm,
             heroHeight = heroHeight,
@@ -613,6 +628,7 @@ internal fun VeraFilmPage(
             playLabelAlpha = playLabelAlpha,
             onPlay = onPlay,
             onRestart = onRestart,
+            coming = coming,
         )
     }
 
@@ -625,7 +641,7 @@ internal fun VeraFilmPage(
             coreReady = coreReady,
             download = download,
             ready = ready,
-            showDownload = showDownload,
+            showDownload = showDownload && coming == null,
             onToggleList = {
                 val who = viewerId
                 if (stremio.viewer.value?.id == who) stremio.setInList(!inList)

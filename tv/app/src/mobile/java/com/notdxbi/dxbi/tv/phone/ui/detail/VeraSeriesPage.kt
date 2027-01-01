@@ -93,6 +93,8 @@ internal fun VeraSeriesPage(
     streamsPane: (@Composable () -> Unit)? = null,
     /** Play's saved route is being looked up: the Play pill shows a spinner (VeraFilmPage) */
     playBusy: Boolean = false,
+    /** What was found for the episode that's picked (VeraFilmPage) */
+    streamState: com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata.StreamState = com.notdxbi.dxbi.tv.ranking.VeraTitleMetadata.StreamState.PENDING,
     onActiveListState: ((LazyListState) -> Unit)? = null,
     /** Main quest #24 and D9, passed on to VeraFilmPage */
     failed: Boolean = false,
@@ -226,6 +228,7 @@ internal fun VeraSeriesPage(
         onCloseStreams = onCloseStreams,
         streamsPane = streamsPane,
         playBusy = playBusy,
+        streamState = streamState,
         onActiveListState = onActiveListState,
         failed = failed,
         failHeld = failHeld,

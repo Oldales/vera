@@ -35,6 +35,23 @@ class VeraAnimeRulesTest {
         assertEquals(listOf(0), VeraTitleIdentity.usable(listOf(onePiece, beyblade), "mal:57557"))
         assertEquals(listOf(1), VeraTitleIdentity.usable(listOf(beyblade, onePiece), "mal:57557"))
         assertEquals(emptyList<Int>(), VeraTitleIdentity.usable(emptyList(), "mal:57557"))
+
+        // ARM's answer of 2027-01-01 (arm.haglund.dev/api/v2/ids?source=myanimelist&id=57557)
+        assertEquals("myanimelist" to "57557", VeraTitleIdentity.listPlace("mal:57557"))
+        assertEquals(null, VeraTitleIdentity.listPlace("tt0388629"))
+        val arm = JSONObject("""{"anidb":18325,"anilist":171630,"imdb":null,"kitsu":48322,"myanimelist":57557,"media":"ONA","themoviedb":null}""")
+        val list = VeraTitleIdentity.list(arm, "mal:57557")
+        assertEquals(mapOf("mal" to "57557", "kitsu" to "48322", "anilist" to "171630", "anidb" to "18325"), list)
+        assertEquals("another title's answer says nothing", null, VeraTitleIdentity.list(arm, "mal:34901"))
+        assertEquals("nothing to compare by", null, VeraTitleIdentity.list(JSONObject("""{"myanimelist":65302,"kitsu":null}"""), "mal:65302"))
+        val kitsuPiece = meta("kitsu:48322", video = "kitsu:48322")
+        assertTrue(VeraTitleIdentity.listed(kitsuPiece, list, "mal:57557"))
+        assertFalse(VeraTitleIdentity.listed(beyblade, list, "mal:57557"))
+        assertFalse(VeraTitleIdentity.listed(kitsuPiece, null, "mal:57557"))
+        assertFalse("only the number that was asked for", VeraTitleIdentity.listed(meta("tmdb:67667", fields = arrayOf("mal_id" to 57557)), list, "mal:57557"))
+        assertEquals("both translated: the one ARM has under this id", listOf(1), VeraTitleIdentity.usable(listOf(beyblade, kitsuPiece), "mal:57557", list))
+        assertEquals("the first one, when ARM can't say", listOf(0), VeraTitleIdentity.usable(listOf(beyblade, kitsuPiece), "mal:57557"))
+        assertEquals("a direct answer decides", listOf(1), VeraTitleIdentity.usable(listOf(beyblade, onePiece), "mal:57557", list))
     }
 
     @Test
