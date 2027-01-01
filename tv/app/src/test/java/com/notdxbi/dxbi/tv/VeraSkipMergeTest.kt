@@ -170,6 +170,7 @@ class VeraSkipMergeTest {
         assertEquals(19_000L, veraUpNextCardWindowMs(660_000L, card, cd))
         assertEquals(23_000L, veraUpNextCardWindowMs(900_000L, card, cd))
         assertEquals(60_000L, veraUpNextCardWindowMs(1_200_000L, 60_000L, cd))
+        assertEquals(60_000L, veraUpNextCardWindowMs(1_200_000L, 60_000L, 2_500L)) // played at half speed
         assertEquals(0L, veraUpNextCardWindowMs(682_000L, 0L, cd))
         // Respects smaller cardMs cap and durSec / 3 cap at higher playback speeds
         assertEquals(15_000L, veraUpNextCardWindowMs(600_000L, 15_000L, cd))

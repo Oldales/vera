@@ -39,7 +39,7 @@ export function veraNextCardWindowSec(durSec, cardSec, countdownSec = 10) {
   const c = Number(cardSec) || 0;
   const cd = Math.max(0, Number(countdownSec) || 0);
   if (!(d >= 30) || !(c > 0)) return 0;
-  return Math.min(c, d / 3, cd + Math.max(0, (d - 120) / 60) + Math.max(0, (d - 900) / 8));
+  return Math.min(c, d / 3, cd + Math.max(0, (d - 120) / 60) + Math.max(0, (d - 900) / 7));
 }
 
 // Where a credits time can be, as a share of the video: of 74,000 episodes 3 in 10,000 had theirs sooner. With two episodes in

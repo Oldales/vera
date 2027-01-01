@@ -134,7 +134,7 @@ internal fun veraUpNextCardWindowMs(durationMs: Long, cardMs: Long, countdownMs:
     val durSec = durationMs / 1000.0
     val cardSec = cardMs / 1000.0
     val cdSec = (countdownMs / 1000.0).coerceAtLeast(0.0)
-    val winSec = minOf(cardSec, durSec / 3.0, cdSec + maxOf(0.0, (durSec - 120.0) / 60.0) + maxOf(0.0, (durSec - 900.0) / 8.0))
+    val winSec = minOf(cardSec, durSec / 3.0, cdSec + maxOf(0.0, (durSec - 120.0) / 60.0) + maxOf(0.0, (durSec - 900.0) / 7.0))
     return (winSec * 1000.0).toLong()
 }
 

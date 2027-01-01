@@ -512,7 +512,7 @@ function veraNextCardWindowSec(durSec, cardSec, countdownSec = 10) {
   const c = Number(cardSec) || 0;
   const cd = Math.max(0, Number(countdownSec) || 0);
   if (!(d >= 30) || !(c > 0)) return 0;
-  return Math.min(c, d / 3, cd + Math.max(0, (d - 120) / 60) + Math.max(0, (d - 900) / 8));
+  return Math.min(c, d / 3, cd + Math.max(0, (d - 120) / 60) + Math.max(0, (d - 900) / 7));
 }
 
 // Where a credits time can be, as a share of the video: of 74,000 episodes 3 in 10,000 had theirs sooner. With two episodes in
@@ -17721,13 +17721,15 @@ const partyRules = {
       }
       const t = v.currentTime;
       const dur = isFinite(v.duration) ? v.duration : Infinity;
+      // (Vera: two episodes in one file: the first one's credits aren't the file's, and skipping them would skip the second)
+      const segments = this.segments.filter((s) => s.type !== "credits" || dur === Infinity || s.start > dur * VERA_CREDITS_FROM);
       // Right after Stremio switches episode the video still reports the old time, often inside
       // the credits: only act on credits once this episode has played before them
       if (!this.creditsArmed) {
-        const credits = this.segments.find((s) => s.type === "credits");
+        const credits = segments.find((s) => s.type === "credits");
         if (!credits || t < credits.start - 5) this.creditsArmed = true;
       }
-      const seg = this.segments.find((s) => t >= s.start && t < (s.end === null ? dur : s.end) - 1 && (s.type !== "credits" || this.creditsArmed));
+      const seg = segments.find((s) => t >= s.start && t < (s.end === null ? dur : s.end) - 1 && (s.type !== "credits" || this.creditsArmed));
       if (!seg) {
         this.hide();
         return;
@@ -53290,8 +53292,9 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (viewers.current().veraAutoplay === "off") return Infinity; // Vera: this profile's autoplay is off
       const credits = skip.segments.find((s) => s.type === "credits");
       // Vera: 10 s into the credits (with time for the countdown), else Stremio's "Next episode card" setting
-      const count = parseInt(settings.upNext, 10) || 10;
-      if (credits && credits.start > v.duration * 0.6 && credits.start <= v.duration - 5) return Math.min(credits.start + 10, v.duration - count - 2);
+      // (the countdown runs in real seconds: at 2x, twice as much of the episode)
+      const count = (parseInt(settings.upNext, 10) || 10) * (v.playbackRate > 0 ? v.playbackRate : 1);
+      if (credits && credits.start > v.duration * VERA_CREDITS_FROM && credits.start <= v.duration - 5) return Math.min(credits.start + 10, v.duration - count - 2);
       // (Off: no card; a setting shorter than the countdown: early enough for the countdown to finish;
       // not read yet: dx.bi's 30 s; a short episode: less, as on the phone)
       if (this.veraCardS === 0) return Infinity;
@@ -55858,7 +55861,7 @@ if (typeof __VERA_TARGET__ === "undefined" || __VERA_TARGET__ === "tv") {
       if (veraNext.retryAt && Date.now() < veraNext.retryAt) return;
       const triggerAt = typeof veraNextTriggerSec === "function"
         ? veraNextTriggerSec(dur, creditsAtSec, nextCardSec)
-        : (dur <= 90 ? Math.min(5, dur * 0.15) : Math.max(15, Math.min(Math.max(dur - 420, dur * 0.70), (creditsAtSec > dur * 0.6 && creditsAtSec <= dur - 5 ? creditsAtSec : Infinity) - 150, (nextCardSec > 0 ? dur - Math.min(nextCardSec, dur / 3, 10 + Math.max(0, (dur - 120) / 60) + Math.max(0, (dur - 900) / 8)) : Infinity) - 90)));
+        : (dur <= 90 ? Math.min(5, dur * 0.15) : Math.max(15, Math.min(Math.max(dur - 420, dur * 0.70), (creditsAtSec > dur * 0.6 && creditsAtSec <= dur - 5 ? creditsAtSec : Infinity) - 150, (nextCardSec > 0 ? dur - Math.min(nextCardSec, dur / 3, 10 + Math.max(0, (dur - 120) / 60) + Math.max(0, (dur - 900) / 7)) : Infinity) - 90)));
       if (veraNext.started || t < triggerAt) return;
       veraNext.start(key, { playbackId, durSec: dur, ...(castOnly ? { target: "Cast" } : {}) });
     },

@@ -957,7 +957,7 @@ enum PlayerControlsModel {
     /** How long before the end the card comes when nobody knows where the credits are (`veraUpNextCardWindowMs`): less in a short episode */
     static func upNextWindow(duration: Double, card: Double, countdown: Double) -> Double {
         guard duration >= 30, card > 0 else { return 0 }
-        return min(card, duration / 3, max(0, countdown) + max(0, (duration - 120) / 60) + max(0, (duration - 900) / 8))
+        return min(card, duration / 3, max(0, countdown) + max(0, (duration - 120) / 60) + max(0, (duration - 900) / 7))
     }
 
     /** Where the card comes: 10 s into the credits, with time for the countdown before the end. nil: no card */

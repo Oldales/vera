@@ -294,7 +294,7 @@ def upNextAt (credits : Option Nat) (duration countdownSec window : Nat) : Optio
     the countdown and a second for each minute after the second. Past 15 minutes that grows fast, so 20 minutes have it all. -/
 def cardWindow (duration card countdown : Nat) : Nat :=
   if duration < 30000 ∨ card = 0 then 0
-  else min (min card (duration / 3)) (countdown + (duration - 120000) / 60 + (duration - 900000) / 8)
+  else min (min card (duration / 3)) (countdown + (duration - 120000) / 60 + (duration - 900000) / 7)
 
 /-- What someone picked is never made longer. -/
 theorem window_keeps_to_the_setting (d card cd : Nat) : cardWindow d card cd ≤ card := by
@@ -304,8 +304,8 @@ theorem window_keeps_to_the_setting (d card cd : Nat) : cardWindow d card cd ≤
 theorem window_grows_with_the_episode (d e card cd : Nat) (h : d ≤ e) : cardWindow d card cd ≤ cardWindow e card cd := by
   unfold cardWindow; split <;> split <;> omega
 
-/-- From 20 minutes on the setting counts as it is (its longest is 60 s, the shortest countdown 5 s). -/
-theorem full_setting_from_twenty_minutes (d card cd : Nat) (h : 1200000 ≤ d) (hc : card ≤ 60000) (hcd : 5000 ≤ cd) :
+/-- From 20 minutes on the setting counts as it is (its longest is 60 s), whatever the countdown and the speed it plays at. -/
+theorem full_setting_from_twenty_minutes (d card cd : Nat) (h : 1200000 ≤ d) (hc : card ≤ 60000) :
     cardWindow d card cd = card := by
   unfold cardWindow; split <;> omega
 
