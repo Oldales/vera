@@ -4,7 +4,6 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 `X.Y.(Z*100+R)`. For dx.bi's own history up to `2.38.4`, see the
 [dx.bi repository](https://github.com/notdxbi/dxbi-stremio).
 
-
 ## 2.38.637
 
 - **"Coming Mar 5" instead of Play (all apps):** a film or series that isn't out yet had a Play button that found nothing. The button now says when it
