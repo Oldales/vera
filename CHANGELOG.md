@@ -6,6 +6,8 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Hear a dub while Vera checks the rest (Android phone and tablet).** On an unmetered connection, when you pick another copy's audio, Vera can play up to 15 seconds of the scene you're watching as soon as a distant scene confirms the timing. It keeps the same picture. If you jump away or the next check disagrees, you hear the video's own sound while Vera works out where the dub fits.
+
 - **Vera knows a show's ending music (Android phone and tablet):** for many shows nobody has looked up when the credits start. While an episode loads, the phone now compares the sound of its last minutes with
   the last episodes you watched of that show. What they both end with is the credits, so the Up Next card comes 10 seconds into them. It needs one earlier episode, works with any source,
   asks nothing of anyone, and stays on the phone. Times that were looked up still win, and only the card goes by it. On 70 pairs of real episodes it found 64, at most 1 second early and mostly within 3, and none of 760

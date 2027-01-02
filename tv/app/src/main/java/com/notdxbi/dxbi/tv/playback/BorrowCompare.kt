@@ -89,7 +89,8 @@ internal class BorrowCompare(
      * one (another thread, once at most, and never for an answer that was kept). [BorrowSpare.pieces] is what else is known then.
      * [leaves]: [BorrowEnd.leaves]. [free]: as for [verdict].
      */
-    suspend fun fit(copy: BorrowSpare, videoMs: Long, mostMs: Long, leaves: Long = BorrowPace.RESERVE, free: Boolean = true, likely: (Long) -> Unit = {}): BorrowFit {
+    suspend fun fit(copy: BorrowSpare, videoMs: Long, mostMs: Long, leaves: Long = BorrowPace.RESERVE, free: Boolean = true,
+        preview: BorrowPreview? = null, likely: (Long) -> Unit = {}): BorrowFit {
         val files = BorrowTiming.files(copy.size, copy.trackIndex, videoMs)
         if (files.isNotEmpty()) BorrowFitRules.saved(saved(files), videoMs)?.let { copy.pieces = it.pieces; copy.fit = it.fit; copy.anyway = it.anyway; return it.fit }
         begun[files]?.let { return goOn(it, copy, videoMs, free) }
@@ -100,7 +101,7 @@ internal class BorrowCompare(
         val fit = attempt(copy, mostMs, leaves, BorrowFit.Unsure(null), { "compared: ${BorrowFitRules.word(it)} ${it.laterUs / 1000} ms" }) { film, theirs, both, stop ->
             if (theirs != null) piece = BorrowFitRules.pieceMs(both)
             if (theirs == null) BorrowFit.Unsure(null)
-            else proof.check(film!!, theirs, both, stop, hits) { offMs -> if (!stop()) likely(BorrowFit.Fits(offMs).laterUs) }.also { through = true }
+            else proof.check(film!!, theirs, both, stop, hits, preview) { offMs -> if (!stop()) likely(BorrowFit.Fits(offMs).laterUs) }.also { through = true }
         }
         compared++
         copy.known = BorrowKnown().also { it.pieceMs = piece }

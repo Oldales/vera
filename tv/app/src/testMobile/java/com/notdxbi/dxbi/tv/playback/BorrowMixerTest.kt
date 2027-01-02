@@ -135,6 +135,7 @@ class BorrowMixerTest {
     private fun dub(frame: Long): Int = if (frame < 0) 0 else -(1 + (frame % 9_000).toInt())
 
     private inner class Copy(override var laterUs: Long = 0, var level: ((Long) -> Int) = ::dub) : MixSource {
+        override var window: BorrowWindowMs? = null
         override var ring: MixRing? = MixRing(stereo)
         override var ended = false
         override var aheadMs = Long.MAX_VALUE
@@ -173,6 +174,27 @@ class BorrowMixerTest {
         val b = blend()
         assertTrue(b.go(0).all { it == ownLevel })
         assertFalse(b.full)
+    }
+
+    @Test fun `a preview covers whole buffers only and never holds a seek`() {
+        val b = blend()
+        val copy = Copy().apply { window = BorrowWindowMs(100, 300) }
+        b.play(copy)
+        assertFalse(b.waits(150_000, 1024, 0))
+        copy.has(0, 48_000)
+        // 4,800 to 14,400 frames. One frame outside is enough to keep the video's own.
+        assertTrue(b.go(0, 4801).all { it == ownLevel })
+        assertEquals(dub(5824), b.go(4801).last())
+        assertTrue(b.full)
+        assertTrue(b.go(5825, 8576).all { it == ownLevel })
+        assertFalse(b.full)
+        assertEquals(0, b.falls)
+        b.flush()
+        assertTrue(b.go(20_000).all { it == ownLevel })
+        b.flush()
+        assertEquals(dub(4800), b.go(4800).first())
+        b.forget(copy)
+        assertTrue(b.go(5824).all { it == ownLevel })
     }
 
     @Test fun `it fades in where it belongs, and back`() {
@@ -569,6 +591,39 @@ class BorrowMixerTest {
         mixer.play(track)
         piece()
         assertTrue(mixer.heard)
+    }
+
+    @Test fun `a checked stretch plays before promotion and the same decoder continues beyond it`() = with(Playing()) {
+        val track = track(File(60))
+        mixer.preview(track, BorrowWindowMs(0, 15_000))
+        until { mixer.heard }
+        val before = decoder!!
+        assertEquals(dub(at - 1), speaker.left().last())
+        jump(track, 48_000L * 20)
+        piece()
+        assertTrue(speaker.left().all { it == ownLevel })
+        mixer.play(track)
+        until { mixer.heard }
+        assertTrue(before === decoder)
+        assertEquals(dub(at - 1), speaker.left().last())
+    }
+
+    @Test fun `withdrawing a preview also silences what the speaker has yet to take`() = with(Playing()) {
+        val track = track(File(60))
+        mixer.preview(track, BorrowWindowMs(0, 15_000))
+        until { mixer.heard }
+        val b = ByteBuffer.allocateDirect(4096).order(ByteOrder.nativeOrder())
+        repeat(2048) { b.putShort(ownLevel.toShort()) }
+        b.flip()
+        val time = OFFSET + at * 1_000_000 / 48_000
+        speaker.most = 512
+        assertFalse(sink.handleBuffer(b, time, 1))
+        assertEquals(dub(at + 127), speaker.left().last())
+        mixer.rest(track)
+        speaker.most = Int.MAX_VALUE
+        assertTrue(sink.handleBuffer(b, time, 1))
+        assertTrue(speaker.left().takeLast(896).all { it == ownLevel })
+        assertFalse(mixer.heard)
     }
 
     @Test fun `after a jump it's the first that is heard`() = with(Playing()) {

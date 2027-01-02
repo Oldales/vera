@@ -13,6 +13,8 @@ interface BorrowMix {
     /** What goes to the speaker is samples, not Dolby or DTS that a receiver decodes */
     val plain: Boolean
     fun plays(format: Format): Boolean
+    /** Only the checked part may be heard. [play] on the same track lifts the limit, [rest] withdraws it. */
+    fun preview(track: BorrowTrack, window: BorrowWindowMs)
     /** [track] is heard as soon as it's there, and what was heard until then goes on. Nobody else may read it from here on. */
     fun play(track: BorrowTrack)
     /** The video's own sound again. The borrowed one stays ready until [rest]. */

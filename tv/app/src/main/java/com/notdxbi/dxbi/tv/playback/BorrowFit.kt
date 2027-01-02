@@ -35,10 +35,17 @@ interface BorrowProof {
     /** Whether this can hear such a track */
     fun hears(format: androidx.media3.common.Format): Boolean
     /** [both]: the two tracks are in one language. [hits]: the places where something was found. [found]: the first one, with how far off it is. Throws what reading throws. */
-    fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, found: (Long) -> Unit): BorrowFit
+    fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, preview: BorrowPreview? = null, found: (Long) -> Unit): BorrowFit
     /** The same a place at a time, for [BorrowPieces] */
     fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk
 }
+
+class BorrowWindowMs(val fromMs: Long, val untilMs: Long) {
+    fun canStart(nowMs: Long) = nowMs >= fromMs && untilMs - nowMs >= BorrowRules.READY_MARGIN_MS
+}
+
+/** Only a manual pick may be heard while the comparison continues. Never a saved verdict. */
+class BorrowPreview(val atMs: Long, val room: () -> Boolean, val ready: (BorrowWindowMs, Long) -> Unit)
 
 /**
  * Where a copy is compared with the video, and what that says. Three places far apart have to agree: two episodes share their
@@ -82,10 +89,20 @@ object BorrowFitRules {
     class Look(val offMs: Long?, val heard: Boolean = true)
 
     /** [look]: at a place of the video, this far either way, around this shift. [hits]: where something was found, for [BorrowPieces]. */
-    fun check(videoMs: Long, copyMs: Long, both: Boolean, hits: MutableMap<Long, Long> = HashMap(), look: (placeMs: Long, reachMs: Long, aroundMs: Long) -> Look): BorrowFit {
+    fun check(videoMs: Long, copyMs: Long, both: Boolean, hits: MutableMap<Long, Long> = HashMap(),
+        preview: BorrowPreview? = null, nearby: ((Long, Long) -> Long?)? = null,
+        look: (placeMs: Long, reachMs: Long, aroundMs: Long) -> Look): BorrowFit {
         val same = BorrowRules.sameLength(videoMs, copyMs)
         // (the video's own length when they're alike, so that the next copy is compared with what was read already)
         val places = PLACES.map { ((if (same) videoMs else minOf(videoMs, copyMs)) * it).toLong() }
+        // Either the viewer or the independent check must be in
+        // the middle, so even a shared intro AND credits can't open the mixer.
+        val here = maxOf(preview?.atMs ?: 0, NARROW_MS)
+        val third = BorrowListen.third(here, videoMs)
+        val anchor = if (third == 1) 0 else 1
+        val local = preview != null && nearby != null && videoMs >= 6 * DUB_MS &&
+            here + DUB_MS + NARROW_MS <= minOf(videoMs, copyMs) &&
+            places.indices.all { BorrowListen.third(places[it], videoMs) == it && (it == third || abs(places[it] - here) >= DUB_MS) }
         var deaf = false
         var wide = 0
         fun at(place: Long, reach: Long, around: Long): Long? {
@@ -96,9 +113,22 @@ object BorrowFitRules {
         /** Narrow looks around [around] at the places not [found] yet */
         fun round(around: Long, found: Array<Long?>): BorrowFit? {
             fun apart() = found.filterNotNull().let { it.size > 1 && it.max() - it.min() > SAME_MS }
+            // The local sample is only for the mixer. Neither the saved verdict nor
+            // subsequent searches for cuts can take it for one of the fixed places.
+            var missed = -1
+            if (local && (found[anchor] != null || found.all { it == null })) {
+                val off = found[anchor] ?: at(places[anchor], NARROW_MS, around)
+                if (off == null) missed = anchor else {
+                    found[anchor] = off
+                    val shift = if (preview.room()) nearby(here, off) else null
+                    if (shift != null && abs(shift - off) <= SAME_MS) {
+                        preview.ready(BorrowWindowMs(here, here + DUB_MS), shift)
+                    }
+                }
+            }
             for (i in places.indices) {
                 if (found[i] != null) continue
-                found[i] = at(places[i], NARROW_MS, around)
+                if (i != missed) found[i] = at(places[i], NARROW_MS, around)
                 // (only once something was found: else it isn't here at all)
                 if (found[i] == null && found.any { it != null }) found[i] = at(places[i] + ON_MS, NARROW_MS, around)
                 if (apart()) return BorrowFit.Moves

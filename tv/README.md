@@ -182,7 +182,15 @@ stays and only the sound comes from the other file when the two fit; otherwise t
    Losing a borrowed copy leaves the viewer's audio preference in place.
 
 **Whether it fits** (phone; `BorrowCompare`, `BorrowFitRules`, `BorrowProver`, `BorrowSyncSpec.lean` section 5). A name and a length don't say that two files
-are the same episode and cut. So a few seconds of both are read at 10, 50 and 85% and compared the way `BorrowSyncMatch` does it below:
+are the same episode and cut. The usual checks compare a few seconds of both at 10, 50 and 85% with `BorrowSyncMatch`.
+
+On a manual pick from the video's own sound, when the phone can mix the dub, it can check an extra 15 seconds at the viewer's position.
+It checks a different third first so loading can start. One of the two must be the middle third, and their shifts must agree within 100 ms.
+This needs an unmetered connection, 15 seconds of video buffered and request allowance on both hosts. At least 5.5 seconds of the checked stretch must remain to start.
+Both hosts must support range requests for multiple pieces. The video must run at least 90 seconds, with two seconds to spare after the sample in both files.
+Each fixed sample outside the viewer's third must start at least 15 seconds away. A saved manual nudge leaves the usual checks in charge.
+Only that stretch can be heard while the remaining checks run (`BorrowSyncSpec.lean` section 7). A seek, a new pick or a failed check ends it.
+The mixer keeps the decoder on success. Only the full verdict below can be saved or used for the rest of the film.
 
 | What it finds | What happens |
 |---|---|

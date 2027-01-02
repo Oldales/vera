@@ -18,12 +18,22 @@ import kotlin.math.roundToLong
 internal class BorrowProver(private val decoder: (Format) -> MixDecoder = ::Ffmpeg, private val plays: (String?) -> Boolean = CastFfmpegDecoder::plays) : BorrowProof {
     override fun hears(format: Format) = plays(format.sampleMimeType)
 
-    override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, found: (Long) -> Unit): BorrowFit {
+    override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, preview: BorrowPreview?, found: (Long) -> Unit): BorrowFit {
         val piece = BorrowFitRules.pieceMs(both)
         val mine = Reading(film)
         val theirs = Reading(copy)
         var told = false
-        return BorrowFitRules.check(film.file.durationMs, copy.file.durationMs, both, hits) { place, reach, around ->
+        // A sequential host may need to read the picture too. Keep its budget for the required checks.
+        val local = preview?.takeUnless { film.sequential || copy.sequential }
+        fun nearby(place: Long, off: Long): Long? = try {
+            ask(film, copy, stop).look(place, BorrowFitRules.DUB_MS, BorrowFitRules.NARROW_MS, off).offMs
+        } catch (e: IOException) {
+            // A failed optional read says nothing about the fixed samples. Never retry a refusal or cancellation.
+            if (e is BorrowRefused || e is BorrowStopped || stop()) throw e
+            Log.i(BorrowLog.TAG, "local check unavailable: ${BorrowLog.words(e)}")
+            null
+        }
+        return BorrowFitRules.check(film.file.durationMs, copy.file.durationMs, both, hits, local, ::nearby) { place, reach, around ->
             val (a, b) = both(film.heard, place to piece, { mine.hear(place, piece, stop) }) { theirs.hear(place + around - reach, piece + 2 * reach, stop) }
                 ?: return@check NOTHING
             val look = BorrowSyncMatch.look(a, b, reach, reach)

@@ -432,8 +432,9 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   nothing is moved twice. The player resets its line of sound after `BorrowSource` said which sound it reads, and flushes it whenever its clock begins
   again: `onReset` may not forget the sound, `onFlush` starts at nothing. The number on the screen says nothing about what is heard: record the
   sound inside Android (scrcpy's `--audio-source=output`), as the emulator's own recorder is often silent. The offset belongs to two files (`BorrowTiming.files`), so another copy starts at 0.
-  **Whether it fits** (phone, `BorrowSyncSpec.lean` section 5, table in [tv/README.md](tv/README.md)): with a `BorrowProof` nothing is heard that `BorrowCompare` didn't pass or the
-  viewer didn't ask for (*Play anyway*). `BorrowTrack.map` is what was found and `move` the viewer's part: keep them apart. An exception, a timeout or silence is `Unsure`, never `Another`.
+  **Whether it fits** (phone, `BorrowSyncSpec.lean` sections 5 and 7, table in [tv/README.md](tv/README.md)): a manual pick can mix a checked stretch early
+  (`BorrowPreview`) only with a matching distant sample, one in the middle third. Keep it bounded in `MixBlend` until the full check passes. Never save it as a verdict
+  or treat it as *Play anyway*. `BorrowTrack.map` is what was found and `move` the viewer's part: keep them apart. An exception, a timeout or silence is `Unsure`, never `Another`.
   What's `Unsure` is listened to further (`BorrowListen`, section 6): each third of the video needs a shift that a second place has too. Fewer is a shared opening. Only `BorrowedAudio.listen` and `listenOn` start it, and every new pick ends it (`stop`).
   In the menus, a tap may only be ignored when rows really moved (`BorrowSubtitleRules.movedAt`), never because something arrived.
   **In pieces** (`BorrowPiecesSpec.lean`): `BorrowMap` says which place of the copy belongs to which place of the video. The track keeps the file's times and everything in
