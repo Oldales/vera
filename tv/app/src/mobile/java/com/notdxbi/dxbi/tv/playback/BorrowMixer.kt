@@ -209,7 +209,7 @@ class MixBlend {
         if (target != null) target.source.window?.let { window ->
             // Round both edges inward at rates such as 44.1 kHz.
             val start = (window.fromMs * shape.rate + 999) / 1000
-            leftInWindow = window.untilMs * shape.rate / 1000 - first
+            leftInWindow = window.framesLeft(first, frames, shape.rate, shape.fade)
             if (!on || wanted !== target.source || first < start || frames > leftInWindow) {
                 target.gain = 0
                 up = null

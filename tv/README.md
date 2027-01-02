@@ -189,7 +189,10 @@ It checks a different third first so loading can start. One of the two must be t
 This needs an unmetered connection, 15 seconds of video buffered and request allowance on both hosts. At least 5.5 seconds of the checked stretch must remain to start.
 Both hosts must support range requests for multiple pieces. The video must run at least 90 seconds, with two seconds to spare after the sample in both files.
 Each fixed sample outside the viewer's third must start at least 15 seconds away. A saved manual nudge leaves the usual checks in charge.
-Only that stretch can be heard while the remaining checks run (`BorrowSyncSpec.lean` section 7). A seek, a new pick or a failed check ends it.
+While the remaining checks run, `followPreview` compares the next five seconds of both tracks from memory, without opening another connection.
+Each stretch must start where the last one ended and agree within 100 ms of the original timing. When both tracks are quiet, Vera tries ten seconds from the same spot, waiting for buffered sound up to the fade. It still needs a match and extends by only five seconds.
+While those ten seconds load, Vera checks for samples without starting either decoder again. It checks the first five seconds of the longer recording for quiet on both tracks, in case the available track changed. One quiet track alone ends the preview at the last verified point.
+Once the mixer starts the fade back to the video's own sound, a late match can't bring the dub back before the full verdict. This also applies when a stretch is missing, unclear or out of sync. A seek or new pick cancels the check (`BorrowSyncSpec.lean` sections 7 and 8).
 The mixer keeps the decoder on success. Only the full verdict below can be saved or used for the rest of the film.
 
 | What it finds | What happens |

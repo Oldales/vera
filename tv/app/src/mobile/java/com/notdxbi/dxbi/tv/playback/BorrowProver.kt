@@ -9,14 +9,66 @@ import java.io.IOException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 /**
  * Reads a few seconds of both files at the places [BorrowFitRules] names and compares them ([BorrowSyncMatch]). The video's come
  * from its file too: the player only has what's around the viewer. Nothing of it is kept.
  */
 @OptIn(UnstableApi::class)
-internal class BorrowProver(private val decoder: (Format) -> MixDecoder = ::Ffmpeg, private val plays: (String?) -> Boolean = CastFfmpegDecoder::plays) : BorrowProof {
+internal class BorrowProver(
+    private val decoder: (Format) -> MixDecoder = ::Ffmpeg,
+    private val own: () -> VeraAudioTracks? = { null },
+    private val plays: (String?) -> Boolean = CastFfmpegDecoder::plays,
+) : BorrowProof {
     override fun hears(format: Format) = plays(format.sampleMimeType)
+
+    /** BorrowTrack.window has already applied the initial shift. The matcher should now
+     *  find zero. Never add this residual to the next measurement or to the viewer's nudge. */
+    override suspend fun buffered(check: BorrowBufferCheck): BorrowFitRules.Look? {
+        val video = own() ?: return NOTHING
+        val startMs = check.startMs
+        val margin = BorrowFitRules.NARROW_MS
+        val from = startMs - BorrowSoundEdges.LEAD_MS
+        return withContext(Dispatchers.Default) {
+            fun compare(): BorrowFitRules.Look? {
+                val length = if (check.needsContext) 2 * BorrowWindowMs.STEP_MS else BorrowWindowMs.STEP_MS
+                val to = startMs + length + BorrowSoundEdges.TAIL_MS
+                val copy = check.track.window((from - margin) * 1000, (to + margin) * 1000) ?: return null
+                val (format, samples) = video.window(check.first, from * 1000, to * 1000, ::hears) ?: return null
+                val a = hear(format, samples.map { BorrowSample(it.timeUs, it.data) }, startMs, length) { !isActive }
+                    ?: return NOTHING
+                val b = hear(copy.format, copy.samples, startMs - margin, length + 2 * margin) { !isActive }
+                    ?: return NOTHING
+                // A longer read can select another retained track. Check its first five seconds
+                // again from this decode, excluding the copy's search margins.
+                val pad = (b.size - a.size) / 2
+                val section = if (check.needsContext) a.copyOf(a.size / 2) else a
+                val filmQuiet = !BorrowSyncMatch.speaks(section)
+                val copyQuiet = !BorrowSyncMatch.speaks(b.copyOfRange(pad, pad + section.size))
+                if (filmQuiet != copyQuiet) return NOTHING
+                if (filmQuiet && !check.needsContext) {
+                    check.needsContext = true
+                    return compare()
+                }
+                return BorrowFitRules.Look(BorrowSyncMatch.look(a, b, margin, margin).hit?.offMs?.roundToLong())
+            }
+            try {
+                compare()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(BorrowLog.TAG, "buffered check failed: ${e.javaClass.simpleName}")
+                NOTHING
+            } catch (e: OutOfMemoryError) {
+                Log.w(BorrowLog.TAG, "no memory for buffered check")
+                NOTHING
+            }
+        }
+    }
 
     override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, preview: BorrowPreview?, found: (Long) -> Unit): BorrowFit {
         val piece = BorrowFitRules.pieceMs(both)
@@ -108,13 +160,15 @@ internal class BorrowProver(private val decoder: (Format) -> MixDecoder = ::Ffmp
         /** null: it begins later, ends sooner, or has a gap there */
         fun hear(fromMs: Long, longMs: Long, stop: () -> Boolean): FloatArray? {
             if (fromMs < 0 || fromMs + longMs > of.file.durationMs) return null
-            return heard(of, of.sound(reader(longMs), fromMs, longMs, stop), fromMs, longMs, stop)
+            return hear(of.file.sounds[of.track], of.sound(reader(longMs), fromMs, longMs, stop), fromMs, longMs, stop)
         }
     }
 
-    private fun heard(of: BorrowEnd, samples: List<BorrowSample>, fromMs: Long, longMs: Long, stop: () -> Boolean): FloatArray? =
+    private fun hear(format: Format, samples: List<BorrowSample>, fromMs: Long, longMs: Long, stop: () -> Boolean): FloatArray? =
         try {
-            decoder(of.file.sounds[of.track]).let { BorrowSyncEar.hear(it, it::release, samples, fromMs, longMs, stop) }
+            decoder(format).let { BorrowSyncEar.hear(it, it::release, samples, fromMs, longMs, stop) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             throw e
         } catch (e: Exception) { // (Media3's decoders throw kinds of their own; it's this piece that can't be told)

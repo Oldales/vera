@@ -38,10 +38,47 @@ interface BorrowProof {
     fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, preview: BorrowPreview? = null, found: (Long) -> Unit): BorrowFit
     /** The same a place at a time, for [BorrowPieces] */
     fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk
+    /** Sound already loaded, in video time. Null waits for more samples, a miss ends the search. */
+    suspend fun buffered(check: BorrowBufferCheck): BorrowFitRules.Look? = BorrowFitRules.Look(null)
 }
 
-class BorrowWindowMs(val fromMs: Long, val untilMs: Long) {
+/** Owned by one preview coroutine. Only the length still needed survives a wait for samples.
+ *  Never carry a timing result or decoded sound across ticks. */
+class BorrowBufferCheck(val track: BorrowTrack, val first: String?, val startMs: Long) {
+    internal var needsContext = false
+
+    fun at(first: String?, startMs: Long): BorrowBufferCheck =
+        if (this.first == first && this.startMs == startMs) this else BorrowBufferCheck(track, first, startMs)
+}
+
+class BorrowWindowMs(val fromMs: Long, untilMs: Long) {
+    /** The mixer can reach the fade before the player's clock. Once it does, don't fade back
+     *  into a preview. Only the full verdict can then bring the dub back. */
+    @Volatile var untilMs = untilMs
+        private set
+    @Volatile var fading = false
+        private set
+
+    /** Claim this buffer and its fade against the same end that [extend] checks. */
+    @Synchronized
+    fun framesLeft(first: Long, frames: Int, rate: Int, fade: Int): Long {
+        val left = untilMs * rate / 1000 - first
+        if (left < frames + fade) fading = true
+        return left
+    }
+
     fun canStart(nowMs: Long) = nowMs >= fromMs && untilMs - nowMs >= BorrowRules.READY_MARGIN_MS
+
+    /** Only the very next stretch, measured against the original shift every time (BorrowSyncSpec section 8). */
+    @Synchronized
+    fun extend(startMs: Long, nowMs: Long, current: Boolean, residualMs: Long?): Boolean {
+        if (fading || !current || startMs != untilMs || nowMs !in fromMs until untilMs || residualMs == null ||
+            residualMs !in -BorrowFitRules.SAME_MS..BorrowFitRules.SAME_MS) return false
+        untilMs = startMs + STEP_MS
+        return true
+    }
+
+    companion object { const val STEP_MS = 5_000L }
 }
 
 /** Only a manual pick may be heard while the comparison continues. Never a saved verdict. */

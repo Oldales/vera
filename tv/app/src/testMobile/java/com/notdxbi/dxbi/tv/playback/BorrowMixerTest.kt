@@ -197,6 +197,48 @@ class BorrowMixerTest {
         assertTrue(b.go(5824).all { it == ownLevel })
     }
 
+    @Test fun checkedDubContinuesAcrossTwoBoundaries() {
+        val b = blend()
+        val checked = BorrowWindowMs(0, 15_000)
+        val copy = Copy().apply { window = checked }
+        b.play(copy)
+        // Keep the same voice throughout. Each buffer straddles the old end of the checked sound.
+        for (endMs in listOf(15_000L, 20_000L)) {
+            val edge = endMs * 48
+            copy.has(edge - 4096, edge + 4096)
+            assertEquals(dub(edge - 2049), b.go(edge - 4096, 2048).last())
+            assertTrue(checked.extend(endMs, endMs - 43, true, 100L))
+            b.go(edge - 2048, 4096).forEachIndexed { i, sample ->
+                assertEquals(dub(edge - 2048 + i), sample)
+            }
+            assertTrue(b.full)
+        }
+        // Audio is loaded on both sides, but neither a stale match nor a shifted scene can extend it.
+        val end = 25_000L * 48
+        copy.has(end - 4096, end + 4096)
+        assertEquals(dub(end - 2049), b.go(end - 4096, 2048).last())
+        assertFalse(checked.extend(25_000L, 24_957L, false, 0L))
+        assertFalse(checked.extend(25_000L, 24_957L, true, 101L))
+        assertTrue(b.go(end - 2048, 4096).all { it == ownLevel })
+        // The player clock is behind what the speaker has taken. Even an exact match is too late.
+        assertFalse(checked.extend(25_000L, 24_600L, true, 0L))
+        assertFalse(b.full)
+        assertEquals(0, b.falls)
+    }
+
+    @Test fun aLateMatchCannotUndoAQueuedFade() {
+        val b = blend()
+        val checked = BorrowWindowMs(0, 15_000)
+        val edge = 15_000L * 48
+        val copy = Copy().apply { window = checked; has(edge - 4096, edge + 4096) }
+        b.play(copy)
+        assertEquals(dub(edge - 2049), b.go(edge - 4096, 2048).last())
+        b.go(edge - 2048, 1792) // Ends inside the 20 ms fade, still before the boundary.
+        assertTrue(checked.fading)
+        assertFalse(checked.extend(15_000, 14_600, true, 0))
+        assertTrue(b.go(edge - 256, 1024).all { it == ownLevel })
+    }
+
     @Test fun `it fades in where it belongs, and back`() {
         val b = blend()
         val copy = Copy().has(0, 48_000)
