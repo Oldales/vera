@@ -64,14 +64,19 @@ test("watery-droplet springs, dark glass overlays, live billboard drag, and Hold
     const veraUi = readUi("shared/VeraUi.kt");
     assert.match(veraUi, /VeraMotion\.dropletDpSpring/);
     assert.match(veraUi, /stretchDp/);
-    assert.match(veraUi, /containerColor = VeraTokens\.CinemaGlass/);
     assert.match(veraUi, /fun VeraHoldMenuCard\([\s\S]*?containerColor: Color = Dx\.Surface/);
     assert.match(veraUi, /drawRoundedFillAndBorder/);
     assert.match(veraUi, /LayoutDirection\.Rtl/);
     assert.match(veraUi, /veraCinemaRimBrush/);
     assert.match(veraUi, /role = Role\.Button/);
     assert.match(veraUi, /minimumInteractiveComponentSize\(\)/);
-    assert.match(veraUi, /Text\(label, color = actionInk/);
+
+    // (a notice lies over rows and posters: solid, or the words under it read through; Undo is never in the accent)
+    const notice = readUi("shared/VeraSnackbar.kt");
+    assert.match(notice, /\.background\(Dx\.Raised, NoticeShape\)/);
+    assert.match(notice, /border\(1\.dp, veraCinemaRimBrush, NoticeShape\)/);
+    assert.match(notice, /Text\(label, color = VeraTokens\.Ivory/);
+    assert.doesNotMatch(notice, /CinemaGlass|Dx\.Accent/);
 
     const bb = readUi("home/VeraBillboard.kt") + "\n" + readUi("home/VeraBillboardState.kt");
     // (one swipe for Home's billboard and Search's Spotlight: the card carries on the way it was thrown)

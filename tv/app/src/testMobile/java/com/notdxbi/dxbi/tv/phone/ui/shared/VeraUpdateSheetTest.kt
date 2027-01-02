@@ -665,6 +665,35 @@ class VeraUpdateSheetTest {
     }
 
     @Test
+    fun theRowSaysHowALookForAnUpdateGoes() {
+        fun note(available: String? = null) = VeraUpdatePrompt.checkNote(VeraUpdatePrompt.check.value, available)
+        val idle = "Look for a new Vera now"
+        val ready = "Vera 2.39.0 is ready — tap to update"
+        VeraUpdatePrompt.checkSeen()
+        assertEquals(idle, note())
+        assertEquals(ready, note("2.39.0"))
+
+        VeraUpdatePrompt.checked(VeraUpdatePrompt.CheckState.Looking, "Looking")
+        assertEquals("Looking", note("2.39.0"))
+        // (the page left and opened again meanwhile)
+        VeraUpdatePrompt.checkSeen()
+        assertEquals("Looking", note())
+        // (an update was found: its sheet opens, and the row names it)
+        VeraUpdatePrompt.checkOver()
+        assertEquals(ready, note("2.39.0"))
+
+        for (state in listOf(VeraUpdatePrompt.CheckState.Latest, VeraUpdatePrompt.CheckState.Failed)) {
+            VeraUpdatePrompt.checked(state, "Answer")
+            VeraUpdatePrompt.checkOver()
+            assertEquals("Answer", note())
+            // (an update found since then counts over "You have the latest")
+            assertEquals(if (state == VeraUpdatePrompt.CheckState.Latest) ready else "Answer", note("2.39.0"))
+            VeraUpdatePrompt.checkSeen()
+            assertEquals(idle, note())
+        }
+    }
+
+    @Test
     fun promptAvailableVersionAndOneShotJustUpdatedNoticeWorkCleanly() {
         assertNull(VeraUpdatePrompt.availableVersion.value)
         VeraUpdatePrompt.setAvailableVersion("2.38.622.303")

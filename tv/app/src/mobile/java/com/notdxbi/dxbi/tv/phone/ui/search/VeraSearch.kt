@@ -11,9 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
@@ -42,7 +40,6 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUiIcons
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.unit.dp
 import com.notdxbi.dxbi.tv.BuildConfig
 import com.notdxbi.dxbi.tv.phone.Stremio
 import com.notdxbi.dxbi.tv.phone.Title
@@ -56,6 +53,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSnackbarHost
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTabPager
 import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraTabPager
 import com.notdxbi.dxbi.tv.phone.ui.shared.rememberViewerScope
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraNoticeRoom
 import com.notdxbi.dxbi.tv.playback.VeraGestures
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -561,8 +559,7 @@ fun VeraSearch(
             }
             VeraSnackbarHost(
                 snackbar,
-                Modifier.align(Alignment.BottomCenter)
-                    .then(if (LocalBarSpace.current > 0.dp) Modifier.padding(bottom = LocalBarSpace.current) else Modifier.windowInsetsPadding(WindowInsets.navigationBars)),
+                Modifier.align(Alignment.BottomCenter).veraNoticeRoom(LocalBarSpace.current),
             )
         }
 

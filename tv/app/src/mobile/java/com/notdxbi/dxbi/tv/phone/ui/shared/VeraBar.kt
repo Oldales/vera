@@ -142,6 +142,9 @@ private class BarSpring(var x: Float, val k: Float) {
     fun jump(to: Float) { t = to; snap() }
 }
 
+/** How much of the screen's bottom the tab bar covers, above its own margin (screens leave this much room) */
+internal val VeraBarSpace = 96.dp
+
 /** The tab bar's height: taller with larger text */
 fun veraBarHeight(fontScale: Float) = if (fontScale > 1.2f) (58f + (fontScale - 1.2f) * 14f).dp else 58.dp
 

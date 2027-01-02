@@ -45,7 +45,7 @@ test("the phone and TV look for a release once a day, and write the clock only a
     assert.doesNotMatch(updatesKt, /VERA_WEEK_MS/, "the week wait is gone");
     assert.match(updatesKt, /if \(isBeta\) \(if \(isColdStart\) BETA_COLD_CHECK_MS else BETA_CHECK_MS\) else VERA_CHECK_MS/);
     assert.match(updatesKt, /if \(!asked\(\) && !shouldRunAutoCheck\(now, lastPersisted, BuildConfig\.IS_BETA, isColdStart\)\) \{/);
-    assert.match(updatesKt, /fun checkApp\(activity: MainActivity, veraAsked: Boolean = false\)/);
+    assert.match(updatesKt, /fun checkApp\(activity: MainActivity, veraAsked: Boolean = false, inRow: Boolean = false\)/);
     assert.match(updatesKt, /val isSkipped = prefs\.getString\("skipped", null\) == latest/);
     assert.match(updatesKt, /if \(!asked\(\) && isSkipped\) return/);
     assert.match(updatesKt, /val live = try \{ fromApi\(\) \}[^\n]*\n\s*if \(live != null\) prefs\.edit\(\)\.putLong\("veraLastCheck", System\.currentTimeMillis\(\)\)\.apply\(\)/);

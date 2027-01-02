@@ -1,5 +1,9 @@
 package com.notdxbi.dxbi.tv.phone.ui
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraCinemaArc
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraFade
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import android.content.Intent
@@ -184,13 +188,18 @@ fun ProfileScreen(
                 val availableUpdate by VeraUpdatePrompt.availableVersion.collectAsState()
                 com.notdxbi.dxbi.tv.phone.ui.settings.GroupHeading("Help", first = false)
                 Line(VeraUiIcons.Tune, "Setup guide", "Addons, profiles, database keys and Lumi", onClick = { veraGate(onSetup) })
+                // (the row itself says how the look goes: a notice would cover it)
+                val updateCheck by VeraUpdatePrompt.check.collectAsState()
+                androidx.lifecycle.compose.LifecycleStartEffect(Unit) { onStopOrDispose { VeraUpdatePrompt.checkSeen() } }
                 Line(
                     VeraUiIcons.Refresh,
                     "Check for updates",
-                    availableUpdate?.let { "Vera $it is ready — tap to update" } ?: "Look for a new Vera now",
+                    VeraUpdatePrompt.checkNote(updateCheck, availableUpdate),
                     badge = if (availableUpdate != null) "Update" else null,
+                    state = updateCheck?.state,
                 ) {
-                    (veraContext as? com.notdxbi.dxbi.tv.MainActivity)?.let { com.notdxbi.dxbi.tv.Updates.checkApp(it, veraAsked = true) }
+                    if (updateCheck?.state != VeraUpdatePrompt.CheckState.Looking)
+                        (veraContext as? com.notdxbi.dxbi.tv.MainActivity)?.let { com.notdxbi.dxbi.tv.Updates.checkApp(it, veraAsked = true, inRow = true) }
                 }
                 Line(VeraUiIcons.BugReport, "Report a problem", "Send a note and recent errors to your configured sync server") { reporting = true }
                 com.notdxbi.dxbi.tv.phone.ui.settings.GroupHeading("Account", first = false)
@@ -332,10 +341,11 @@ private fun ReportDialog(stremio: Stremio, onClose: () -> Unit) {
 }
 
 @Composable
-fun Line(icon: ImageVector, title: String, note: String?, badge: String? = null, onClick: () -> Unit) {
+fun Line(icon: ImageVector, title: String, note: String?, badge: String? = null, state: VeraUpdatePrompt.CheckState? = null, onClick: () -> Unit) {
     val view = androidx.compose.ui.platform.LocalView.current
     Row(
-        Modifier.fillMaxWidth().veraPress(0.982f).clickable {
+        // (TalkBack says the row again when its line changes under a tap)
+        Modifier.fillMaxWidth().then(if (state != null) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier).veraPress(0.982f).clickable {
             VeraHaptics.tick(view)
             onClick()
         }.padding(horizontal = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.gutter, vertical = com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace.listRowVertical + VeraSpace.xs),
@@ -355,7 +365,16 @@ fun Line(icon: ImageVector, title: String, note: String?, badge: String? = null,
             }
             note?.let { Text(it, color = Dx.Faint, style = MaterialTheme.typography.bodySmall) }
         }
-        Icon(VeraUiIcons.ChevronRight, contentDescription = null, tint = Dx.Faint)
+        // (all three in the chevron's place, so nothing in the row moves)
+        Crossfade(state, animationSpec = tween(VeraMotion.Dur.Ui), label = "lineState") { s ->
+            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                when (s) {
+                    VeraUpdatePrompt.CheckState.Looking -> VeraCinemaArc(size = 18.dp, color = Dx.Muted)
+                    VeraUpdatePrompt.CheckState.Latest -> Icon(VeraUiIcons.CheckCircle, contentDescription = null, tint = VeraTokens.StatusOk)
+                    else -> Icon(VeraUiIcons.ChevronRight, contentDescription = null, tint = Dx.Faint)
+                }
+            }
+        }
     }
 }
 

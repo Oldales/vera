@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Notices are easier to read (Android phone and tablet):** the short messages at the bottom ("Row hidden", "You have the latest") were see-through bars as wide as the screen, high enough over the tab bar to lie on
+  the page's rows, so the words under them read through. They're solid now, only as wide as their words, and right over the tab bar. *Undo* is plain light text instead of a coloured button. *Check for updates* in Profile
+  says in its own row how it goes, with a spinner and then a green tick, so nothing covers the row you tapped (`VeraSnackbar.kt`, `VeraUpdatePrompt.check`).
 - **Hear a dub while Vera checks the rest (Android phone and tablet).** On an unmetered connection, when you pick another copy's audio, Vera can play up to 15 seconds of the scene you're watching as soon as a distant scene confirms the timing. It keeps the same picture. If you jump away or the next check disagrees, you hear the video's own sound while Vera works out where the dub fits.
 
 - **Vera knows a show's ending music (Android phone and tablet):** for many shows nobody has looked up when the credits start. While an episode loads, the phone now compares the sound of its last minutes with
