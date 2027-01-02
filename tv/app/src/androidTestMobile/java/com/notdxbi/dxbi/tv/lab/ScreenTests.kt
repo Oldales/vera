@@ -213,13 +213,23 @@ class ScreenTests : ScreenCase() {
             for ((x, y) in listOf(0.2f to 0.42f, 0.8f to 0.42f, 0.2f to 0.42f)) {
                 // (the test moves Lumi's clock on itself: GitHub's phone draws 3 frames a second, and the loading screen gives up after 40 s.
                 // With the star on Lumi: while it's away, a tap did nothing before either)
-                instrumentation.runOnMainSync { while (!lumi.starReady) lumi.step(1f / 60f) }
+                var tappedAt = 0f
+                instrumentation.runOnMainSync {
+                    while (!lumi.starReady) lumi.step(1f / 60f)
+                    tappedAt = lumi.introElapsed
+                }
                 device.click((device.displayWidth * x).toInt(), (device.displayHeight * y).toInt())
                 // (the eyes went to the finger's side, and it's gone again. Each tap is on the other side than the one before)
-                if (!until { lumi.pointerX * (x - 0.5f) > 0f && !lumi.pointerActive }) throw AssertionError("$style: the tap at $x, $y never reached Lumi")
+                val arrived = until {
+                    var there = false
+                    instrumentation.runOnMainSync { there = lumi.pointerX * (x - 0.5f) > 0f && !lumi.pointerActive }
+                    there
+                }
+                if (!arrived) throw AssertionError("$style: the tap at $x, $y never reached Lumi")
                 var startedOver = false
                 instrumentation.runOnMainSync {
-                    // (it would dip first, then start from 0)
+                    // (it would dip first, then start from 0: by now it can have done both)
+                    startedOver = lumi.introElapsed < tappedAt
                     repeat(30) {
                         val before = lumi.introElapsed
                         lumi.step(1f / 60f)
