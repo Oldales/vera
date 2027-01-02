@@ -12,6 +12,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -29,10 +31,13 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -113,13 +118,14 @@ fun VeraSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modifier) {
         },
         contentAlignment = Alignment.BottomCenter,
         label = "veraNotice",
-    ) { shown -> if (shown != null) VeraNoticePill(shown, here = { transition.currentState == EnterExitState.Visible }) }
+    ) { shown -> if (shown != null) VeraNoticePill(shown, here = transition.currentState == EnterExitState.Visible) }
 }
 
-/** [here]: it's all on the screen. While one takes another's place, a tap on the old one's Undo lands on the new one's */
+/** [here]: it's all on the screen. While one takes another's place, a press meant for the old one's Undo lands on the new one's */
 @Composable
-private fun VeraNoticePill(data: SnackbarData, here: () -> Boolean) {
+private fun VeraNoticePill(data: SnackbarData, here: Boolean) {
     val view = LocalView.current
+    val ready by rememberUpdatedState(here)
     val label = data.visuals.actionLabel
     Row(
         // (the margins are inside what fades: a see-through layer cuts a shadow off at its edge)
@@ -161,13 +167,25 @@ private fun VeraNoticePill(data: SnackbarData, here: () -> Boolean) {
         if (label != null) Box(
             Modifier
                 .heightIn(min = VeraSize.touch)
+                // (a press that begins too early counts for nothing, to its end. Not `enabled`: a button that's turned on
+                // with the finger on it takes the finger's going for a tap)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (ready) return@awaitEachGesture
+                        down.consume()
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
                 .veraPress(0.94f)
                 .clickable(
                     role = Role.Button,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) {
-                    if (!here()) return@clickable
                     VeraHaptics.tick(view)
                     data.performAction()
                 }

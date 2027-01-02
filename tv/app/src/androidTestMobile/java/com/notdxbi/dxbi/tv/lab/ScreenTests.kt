@@ -81,8 +81,9 @@ class ScreenTests : ScreenCase() {
         open()
         waitForHome()
         fun say(words: String, name: String, show: () -> Unit) {
-            // (a slow emulator can take longer to look than a notice stays: then it's said again)
-            if (!until { instrumentation.runOnMainSync(show); shows(words, 3_000) }) throw AssertionError("\"$words\" never showed. On screen: ${words()}")
+            instrumentation.runOnMainSync(show)
+            // (what the test read of the screen before can stay as it was for the first notice: seen once, so it reads it anew)
+            if (!until(8_000) { instrumentation.uiAutomation.clearCache(); shows(words, 0) }) throw AssertionError("\"$words\" never showed. On screen: ${words()}")
             SystemClock.sleep(400)
             keep(name)
         }
