@@ -1,5 +1,6 @@
 package com.notdxbi.dxbi.tv.phone
 
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraBarSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSpace
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.FlightValue
@@ -13,6 +14,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraCalmFade
 import com.notdxbi.dxbi.tv.phone.ui.shared.rememberVeraTitleMotion
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraHoldIn
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraHoldOut
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraNoticeRoom
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraTitleRoot
 import android.net.Uri
 import androidx.compose.foundation.layout.safeDrawing
@@ -110,9 +112,6 @@ private enum class Tab(val route: String, val label: String, val on: ImageVector
     Addons("addons", "Addons", VeraUiIcons.AddonsOn, VeraUiIcons.AddonsOff),
     Profile("profile", "Profile", VeraUiIcons.ProfileOn, VeraUiIcons.ProfileOff),
 }
-
-/** How much of the screen's bottom the tab bar covers, above [barBottom] (screens leave this much room) */
-private val BarSpace = 96.dp
 
 /**
  * The room under the tab bar's labels. dx.bi runs full screen, so with the system bars hidden their
@@ -216,10 +215,7 @@ fun PhoneApp(engine: Engine) {
             }
             com.notdxbi.dxbi.tv.phone.ui.shared.VeraSnackbarHost(
                 notices,
-                Modifier.align(Alignment.BottomCenter).padding(horizontal = VeraSpace.gutter).then(
-                    if (snackbarBarInset > 0.dp && !castCovers) Modifier.padding(bottom = snackbarBarInset)
-                    else Modifier.windowInsetsPadding(WindowInsets.navigationBars),
-                ),
+                Modifier.align(Alignment.BottomCenter).veraNoticeRoom(if (castCovers) 0.dp else snackbarBarInset),
             )
         }
     }
@@ -442,7 +438,7 @@ private fun ScreensNav(
         fun barRoom(onTab: Boolean) = when {
             !onTab -> 0.dp
             sideways -> castBar
-            else -> BarSpace + bottom + castBar
+            else -> VeraBarSpace + bottom + castBar
         }
         val barInset = barRoom(tab != null)
         androidx.compose.runtime.DisposableEffect(Unit) {
