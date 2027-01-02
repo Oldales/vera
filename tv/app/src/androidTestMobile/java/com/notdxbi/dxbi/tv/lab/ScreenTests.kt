@@ -211,21 +211,22 @@ class ScreenTests : ScreenCase() {
             waitFor("Starting…")
             val lumi = VeraStarting.activeStage.value ?: throw AssertionError("$style: no Lumi on the loading screen")
             for ((x, y) in listOf(0.2f to 0.42f, 0.8f to 0.42f, 0.2f to 0.42f)) {
-                // (with the star on Lumi: while it's away, a tap did nothing before either)
-                if (!until { lumi.starReady }) throw AssertionError("$style: the star never came home")
-                var at = lumi.introElapsed
+                // (the test moves Lumi's clock on itself: GitHub's phone draws 3 frames a second, and the loading screen gives up after 40 s.
+                // With the star on Lumi: while it's away, a tap did nothing before either)
+                instrumentation.runOnMainSync { while (!lumi.starReady) lumi.step(1f / 60f) }
                 device.click((device.displayWidth * x).toInt(), (device.displayHeight * y).toInt())
-                // (the eyes go to the finger's side: the tap got there. Each tap is on the other side than the one before)
-                if (!until { lumi.pointerX * (x - 0.5f) > 0f }) throw AssertionError("$style: the tap at $x, $y never reached Lumi")
-                // (by the entrance's own clock, however slow the phone draws: Lumi would dip first, then start from 0)
-                val enough = lumi.introElapsed + 0.5f
-                val wentOn = until {
-                    val now = lumi.introElapsed
-                    if (lumi.replayDipRemaining > 0f || now < at) throw AssertionError("$style: a tap at $x, $y started the entrance over (it was at $at s, now $now s)")
-                    at = now
-                    now >= enough
+                // (the eyes went to the finger's side, and it's gone again. Each tap is on the other side than the one before)
+                if (!until { lumi.pointerX * (x - 0.5f) > 0f && !lumi.pointerActive }) throw AssertionError("$style: the tap at $x, $y never reached Lumi")
+                var startedOver = false
+                instrumentation.runOnMainSync {
+                    // (it would dip first, then start from 0)
+                    repeat(30) {
+                        val before = lumi.introElapsed
+                        lumi.step(1f / 60f)
+                        if (lumi.replayDipRemaining > 0f || lumi.introElapsed <= before) startedOver = true
+                    }
                 }
-                if (!wentOn) throw AssertionError("$style: the entrance stood still at $at s after a tap at $x, $y")
+                if (startedOver) throw AssertionError("$style: a tap at $x, $y started the entrance over")
             }
             if (VeraStarting.activeStage.value !== lumi) throw AssertionError("$style: the loading screen has another Lumi now")
             keep("beside-$style")
