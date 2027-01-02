@@ -417,7 +417,8 @@ class VeraFranchiseResolver internal constructor(
             return CollectionResolveResult(merged, shownIds, tmdbRes.rawParts, combinedMap)
         }
         val remForAni = colDeadlineMs - System.currentTimeMillis()
-        val canAskAni = !skipLiveAnilist && isAnime && IMDB_ID_RE.matches(imdbId) && remForAni >= 500L
+        val wantsLiveAni = !skipLiveAnilist && isAnime && IMDB_ID_RE.matches(imdbId)
+        val canAskAni = wantsLiveAni && remForAni >= 500L
         if (canAskTvdb && canAskAni) {
             val tvdbComplete = AtomicBoolean(true)
             val aniComplete = AtomicBoolean(true)
@@ -463,6 +464,9 @@ class VeraFranchiseResolver internal constructor(
             }
             if (ani == null) completeFlag.set(false)
             else if (ani.collection != null) return ani
+        } else if (wantsLiveAni) {
+            // Budget was below the 500 ms floor to ask AniList: never cache this miss as complete.
+            completeFlag.set(false)
         }
         return CollectionResolveResult(
             null,

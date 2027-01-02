@@ -2401,7 +2401,10 @@ test("canonical franchises Round 2 regressions: M1 aligned TMDB protection, M4 s
     assert.ok(prevColRelCount >= 6);
 
     // Second full run with TVDB returning HTTP 500 -> degraded, keeps tvdb:8116 + relations, writes 0 franchise shards
+    // and removes any stale `r2/franchise-checked.json` left in a reused `--out` directory (S3).
     const out2 = join(tmp, "out2");
+    mkdirSync(join(out2, "r2"), { recursive: true });
+    writeFileSync(join(out2, "r2", "franchise-checked.json"), JSON.stringify(["tv:stale"]));
     const sum2 = await runCatalogBuild({
       mode: "full",
       fixtures: fxDir,
@@ -2417,6 +2420,7 @@ test("canonical franchises Round 2 regressions: M1 aligned TMDB protection, M4 s
     assert.equal(sum2.franchiseStats.tvdbDegraded, true);
     assert.equal(sum2.r2.franchiseShards, 0, "degraded full build must not overwrite franchises/ R2 shards");
     assert.equal(sum2.r2.franchiseByTitleShards, 0, "degraded full build must not overwrite franchise-by-title/ R2 shards");
+    assert.equal(existsSync(join(out2, "r2", "franchise-checked.json")), false, "degraded/withheld full build must delete stale franchise-checked.json in reused --out");
     const db2 = new DatabaseSync(sum2.outDbPath);
     try {
       const cols = db2.prepare("SELECT imdb_id, collection_id FROM titles WHERE imdb_id IN ('tt9000002','tt9000006','tt9000007') ORDER BY imdb_id").all().map((r) => ({ ...r }));

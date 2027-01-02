@@ -546,7 +546,7 @@ def resolveParallelAnimeCollection
   if tvdbFound then
     { hasCollection := true, fromTvdb := true, complete := !tvdbFailed }
   else if aniFound then
-    { hasCollection := true, fromTvdb := false, complete := !tvdbFailed }
+    { hasCollection := true, fromTvdb := false, complete := !tvdbFailed && !aniFailed }
   else
     { hasCollection := false, fromTvdb := false, complete := !tvdbFailed && !aniFailed }
 
@@ -562,6 +562,10 @@ theorem parallel_anime_anilist_failure_does_not_taint_tvdb :
 theorem parallel_anime_tvdb_partial_marks_incomplete (aniFound aniFailed : Bool) :
     (resolveParallelAnimeCollection true true aniFound aniFailed).complete = false := by
   rfl
+
+theorem parallel_anime_anilist_partial_marks_incomplete (tvdbFailed : Bool) :
+    (resolveParallelAnimeCollection false tvdbFailed true true).complete = false := by
+  cases tvdbFailed <;> rfl
 
 theorem parallel_anime_both_miss_anilist_fail_marks_incomplete (tvdbFailed : Bool) :
     (resolveParallelAnimeCollection false tvdbFailed false true).complete = false := by
