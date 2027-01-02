@@ -1,7 +1,7 @@
 // Pending-title carryover, record hash stamping, SQLite snapshot assembly, delta SQL & R2 shard emission.
 
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -302,7 +302,12 @@ export function writeCatalogSnapshotAndOutputs({
       const sorted = [...animeStudiosMap].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
       writeFileSync(join(r2Dir, ANIME_STUDIOS_FILE), JSON.stringify(Object.fromEntries(sorted)));
     }
-    if (franchiseCheckedIds && !tvdbDegraded) writeFranchiseChecked(r2Dir, franchiseCheckedIds);
+    if (franchiseCheckedIds && !tvdbDegraded) {
+      writeFranchiseChecked(r2Dir, franchiseCheckedIds);
+    } else {
+      // Remove any stale file in a reused local `--out` directory when checked IDs are withheld.
+      rmSync(join(r2Dir, FRANCHISE_CHECKED_FILE), { force: true });
+    }
   } else {
     r2Manifest = { ...prevR2Manifest };
   }

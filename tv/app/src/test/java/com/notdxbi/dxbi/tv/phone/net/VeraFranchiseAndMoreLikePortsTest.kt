@@ -543,4 +543,58 @@ class VeraFranchiseAndMoreLikePortsTest {
         assertNull(neither.collection)
         assertFalse(neitherComplete)
     }
+
+    @Test
+    fun animeShortBudgetSkippingAnilistMarksIncomplete() = runBlocking {
+        // S1: anime with no TVDB key and < 500 ms remaining skips AniList (`canAskAni == false`),
+        // so it MUST mark completeFlag = false rather than caching the miss for 7 days.
+        val aniAsked = AtomicInteger(0)
+        val resolver = VeraFranchiseResolver(
+            catalogPort = null,
+            tvdbPort = null,
+            anilistPort = object : FranchiseAnilistPort {
+                override suspend fun queryRelations(searchTitle: String, timeoutMs: Int): Pair<JSONObject?, Boolean> {
+                    aniAsked.incrementAndGet()
+                    return frierenAnilist to true
+                }
+            },
+            imageBase = "https://img.fake/t/p",
+        )
+        val complete = AtomicBoolean(true)
+        val res = resolver.resolveCollection(
+            tmdbPort = fakeTmdbFranchisePort(),
+            type = "series",
+            tmdbId = 209867,
+            imdbId = "tt22248376",
+            details = JSONObject().put("name", "Frieren: Beyond Journey's End").put("first_air_date", "2023-09-29"),
+            collectionId = null,
+            fallbackColName = null,
+            isAnime = true,
+            today = "2026-12-14",
+            colDeadlineMs = System.currentTimeMillis() + 350L,
+            completeFlag = complete,
+        )
+        assertNull(res.collection)
+        assertEquals("budget < 500 ms skips AniList", 0, aniAsked.get())
+        assertFalse("skipping AniList due to short budget must mark incomplete", complete.get())
+
+        // With skipLiveAnilist = true (Step 5 checked miss), short budget stays complete.
+        val completeChecked = AtomicBoolean(true)
+        val resChecked = resolver.resolveCollection(
+            tmdbPort = fakeTmdbFranchisePort(),
+            type = "series",
+            tmdbId = 209867,
+            imdbId = "tt22248376",
+            details = JSONObject().put("name", "Frieren: Beyond Journey's End").put("first_air_date", "2023-09-29"),
+            collectionId = null,
+            fallbackColName = null,
+            isAnime = true,
+            today = "2026-12-14",
+            colDeadlineMs = System.currentTimeMillis() + 350L,
+            completeFlag = completeChecked,
+            skipLiveAnilist = true,
+        )
+        assertNull(resChecked.collection)
+        assertTrue("explicit Step 5 skipLiveAnilist stays complete", completeChecked.get())
+    }
 }
