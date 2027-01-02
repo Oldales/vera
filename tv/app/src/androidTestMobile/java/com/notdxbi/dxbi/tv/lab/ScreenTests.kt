@@ -213,11 +213,19 @@ class ScreenTests : ScreenCase() {
             for ((x, y) in listOf(0.2f to 0.42f, 0.8f to 0.42f, 0.2f to 0.42f)) {
                 // (with the star on Lumi: while it's away, a tap did nothing before either)
                 if (!until { lumi.starReady }) throw AssertionError("$style: the star never came home")
-                val before = lumi.introElapsed
+                var at = lumi.introElapsed
                 device.click((device.displayWidth * x).toInt(), (device.displayHeight * y).toInt())
-                SystemClock.sleep(600)
-                val after = lumi.introElapsed
-                if (after <= before) throw AssertionError("$style: a tap at $x, $y took the entrance from $before s back to $after s")
+                // (the eyes go to the finger's side: the tap got there. Each tap is on the other side than the one before)
+                if (!until { lumi.pointerX * (x - 0.5f) > 0f }) throw AssertionError("$style: the tap at $x, $y never reached Lumi")
+                // (by the entrance's own clock, however slow the phone draws: Lumi would dip first, then start from 0)
+                val enough = lumi.introElapsed + 0.5f
+                val wentOn = until {
+                    val now = lumi.introElapsed
+                    if (lumi.replayDipRemaining > 0f || now < at) throw AssertionError("$style: a tap at $x, $y started the entrance over (it was at $at s, now $now s)")
+                    at = now
+                    now >= enough
+                }
+                if (!wentOn) throw AssertionError("$style: the entrance stood still at $at s after a tap at $x, $y")
             }
             if (VeraStarting.activeStage.value !== lumi) throw AssertionError("$style: the loading screen has another Lumi now")
             keep("beside-$style")
