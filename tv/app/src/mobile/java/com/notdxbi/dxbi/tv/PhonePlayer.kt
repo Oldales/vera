@@ -168,7 +168,7 @@ class PhonePlayer(private val host: PlayerHost, private val stream: JSONObject) 
             mix = mixer,
             freeLine = { !veraPlayback.isMobileData() && activity.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false },
             wantedLanguages = { listOf(prefs.audioLanguage.orEmpty(), prefs.lastAudio.orEmpty(), stream.optString("audioLanguage"), stream.optString("audioLanguage2"), java.util.Locale.getDefault().language) },
-            proof = com.notdxbi.dxbi.tv.playback.BorrowProver(),
+            proof = com.notdxbi.dxbi.tv.playback.BorrowProver(own = { film?.sound }),
             makeCheck = { BorrowSyncCheck(activity, adult = !BorrowSyncLog.mayWrite(stream)) { film?.sound } },
         )
     }

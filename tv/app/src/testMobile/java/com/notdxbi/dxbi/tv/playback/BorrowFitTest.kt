@@ -11,6 +11,9 @@ import org.junit.Test
 import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 /** Whether a copy's sound fits, before it's heard (vera/proofs/BorrowSyncSpec.lean, section 5) */
 class BorrowFitTest {
@@ -237,6 +240,120 @@ class BorrowFitTest {
         prover.check(BorrowEnd(film, 0, Budget(left)), BorrowEnd(copy, 0, Budget(left)), both, stop, HashMap()) { found += it }
 
     private val shared by lazy { knocks(1, 420) }
+
+    @Test fun onlyNextCheckedStretchCanExtendPlayback() {
+        val window = BorrowWindowMs(1_000, 16_000)
+        assertFalse(window.extend(16_000, 999, true, 0))
+        assertFalse(window.extend(16_000, 16_000, true, 0))
+        assertFalse(window.extend(16_000, 12_000, false, 0))
+        assertFalse(window.extend(16_000, 12_000, true, null))
+        assertFalse(window.extend(16_000, 12_000, true, -101))
+        assertFalse(window.extend(16_001, 12_000, true, 0))
+        assertTrue(window.extend(16_000, 12_000, true, -100))
+        assertFalse(window.extend(16_000, 12_000, true, 0))
+        assertEquals(21_000L, window.untilMs)
+    }
+
+    @Test fun bufferedAudioConfirmsTheNextSceneWithoutReadingTheFileAgain() = runBlocking {
+        // Room tone in both tracks, including 100 ms on both sides for the resampling filter.
+        val pcm = knocks(17, 32).apply { fill(0.0005f, 9 * rate - rate / 10, 15 * rate + rate / 10) }
+        val film = Sound(pcm, listOf("en"))
+        val source = Sound(later(0.43, pcm), listOf("es"))
+        val video = VeraAudioTracks(2 shl 20)
+        video.has("en", film.sounds.first())
+        var starts = 0
+        val prover = BorrowProver({ starts++; plain(it) }, { video }) { true }
+        val sound = BorrowTrack(source.reader(0), source.sounds.first(), null, null) { throw it }
+        val window = BorrowWindowMs(0, 15_000)
+        try {
+            sound.fit(-430_000L)
+            sound.start()
+            sound.prime(0)
+            withTimeout(5_000) { while (sound.aheadUs(0) < 32_000_000L) delay(5) }
+            sound.stop() // The reader is done. Only the retained samples are available.
+            assertNull("video hasn't loaded yet", prover.buffered(BorrowBufferCheck(sound, "en", 15_000)))
+            assertEquals(0, starts)
+            val reader = film.reader(0)
+            fun loadSecond() = reader.read(0)!!.forEach { video.add("en", it.timeUs, 0, it.data) }
+            repeat(18) { loadSecond() }
+            val quiet = BorrowBufferCheck(sound, "en", 10_000)
+            assertNull("quiet stretch needs more buffered context", prover.buffered(quiet))
+            assertEquals("decode the first five seconds once per track", 2, starts)
+            repeat(15) { assertNull(prover.buffered(quiet.at("en", 10_000))) }
+            assertEquals("polling for more samples must not restart either decoder", 2, starts)
+            assertFalse("changing the preferred track resets the check", quiet.at("fr", 10_000).needsContext)
+            repeat(3) { loadSecond() }
+            assertEquals(0L, prover.buffered(quiet)?.offMs)
+            assertEquals("one longer comparison", 4, starts)
+            // The film has 21 seconds. Only a fresh five-second check can finish here.
+            val next = prover.buffered(quiet.at("en", 15_000))
+            assertTrue(window.extend(15_000, 11_000, true, next?.offMs))
+            assertEquals(6, starts)
+            while (!reader.ended) loadSecond()
+            val reads = film.reads to source.reads
+            val result = prover.buffered(BorrowBufferCheck(sound, "en", 20_000))
+            assertTrue(window.extend(20_000, 16_000, true, result?.offMs))
+            // Same copy but the wrong timing. It must not get 430 ms further out every time.
+            sound.fit(0L)
+            // The dub enters and leaves the quiet scene 430 ms later. At either edge,
+            // reject immediately even though matching knocks follow the quiet scene.
+            fun speaks(pcm: FloatArray, start: Long) = (start * rate / 1000).toInt().let { BorrowSyncMatch.speaks(pcm.copyOfRange(it, it + 5 * rate)) }
+            for (start in listOf(9_000L, 10_450L)) {
+                assertTrue("exactly one side is quiet at $start", speaks(film.pcm, start) != speaks(source.pcm, start))
+                val before = starts
+                val rejected = requireNotNull(prover.buffered(BorrowBufferCheck(sound, "en", start)))
+                assertFalse("one quiet track must stop before matching at $start", rejected.heard)
+                assertNull(rejected.offMs)
+                assertEquals("no longer comparison at $start", before + 2, starts)
+            }
+            val shifted = prover.buffered(BorrowBufferCheck(sound, "en", 25_000))
+            assertEquals(430.0, shifted!!.offMs!!.toDouble(), 6.0)
+            assertFalse(window.extend(25_000, 21_000, true, shifted.offMs))
+            assertEquals(25_000L, window.untilMs)
+            assertEquals(reads, film.reads to source.reads)
+        } finally {
+            sound.close()
+        }
+    }
+
+    /** The track it began with has only the quiet five seconds. Another one has all ten, with sound over the dub's silence. */
+    @Test fun longerReadFromAnotherTrackMustBeQuietToo() = runBlocking {
+        val whole = knocks(17, 32)
+        val pcm = whole.copyOf().apply { fill(0.0005f, 9 * rate, 15 * rate + rate / 10) }
+        val source = Sound(pcm, listOf("es"))
+        val video = VeraAudioTracks(4 shl 20)
+        fun loader(id: String, sound: Sound): (Int) -> Unit {
+            video.has(id, sound.sounds.first())
+            val reader = sound.reader(0)
+            return { seconds -> repeat(seconds) { reader.read(0)!!.forEach { video.add(id, it.timeUs, 0, it.data) } } }
+        }
+        val film = loader("en", Sound(pcm, listOf("en")))
+        val commentary = loader("fr", Sound(whole, listOf("fr")))
+        var starts = 0
+        val prover = BorrowProver({ starts++; plain(it) }, { video }) { true }
+        val sound = BorrowTrack(source.reader(0), source.sounds.first(), null, null) { throw it }
+        try {
+            sound.start()
+            sound.prime(0)
+            withTimeout(5_000) { while (sound.aheadUs(0) < 31_000_000L) delay(5) }
+            sound.stop()
+            film(18)
+            val check = BorrowBufferCheck(sound, "en", 10_000)
+            assertNull(prover.buffered(check))
+            assertTrue(check.needsContext)
+            assertEquals(2, starts)
+            commentary(22)
+            val other = requireNotNull(prover.buffered(check))
+            assertEquals("the longer read was decoded", 4, starts)
+            assertFalse("its first five seconds have sound and the dub's don't", other.heard)
+            assertNull(other.offMs)
+            // With the track it began with there in full, the same sounds agree.
+            film(4)
+            assertEquals(0L, prover.buffered(check)?.offMs)
+        } finally {
+            sound.close()
+        }
+    }
 
     @Test fun missedOptionalReadStillChecksAllThreePlaces() {
         var failNext = false

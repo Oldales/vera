@@ -680,7 +680,116 @@ theorem no_short_preview (here other : Hit) (now : Nat) (free buffered budget : 
     free ∧ buffered ∧ budget ∧ now + 5500 ≤ here.place + 15000 := by
   simp only [withPreview, Bool.and_eq_true, decide_eq_true_eq] at h
   exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.2.2⟩
+/-! ## 8. While the regular check runs, hear only contiguous stretches already checked.
+  Each new measurement uses the original playback map, so the allowed error cannot accumulate. -/
 
+structure Extension where
+  start : Nat
+  now : Nat
+  current : Bool
+  renderedFade : Bool
+  /-- The same five seconds of each track in video time, excluding the search margins. -/
+  filmQuiet : Bool
+  copyQuiet : Bool
+  /-- The film's same five seconds, out of the longer recording: that one can be of another track. -/
+  longFilmQuiet : Bool
+  /-- Measured offset at a start and length. Missing samples give no offset yet. -/
+  measure : Nat → Nat → Option Int
 
+def Extension.residual (e : Extension) : Option Int :=
+  if e.filmQuiet != e.copyQuiet then none
+  else if e.filmQuiet then (if e.longFilmQuiet then e.measure e.start 10000 else none)
+  else e.measure e.start 5000
+
+/-- One preview owns the pending check. Each key names one boundary and preferred track.
+    Remember only the length to request, never a match or any samples. -/
+structure CheckKey where
+  start : Nat
+  track : Option Nat
+  deriving DecidableEq
+
+def retryLength (pending : Option CheckKey) (key : CheckKey) : Nat :=
+  if pending = some key then 10000 else 5000
+
+theorem retries_stay_long (key : CheckKey) : retryLength (some key) key = 10000 := by
+  simp [retryLength]
+
+theorem fresh_check_on_change (old key : CheckKey)
+    (h : old.start ≠ key.start ∨ old.track ≠ key.track) :
+    retryLength (some old) key = 5000 := by
+  have ne : old ≠ key := by intro eq; subst old; simp at h
+  simp [retryLength, ne]
+
+def admits (lo hi : Nat) (e : Extension) : Bool :=
+  (e.current && !e.renderedFade) && decide (e.start = hi ∧ lo ≤ e.now ∧ e.now < hi) &&
+    match e.residual with
+    | none => false
+    | some d => near d 0
+
+def advance (lo hi : Nat) (e : Extension) : Nat :=
+  if admits lo hi e then hi + 5000 else hi
+
+theorem one_quiet_side_stops (lo hi : Nat) (e : Extension) (h : e.filmQuiet ≠ e.copyQuiet) :
+    advance lo hi e = hi := by
+  simp [advance, admits, Extension.residual, h]
+
+/-- A longer recording with sound there says nothing about a quiet copy, whatever it measures. -/
+theorem longer_recording_still_quiet (lo hi : Nat) (e : Extension)
+    (quiet : e.filmQuiet ∧ e.copyQuiet) (other : e.longFilmQuiet = false) :
+    advance lo hi e = hi := by
+  simp [advance, admits, Extension.residual, quiet.1, quiet.2, other]
+
+theorem waiting_does_not_extend (lo hi : Nat) (e : Extension)
+    (quiet : e.filmQuiet ∧ e.copyQuiet) (missing : e.measure e.start 10000 = none) :
+    advance lo hi e = hi := by
+  simp [advance, admits, Extension.residual, quiet.1, quiet.2, missing]
+
+/-- The speaker may already have the fade even while the player clock is behind it. -/
+theorem no_reopen_after_fade (lo hi : Nat) (e : Extension) (h : e.renderedFade) :
+    advance lo hi e = hi := by
+  simp [advance, admits, h]
+
+theorem extension_checked (lo hi : Nat) (e : Extension) (h : hi < advance lo hi e) :
+    e.current ∧ e.start = hi ∧ lo ≤ e.now ∧ e.now < hi ∧
+    ∃ d, e.residual = some d ∧ -100 ≤ d ∧ d ≤ 100 := by
+  unfold advance at h
+  split at h
+  · rename_i he
+    simp only [admits, Bool.and_eq_true, decide_eq_true_eq] at he
+    obtain ⟨⟨⟨a, _⟩, b, c, f⟩, g⟩ := he
+    refine ⟨a, b, c, f, ?_⟩
+    cases hd : e.residual with
+    | none => simp [hd] at g
+    | some d =>
+      simp [hd, near, sameMs] at g
+      exact ⟨d, rfl, by omega, by omega⟩
+  · omega
+
+theorem quiet_needs_match (lo hi : Nat) (e : Extension) (h : hi < advance lo hi e)
+    (quiet : e.filmQuiet ∨ e.copyQuiet) :
+    e.filmQuiet ∧ e.copyQuiet ∧ e.longFilmQuiet ∧ ∃ d, e.measure hi 10000 = some d ∧ -100 ≤ d ∧ d ≤ 100 := by
+  obtain ⟨_, eq, _, _, d, matched, bounds⟩ := extension_checked lo hi e h
+  cases a : e.filmQuiet <;> cases b : e.copyQuiet <;>
+    simp [Extension.residual, a, b, eq] at quiet matched ⊢
+  exact ⟨matched.1, d, matched.2, bounds⟩
+
+/-- Every millisecond added, even over many checks, belongs to an accepted measurement. -/
+theorem no_unchecked_gap (lo hi t : Nat) (xs : List Extension)
+    (h : hi ≤ t) (ht : t < xs.foldl (advance lo) hi) :
+    ∃ e ∈ xs, admits lo e.start e ∧ e.start ≤ t ∧ t < e.start + 5000 := by
+  induction xs generalizing hi with
+  | nil => simp only [List.foldl_nil] at ht; omega
+  | cons e xs ih =>
+    simp only [List.foldl_cons] at ht
+    by_cases before : t < advance lo hi e
+    · have eq := (extension_checked lo hi e (by omega)).2.1
+      refine ⟨e, List.mem_cons_self, ?_⟩
+      rw [eq]
+      unfold advance at before
+      split at before
+      · exact ⟨by assumption, h, before⟩
+      · omega
+    · obtain ⟨f, hf, ok⟩ := ih _ (by omega) ht
+      exact ⟨f, List.mem_cons_of_mem _ hf, ok⟩
 
 end BorrowSync

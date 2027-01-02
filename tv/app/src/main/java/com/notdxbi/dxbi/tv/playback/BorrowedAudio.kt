@@ -78,7 +78,7 @@ class BorrowedAudio(
     /** The viewer's languages, for the one that's got ready before they ask ([BorrowMixRules.which]) */
     private val wantedLanguages: () -> List<String> = { emptyList() },
     /** Compares a copy with the video before it's heard; null (a TV): one as long as the video is taken to fit */
-    proof: BorrowProof? = null,
+    private val proof: BorrowProof? = null,
 ) {
     /** [languages], [looking], [getting], [failed] or [has] changed: for a menu that isn't Compose, the TV's. Main thread. */
     var onStateChanged: (() -> Unit)? = null
@@ -177,13 +177,38 @@ class BorrowedAudio(
     /** Loading for the current pick. Only a locally checked stretch may be mixed before a verdict. */
     private var trying: BorrowTrack? = null
     private var previewing: BorrowTrack? = null
+    private var previewJob: Job? = null
 
     private fun stopPreview() {
+        previewJob?.cancel()
+        previewJob = null
         previewing?.let { mix?.rest(it) }
         previewing = null
     }
+
+    /** The comparison can be waiting on a distant part of either file. Use only sound already
+     *  here, one contiguous piece at a time. Never pass these looks to the saved verdict. */
+    private suspend fun followPreview(player: ExoPlayer, sound: BorrowTrack, window: BorrowWindowMs, turn: Int) {
+        val proof = proof ?: return
+        fun current() = previewing === sound && trying === sound && turns.turn == turn && !sound.over &&
+            sound.viewerUs == 0L && canMix(player, sound.format) && stillAllowed()
+        var check = BorrowBufferCheck(sound, ownTrackId(), window.untilMs)
+        while (!window.fading && current()) {
+            val start = window.untilMs
+            val left = start - player.currentPosition
+            if (left <= 0 || start + BorrowWindowMs.STEP_MS > player.duration) return
+            if (left <= BorrowRules.READY_MARGIN_MS + BorrowFitRules.NARROW_MS && player.isPlaying) {
+                check = check.at(ownTrackId(), start)
+                val result = proof.buffered(check)
+                if (result != null && check.first == ownTrackId() &&
+                    !window.extend(start, player.currentPosition, current(), result.offMs)) return
+            }
+            delay(TICK_MS)
+        }
+    }
     /** The video's own sound that played last: it's back when the other is lost */
     private var own: TrackSelectionOverride? = null
+    private fun ownTrackId() = own?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]).id?.substringAfterLast(':') }
     private var starvedMs = 0L
     /** [track] gets ready to be heard again, and the video's own sound plays until then */
     private var returning = false
@@ -987,6 +1012,7 @@ class BorrowedAudio(
                         sound.prime(player.currentPosition * 1000, buffered(player))
                         previewing = sound
                         mix?.preview(sound, window)
+                        previewJob = scope.launch { followPreview(player, sound, window, turn) }
                         Log.i(TAG, "local audio checked, ${window.untilMs - player.currentPosition} ms left")
                     }
                 }
@@ -996,6 +1022,11 @@ class BorrowedAudio(
                     }
                 }
                 asking = false
+                // The verdict can change the time map. Discard any look made with the old one.
+                if (made != null && previewing === made) {
+                    previewJob?.cancel()
+                    previewJob = null
+                }
                 map = way(index)
                 if (map != null) {
                     val sound = made ?: startTrackFor(opened, language, map)
@@ -1671,7 +1702,7 @@ class BorrowedAudio(
         // (while the spare is on its way it has a time of its own)
         val which = track ?: return
         if (mixed && !canMix(exo, which.format)) unmix(exo, which)
-        if (turns.sound == BorrowTurns.Sound.BORROWED) check?.tick(exo, which, own?.let { it.mediaTrackGroup.getFormat(it.trackIndices[0]).id?.substringAfterLast(':') }, timing.laterMs, TICK_MS)
+        if (turns.sound == BorrowTurns.Sound.BORROWED) check?.tick(exo, which, ownTrackId(), timing.laterMs, TICK_MS)
         else if (checks.isInitialized()) check?.over()
         if (failoverJob?.isActive == true || returning) return
         // (a file read whole takes much of the line, which can have become slower since it was measured: the film comes first)
