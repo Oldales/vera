@@ -87,7 +87,7 @@ class BorrowCompareTest {
     private fun compare(film: String = "film", check: (BorrowEnd, () -> Boolean) -> BorrowFit) = BorrowCompare(
         object : BorrowProof {
             override fun hears(format: Format) = true
-            override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, found: (Long) -> Unit): BorrowFit { films += film; first?.let(found); hits += places; return check(copy, stop) }
+            override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, preview: BorrowPreview?, found: (Long) -> Unit): BorrowFit { films += film; first?.let(found); hits += places; return check(copy, stop) }
             override fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk = asks(copy)
         },
         at(film), BorrowLimits(), "eng",
@@ -316,7 +316,7 @@ class BorrowCompareTest {
         val c = BorrowCompare(
             object : BorrowProof {
                 override fun hears(format: Format) = true
-                override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, found: (Long) -> Unit): BorrowFit = BorrowFit.Unsure(null)
+                override fun check(film: BorrowEnd, copy: BorrowEnd, both: Boolean, stop: () -> Boolean, hits: MutableMap<Long, Long>, preview: BorrowPreview?, found: (Long) -> Unit): BorrowFit = BorrowFit.Unsure(null)
                 override fun ask(film: BorrowEnd, copy: BorrowEnd, stop: () -> Boolean): BorrowAsk = asks(copy)
             },
             at("film"), BorrowLimits(), "jpn",

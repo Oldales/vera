@@ -601,4 +601,86 @@ def endsAt (began now most : Nat) : Nat := max now (began + most)
 
 theorem one_time_for_all (began now most : Nat) (h : now ≤ began + most) : endsAt began now most = began + most := Nat.max_eq_right h
 
+/-! ## 7. Hearing only the checked stretch during a manual pick.
+  One of the two places must be in the middle third. A shared opening (even together with
+  shared credits) cannot open the mixer. Only the regular verdict can remove the bounds. -/
+
+def corroborates (here other : Hit) : Bool :=
+  decide (here.third ≠ other.third) && (here.third == 1 || other.third == 1) &&
+    decide (here.place + 15000 ≤ other.place ∨ other.place + 15000 ≤ here.place) &&
+    near here.off other.off
+
+theorem shared_titles_insufficient (a b : Hit) (ha : a.third ≠ 1) (hb : b.third ≠ 1) :
+    corroborates a b = false := by simp [corroborates, ha, hb]
+
+theorem independent_match (a b : Hit) (h : corroborates a b) :
+    a.third ≠ b.third ∧ (a.place + 15000 ≤ b.place ∨ b.place + 15000 ≤ a.place) ∧
+    near a.off b.off = true := by
+  simp only [corroborates, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1.1.1, h.1.2, h.2⟩
+
+/-- The mixer checks whole output buffers, in frames, including after a seek. -/
+def within (lo hi first count : Int) : Bool := decide (lo ≤ first ∧ first + count ≤ hi)
+
+theorem only_checked_frames (lo hi first count i : Int) (h : within lo hi first count)
+    (h₁ : first ≤ i) (h₂ : i < first + count) : lo ≤ i ∧ i < hi := by
+  simp [within] at h
+  omega
+
+theorem past_end_is_own (lo hi first count : Int) (h : hi < first + count) :
+    within lo hi first count = false := by simp [within]; omega
+
+/-- The fixed observations and the optional local observation arrive one at a time. -/
+inductive Observation where
+  | fixed (slot : Fin 3) (hit : Hit)
+  | nearby (hit : Hit)
+
+structure Checks where
+  slots : Fin 3 → Option Int
+  hits : List Hit
+  preview : Option Hit
+
+def observe (s : Checks) : Observation → Checks
+  | .fixed i h => { s with slots := fun j => if j = i then some h.off else s.slots j, hits := h :: s.hits }
+  | .nearby h => { s with preview := some h }
+
+def fixedOnly : Observation → Bool
+  | .fixed .. => true
+  | .nearby .. => false
+
+/-- Removing all local looks, wherever interleaved, preserves both the verdict inputs and the cut search. -/
+theorem same_evidence (xs : List Observation) (s t : Checks) (a : s.slots = t.slots) (b : s.hits = t.hits) :
+    (xs.foldl observe s).slots = ((xs.filter fixedOnly).foldl observe t).slots ∧
+    (xs.foldl observe s).hits = ((xs.filter fixedOnly).foldl observe t).hits := by
+  induction xs generalizing s t with
+  | nil => exact ⟨a, b⟩
+  | cons x xs ih =>
+    cases x with
+    | fixed i h =>
+      simp only [List.filter_cons, fixedOnly, ite_true, List.foldl_cons]
+      apply ih <;> simp [observe, a, b]
+    | nearby h =>
+      simp only [List.filter_cons, fixedOnly, Bool.false_eq_true, ite_false, List.foldl_cons]
+      exact ih _ _ a b
+
+/-- The local sample is extra. It never fills in a missing fixed check, even on a perfect match. -/
+def withPreview (here other : Hit) (now : Nat) (free buffered budget : Bool)
+    (first mid last : Option Int) : Bool × Fit :=
+  (free && buffered && budget && corroborates here other &&
+    decide (here.place ≤ now ∧ now + 5500 ≤ here.place + 15000), judge first mid last)
+
+theorem still_needs_all_three (here other : Hit) (now : Nat) (free buffered budget : Bool)
+    (a m z : Option Int) (off : Int)
+    (h : (withPreview here other now free buffered budget a m z).2 = .fits off) :
+    ∃ x y w, a = some x ∧ m = some y ∧ z = some w ∧ near off x = true ∧ near off y = true ∧ near off w = true :=
+  fits_everywhere a m z off h
+
+theorem no_short_preview (here other : Hit) (now : Nat) (free buffered budget : Bool)
+    (a m z : Option Int) (h : (withPreview here other now free buffered budget a m z).1) :
+    free ∧ buffered ∧ budget ∧ now + 5500 ≤ here.place + 15000 := by
+  simp only [withPreview, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.2.2⟩
+
+
+
 end BorrowSync

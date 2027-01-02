@@ -27,6 +27,46 @@ class BorrowFitTest {
 
     private fun off(fit: BorrowFit) = (fit as BorrowFit.Fits).offMs
 
+    @Test fun localMatchCanBeHeardWhileTheThirdCheckIsStillOutstanding() {
+        for (at in listOf(10_000L, hour / 4, hour / 2, hour * 7 / 10, hour - 120_000)) {
+            val order = ArrayList<String>()
+            val hits = HashMap<Long, Long>()
+            val preview = BorrowPreview(at, { true }) { window, shift ->
+                assertEquals(at, window.fromMs)
+                assertEquals(at + 15_000, window.untilMs)
+                assertEquals(410L, shift)
+                assertTrue(window.canStart(at + 9_500))
+                assertFalse(window.canStart(at + 9_501))
+                assertFalse(window.canStart(at - 1))
+                assertEquals(1, hits.size)
+                assertTrue(BorrowListen.third(at, hour) == 1 || hits.keys.any { BorrowListen.third(it, hour) == 1 })
+                order += "heard"
+            }
+            val ask = { placeMs: Long, aroundMs: Long ->
+                assertEquals(at, placeMs)
+                assertEquals(400L, aroundMs)
+                order += "here"
+                410L
+            }
+            val fit = BorrowFitRules.check(hour, hour, true, hits, preview, ask) { _, _, _ ->
+                order += "distant"
+                BorrowFitRules.Look(if (hits.isEmpty()) 400 else 420)
+            }
+            assertEquals(listOf("distant", "here", "heard", "distant", "distant"), order)
+            assertEquals(420L, off(fit))
+            assertEquals(setOf(hour / 10, hour / 2, hour * 85 / 100), hits.keys)
+            val edge = if (at < hour / 2) hour / 10 else hour * 85 / 100
+            hits.clear()
+            assertSame(BorrowFit.Moves, BorrowFitRules.check(hour, hour, true, hits, preview, ask) { place, _, _ ->
+                BorrowFitRules.Look(if (place == edge) 1_500 else 400)
+            })
+            order.clear()
+            val tight = BorrowPreview(at, { false }) { _, _ -> error("no request budget") }
+            assertEquals(400L, off(BorrowFitRules.check(hour, hour, true, HashMap(), tight, ask) { _, _, _ -> BorrowFitRules.Look(400) }))
+            assertTrue(order.isEmpty())
+        }
+    }
+
     @Test fun oneAsLongAsTheVideoTakesThreeCheapLooks() {
         val asked = Asked({ 40 })
         assertEquals(40L, off(asked.check(hour, hour + 400)))
@@ -194,9 +234,51 @@ class BorrowFitTest {
     /** What a first place that agreed said */
     private val found = ArrayList<Long>()
     private fun fit(film: Sound, copy: Sound, both: Boolean = true, left: Long = Long.MAX_VALUE, stop: () -> Boolean = { false }) =
-        prover.check(BorrowEnd(film, 0, Budget(left)), BorrowEnd(copy, 0, Budget(left)), both, stop, HashMap(), { found += it })
+        prover.check(BorrowEnd(film, 0, Budget(left)), BorrowEnd(copy, 0, Budget(left)), both, stop, HashMap()) { found += it }
 
     private val shared by lazy { knocks(1, 420) }
+
+    @Test fun missedOptionalReadStillChecksAllThreePlaces() {
+        var failNext = false
+        val film = Sound(shared, listOf("en"))
+        val copy = Sound(shared, listOf("en"), fails = { failNext.also { failNext = false } })
+        val preview = BorrowPreview(30_000, { failNext = true; true }) { _, _ -> error("unverified audio") }
+        val hits = HashMap<Long, Long>()
+        assertEquals(BorrowFit.Fits(0), prover.check(BorrowEnd(film, 0, Budget(Long.MAX_VALUE)),
+            BorrowEnd(copy, 0, Budget(Long.MAX_VALUE)), true, { false }, hits, preview) {})
+        assertFalse(failNext)
+        assertEquals(setOf(42_000L, 210_000L, 357_000L), hits.keys)
+    }
+
+    @Test fun realSamplesNeedIndependentAgreementAndTheThirdCanStillReject() {
+        val film = Sound(shared, listOf("en"))
+        val heard = ArrayList<Long>()
+        fun check(pcm: FloatArray, at: Long = 30_000): BorrowFit {
+            val hits = HashMap<Long, Long>()
+            val preview = BorrowPreview(at, { true }) { _, shift ->
+                assertEquals(1, hits.size)
+                heard += shift
+            }
+            return prover.check(BorrowEnd(film, 0, Budget(Long.MAX_VALUE)),
+                BorrowEnd(Sound(pcm, listOf("en")), 0, Budget(Long.MAX_VALUE)), true, { false }, hits, preview) {}
+        }
+        val wrong = knocks(3, 420)
+        shared.copyInto(wrong, 0, 0, 80 * rate)
+        shared.copyInto(wrong, 340 * rate, 340 * rate)
+        assertTrue(check(wrong) is BorrowFit.Unsure)
+        assertTrue(heard.isEmpty())
+        val late = later(0.43)
+        assertTrue(check(late, 415_000) is BorrowFit.Fits)
+        assertTrue(heard.isEmpty())
+        assertTrue(check(late) is BorrowFit.Fits)
+        assertEquals(430.0, heard.single().toDouble(), 6.0)
+        val cut = shared.copyOf()
+        late.copyInto(cut, 320 * rate, 320 * rate, cut.size)
+        assertSame(BorrowFit.Moves, check(cut))
+        assertEquals(2, heard.size)
+        assertSame(BorrowFit.Moves, check(cut, 350_000))
+        assertEquals("conflicting local shift must stay silent", 2, heard.size)
+    }
     /** The same, [by] seconds later: with something else in front (or without its beginning), and what doesn't matter over it */
     private fun later(by: Double, of: FloatArray = shared): FloatArray {
         val shift = (by * rate).toInt()

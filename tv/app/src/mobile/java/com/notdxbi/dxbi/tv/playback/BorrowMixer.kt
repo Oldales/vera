@@ -16,6 +16,8 @@ import kotlin.math.roundToInt
 
 /** Where a voice's sound comes from: [BorrowDonor], or a test's */
 interface MixSource {
+    /** The only part checked so far, in the video's time. Null after the whole copy passes. */
+    val window: BorrowWindowMs? get() = null
     /** How much later the viewer wants it than it was found to fit, in microseconds */
     val laterUs: Long
     val ring: MixRing?
@@ -48,6 +50,9 @@ class MixBlend {
     @Volatile private var loud: MixSource? = null
     /** The same for the piece it has yet to take */
     private var next: MixSource? = null
+    /** A preview can be withdrawn while the output still has part of a buffer to take. */
+    private var pendingPreview: MixSource? = null
+    fun revoked(): Boolean = pendingPreview?.let { !on || wanted !== it } == true
     /** What goes to the speaker is the other copy's alone, and it's the one that is wanted */
     val full: Boolean get() = on && loud.let { it != null && it === wanted }
 
@@ -170,7 +175,8 @@ class MixBlend {
             val at = first - later
             source.at(at, hurry = there(target!!, first) < frames + shape.fade)
         }
-        others.removeAll { it.gain == 0 }
+        // A withdrawn preview may not fade into the next selection.
+        others.removeAll { it.gain == 0 || it.source.window != null }
     }
 
     /** Whether this piece is held back a moment longer: a jump, and the other copy isn't there yet */
@@ -179,6 +185,7 @@ class MixBlend {
         val first = first(us)
         aim(first, frames)
         val target = target ?: return false
+        if (target.source.window != null) return false
         val at = first - target.later
         val nothing = target.source.ended || target.source.lacks(at, at + frames + shape!!.fade)
         val waits = BorrowMixRules.waits(on, goal(target, first, frames), fresh, spent || nothing, heldMs)
@@ -188,6 +195,7 @@ class MixBlend {
 
     /** [input]'s samples to [out], from its first on */
     fun mix(input: ByteBuffer, us: Long, out: ByteBuffer) {
+        pendingPreview = null
         val shape = shape ?: run { out.put(input); return }
         val n = shape.channels
         val frames = input.remaining() / (2 * n)
@@ -195,6 +203,23 @@ class MixBlend {
         counted = first + frames
         aim(first, frames)
         val target = target
+        // A seek or the end of the checked part must also silence an already loud voice.
+        // Never treat that boundary as a stall, which would hold back a later promotion.
+        var leftInWindow = Long.MAX_VALUE
+        if (target != null) target.source.window?.let { window ->
+            // Round both edges inward at rates such as 44.1 kHz.
+            val start = (window.fromMs * shape.rate + 999) / 1000
+            leftInWindow = window.untilMs * shape.rate / 1000 - first
+            if (!on || wanted !== target.source || first < start || frames > leftInWindow) {
+                target.gain = 0
+                up = null
+                fresh = false
+                next = null
+                out.put(input)
+                return
+            }
+            pendingPreview = target.source
+        }
         val up = target != null && hears(target, first, frames)
         val fade = shape.fade
         if (fresh) {
@@ -215,12 +240,13 @@ class MixBlend {
             val read = ring?.read(first - v.later, frames, v.samples) ?: 0
             // (what's there after this piece says how loud it can still be)
             v.there = if (read < frames) read else ring!!.there(first - v.later).coerceAtLeast(frames)
+            if (v === target && leftInWindow < v.there) v.there = leftInWindow.toInt()
         }
         if (own.size < frames * n) own = ShortArray(frames * n)
         input.asShortBuffer().get(own, 0, frames * n)
         input.position(input.position() + frames * 2 * n)
         // (its thread can have begun anew since `up`: then it has less than that, or nothing)
-        val alone = target != null && others.isEmpty() && up && target.gain == fade && target.there >= frames
+        val alone = target != null && others.isEmpty() && up && target.gain == fade && target.there >= frames && leftInWindow >= frames + fade
         if (alone) {
             for (i in 0 until frames * n) out.putShort(target!!.samples[i])
         } else for (f in 0 until frames) {
@@ -269,6 +295,7 @@ class BorrowMixer(
     override var onBroken: (BorrowTrack) -> Unit = {}
 
     private class Donor(val of: BorrowDonor) : MixSource {
+        @Volatile override var window: BorrowWindowMs? = null
         override val laterUs: Long get() = of.track.viewerUs
         override val ring: MixRing? get() = of.ring
         override val ended: Boolean get() = of.ended || of.over
@@ -280,7 +307,11 @@ class BorrowMixer(
 
     override fun plays(format: Format): Boolean = format.sampleMimeType in BorrowedAudio.FFMPEG_COMPILED && CastFfmpegDecoder.plays(format.sampleMimeType)
 
-    override fun play(track: BorrowTrack) {
+    override fun preview(track: BorrowTrack, window: BorrowWindowMs) = start(track, window)
+
+    override fun play(track: BorrowTrack) = start(track, null)
+
+    private fun start(track: BorrowTrack, window: BorrowWindowMs?) {
         val had = donors.firstOrNull { it.of.track === track && !it.of.over }
         // (the one before has what it needs to fade out)
         donors.removeAll { d -> (d !== had).also { if (it) d.of.close() } }
@@ -288,6 +319,7 @@ class BorrowMixer(
             donors += it
             it.of.start()
         }
+        donor.window = window
         blend.play(donor)
     }
 
@@ -345,6 +377,12 @@ class BorrowMixer(
                 blend.mix(buffer.duplicate().order(ByteOrder.nativeOrder()), us, mixed)
                 mixed.flip()
                 held = true
+            }
+            // Keep the same output buffer and position on retries, replacing only unconsumed bytes.
+            if (blend.revoked()) {
+                val own = buffer.duplicate()
+                own.position(own.position() + mixed.position())
+                mixed.duplicate().put(own)
             }
             if (!super.handleBuffer(mixed, presentationTimeUs, encodedAccessUnitCount)) return false
             held = false
