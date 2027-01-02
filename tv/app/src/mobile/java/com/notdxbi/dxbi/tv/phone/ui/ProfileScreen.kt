@@ -196,7 +196,7 @@ fun ProfileScreen(
                     "Check for updates",
                     VeraUpdatePrompt.checkNote(updateCheck, availableUpdate),
                     badge = if (availableUpdate != null) "Update" else null,
-                    state = updateCheck?.state,
+                    state = VeraUpdatePrompt.checkShown(updateCheck, availableUpdate)?.state,
                 ) {
                     if (updateCheck?.state != VeraUpdatePrompt.CheckState.Looking)
                         (veraContext as? com.notdxbi.dxbi.tv.MainActivity)?.let { com.notdxbi.dxbi.tv.Updates.checkApp(it, veraAsked = true, inRow = true) }

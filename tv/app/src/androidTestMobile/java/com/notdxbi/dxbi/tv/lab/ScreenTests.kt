@@ -359,9 +359,16 @@ class ScreenTests : ScreenCase() {
     fun profile() {
         openTab("Profile, Sam", "Your stats")
         pages("profile")
+        instrumentation.runOnMainSync { VeraUpdatePrompt.checked(VeraUpdatePrompt.CheckState.Looking, "Looking for an update…") }
+        waitFor("Looking for an update")
+        SystemClock.sleep(400)
+        keep("profile-looking")
         instrumentation.runOnMainSync { VeraUpdatePrompt.checked(VeraUpdatePrompt.CheckState.Latest, "You have the latest: Vera 2.39.0") }
         waitFor("You have the latest")
         shot("profile-up-to-date")
+        instrumentation.runOnMainSync { VeraUpdatePrompt.checked(VeraUpdatePrompt.CheckState.Failed, "Couldn't check right now. Tap to try again.") }
+        waitFor("Tap to try again")
+        shot("profile-check-failed")
         tap("Report a problem")
         waitFor("What went wrong")
         shot("report")

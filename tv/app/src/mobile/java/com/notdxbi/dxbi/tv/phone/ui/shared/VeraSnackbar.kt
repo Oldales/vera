@@ -1,6 +1,7 @@
 package com.notdxbi.dxbi.tv.phone.ui.shared
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
@@ -112,11 +113,12 @@ fun VeraSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modifier) {
         },
         contentAlignment = Alignment.BottomCenter,
         label = "veraNotice",
-    ) { shown -> if (shown != null) VeraNoticePill(shown) }
+    ) { shown -> if (shown != null) VeraNoticePill(shown, here = { transition.currentState == EnterExitState.Visible }) }
 }
 
+/** [here]: it's all on the screen. While one takes another's place, a tap on the old one's Undo lands on the new one's */
 @Composable
-private fun VeraNoticePill(data: SnackbarData) {
+private fun VeraNoticePill(data: SnackbarData, here: () -> Boolean) {
     val view = LocalView.current
     val label = data.visuals.actionLabel
     Row(
@@ -165,6 +167,7 @@ private fun VeraNoticePill(data: SnackbarData) {
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) {
+                    if (!here()) return@clickable
                     VeraHaptics.tick(view)
                     data.performAction()
                 }

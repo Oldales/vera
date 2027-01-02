@@ -45,12 +45,12 @@ object VeraUpdatePrompt {
     /** The page with the row is gone: an old answer isn't there when it comes back. A look still under way is */
     fun checkSeen() { _check.update { it?.takeIf { c -> c.state == CheckState.Looking } } }
 
+    /** What the row shows of [check], in its line and its sign: "You have the latest" is over once an update is known */
+    fun checkShown(check: Check?, available: String?): Check? = check?.takeIf { available == null || it.state != CheckState.Latest }
+
     /** The row's line: a known update stays there, unless a new look is under way or just failed */
-    fun checkNote(check: Check?, available: String?): String = when {
-        check != null && (available == null || check.state != CheckState.Latest) -> check.words
-        available != null -> "Vera $available is ready — tap to update"
-        else -> "Look for a new Vera now"
-    }
+    fun checkNote(check: Check?, available: String?): String =
+        checkShown(check, available)?.words ?: available?.let { "Vera $it is ready — tap to update" } ?: "Look for a new Vera now"
 
     /** One-shot version string queued when Vera launches right after finishing an in-app update. */
     private val _justUpdatedVersion = MutableStateFlow<String?>(null)

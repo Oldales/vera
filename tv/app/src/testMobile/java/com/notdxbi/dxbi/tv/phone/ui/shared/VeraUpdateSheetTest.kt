@@ -688,6 +688,9 @@ class VeraUpdateSheetTest {
             assertEquals("Answer", note())
             // (an update found since then counts over "You have the latest")
             assertEquals(if (state == VeraUpdatePrompt.CheckState.Latest) ready else "Answer", note("2.39.0"))
+            // (and its green tick goes with it)
+            assertEquals(state.takeIf { it != VeraUpdatePrompt.CheckState.Latest }, VeraUpdatePrompt.checkShown(VeraUpdatePrompt.check.value, "2.39.0")?.state)
+            assertEquals(state, VeraUpdatePrompt.checkShown(VeraUpdatePrompt.check.value, null)?.state)
             VeraUpdatePrompt.checkSeen()
             assertEquals(idle, note())
         }
