@@ -21,9 +21,6 @@ final class LumiHit {
     var starY: Float = 0
     /** 0 while there is no star on the tuft or thrown from it. */
     var starR: Float = 0
-    /** A tap above Lumi, between here and its head and this far to the side, plays the entrance again. */
-    var replayTop: Float = 0
-    var replayReach: Float = 0
 
     func onStar(_ p: CGPoint) -> Bool {
         starR > 0 && hypotf(Float(p.x) - starX, Float(p.y) - starY) <= starR
@@ -35,12 +32,6 @@ final class LumiHit {
         let dx = (px - x) / (rx * 1.06)
         let dy = (py - (top + ry * 0.62)) / (ry * 0.85)
         return py >= top - ry * 0.06 && dx * dx + dy * dy <= 1.05
-    }
-
-    func replays(_ p: CGPoint) -> Bool {
-        let px = Float(p.x)
-        let py = Float(p.y)
-        return py < top && py > replayTop && abs(px - x) <= replayReach
     }
 
     func across(_ p: CGPoint) -> Float {
@@ -181,13 +172,12 @@ private final class StageLinkProxy: NSObject {
 /**
  * Touching Lumi, the same on the three loading screens.
  * Finger squashes on land, tap brings a mood, still hold pets, pull stretches, tap on star throws it,
- * eyes follow the finger, and tapping the space above Lumi replays the entrance.
+ * and the eyes follow the finger. Beside Lumi that is all a tap does: the entrance never starts over under a finger.
  */
 struct LumiStageTouchOverlay: UIViewRepresentable {
     var physics: LumiStagePhysics
     var hit: LumiHit
     var consumeDrag: Bool
-    var onResumeFromFreeze: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
@@ -216,7 +206,6 @@ struct LumiStageTouchOverlay: UIViewRepresentable {
         gesture.physics = physics
         gesture.hit = hit
         gesture.consumeDrag = consumeDrag
-        gesture.onResumeFromFreeze = onResumeFromFreeze
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -238,7 +227,6 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
     weak var physics: LumiStagePhysics?
     weak var hit: LumiHit?
     var consumeDrag = false
-    var onResumeFromFreeze: (() -> Void)?
 
     private let slop: CGFloat = 12
     private weak var activeTouch: UITouch?
@@ -246,9 +234,7 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
     private var downTime: TimeInterval = 0
     private var onStar = false
     private var onBody = false
-    private var replays = false
     private var moved = false
-    private var woke = false
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
@@ -274,11 +260,9 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
         // (when the finger did it, not when the app got round to it: on a busy phone a quick tap would count as a hold)
         downTime = touch.timestamp
         moved = false
-        woke = false
 
         onStar = hit.onStar(downPos)
         onBody = !onStar && hit.onBody(downPos)
-        replays = !onStar && !onBody && !physics.star.thrown && physics.mayReplay && hit.replays(downPos)
 
         look(downPos, in: view)
         if onStar {
@@ -286,7 +270,7 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
         } else if onBody {
             physics.pressBody(hit.across(downPos))
         } else {
-            woke = physics.wake()
+            _ = physics.wake()
         }
         if consumeDrag && (onBody || onStar) {
             state = .began
@@ -334,9 +318,7 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
         activeTouch = nil
         onStar = false
         onBody = false
-        replays = false
         moved = false
-        woke = false
         if let physics {
             physics.pointerActive = false
             if wasBody {
@@ -347,25 +329,15 @@ fileprivate final class LumiStageGestureRecognizer: UIGestureRecognizer {
 
     private func finish(lifted: Bool, heldMs: Int64) {
         let wasBody = onBody
-        let wasReplays = replays
-        let wasMoved = moved
-        let wasWoke = woke
         activeTouch = nil
         onStar = false
         onBody = false
-        replays = false
         moved = false
-        woke = false
 
         if let physics {
             physics.pointerActive = false
             if wasBody {
                 physics.releaseBody(lifted: lifted, heldMs: heldMs)
-            }
-            if wasReplays && lifted && !wasMoved && !wasWoke && Float(heldMs) < LumiStagePhysics.petHoldS * 1000 {
-                let wasFrozen = physics.freezePreview
-                physics.replayIntro()
-                if wasFrozen { onResumeFromFreeze?() }
             }
         }
         state = (state == .began || state == .changed) ? (lifted ? .ended : .cancelled) : .failed

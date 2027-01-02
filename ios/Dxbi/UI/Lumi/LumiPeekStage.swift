@@ -57,8 +57,7 @@ struct VeraLumiStage: View {
                 LumiStageTouchOverlay(
                     physics: physics,
                     hit: hit,
-                    consumeDrag: consumeDrag,
-                    onResumeFromFreeze: { driver.wakeIfNeeded() }
+                    consumeDrag: consumeDrag
                 )
             }
         }
@@ -160,7 +159,6 @@ private struct LumiPeekCanvas: View {
             let h = Float(size.height)
             guard w > 1, h > 1 else { return }
             let cx = w * 0.5
-            let isLandscape = w > h
 
             cache.ensure(width: w, height: h, look: look)
             guard let art = cache.art, let peek = cache.peek, let spark = cache.spark else { return }
@@ -169,8 +167,6 @@ private struct LumiPeekCanvas: View {
             let baseY = cache.baseY
             let u = cache.u
 
-            hit.replayTop = h * (isLandscape ? 0.34 : 0.25)
-            hit.replayReach = w * 0.36
             hit.unit = art.unit
 
             let t = calm ? LumiStagePhysics.introDurationS + 1 : physics.introElapsed

@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Tapping beside Lumi no longer starts its entrance over (Android phone and tablet, iPhone and iPad):** while a video was loading, a tap in the space above Lumi, also well to the side, played the whole
+  entrance again. Now Lumi only looks at your finger there. Tapping Lumi and its star still do what they did, and the preview in *Customise Lumi* keeps its *Replay* button
+  (`LumiTouch.kt`, `LumiTouch.swift`, `LumiTouchSpec.lean`).
 - **Hear a dub while Vera checks the rest (Android phone and tablet).** On an unmetered connection, when you pick another copy's audio, Vera can play up to 15 seconds of the scene you're watching as soon as a distant scene confirms the timing. It keeps the same picture. If you jump away or the next check disagrees, you hear the video's own sound while Vera works out where the dub fits.
 
 - **Vera knows a show's ending music (Android phone and tablet):** for many shows nobody has looked up when the credits start. While an episode loads, the phone now compares the sound of its last minutes with

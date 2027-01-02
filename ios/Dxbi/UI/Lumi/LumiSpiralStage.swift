@@ -51,8 +51,7 @@ struct VeraLumiSpiralStage: View {
                 LumiStageTouchOverlay(
                     physics: physics,
                     hit: hit,
-                    consumeDrag: consumeDrag,
-                    onResumeFromFreeze: { driver.wakeIfNeeded() }
+                    consumeDrag: consumeDrag
                 )
             }
         }
@@ -84,7 +83,6 @@ private final class LumiSpiralCache {
     var unitPx: Float = 1
     var domeW: Float = 136
     var baseY: Float = 0
-    var topLimit: Float = 0
     var floorR: Float = 100
     var glowR: Float = 70
     var floorGrad: CGGradient?
@@ -114,7 +112,6 @@ private final class LumiSpiralCache {
         self.unitPx = upx
         self.domeW = dw
         self.baseY = stageArt.baseY
-        self.topLimit = topLim
         self.floorR = dw * 0.95
         self.glowR = LumiSpiralChoreo.starTip * upx * 1.9
 
@@ -216,8 +213,6 @@ private struct LumiSpiralCanvas: View {
             hit.starX = starPxX
             hit.starY = starPxY
             hit.starR = (!calm && physics.starThere) ? physics.star.reach * unitPx : 0
-            hit.replayTop = cache.topLimit
-            hit.replayReach = hit.rx * 1.6
 
             context.withCGContext { cg in
                 // 1. Soft floor light pool

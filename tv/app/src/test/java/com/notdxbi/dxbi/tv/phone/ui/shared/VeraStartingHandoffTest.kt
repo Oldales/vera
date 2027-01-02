@@ -307,14 +307,6 @@ class VeraStartingHandoffTest {
             "Expected eyes to track upward coil during Beat 2 (hover=$eyeYHover, coil=$eyeYCoil)",
             eyeYCoil < -0.628f && (eyeYHover - eyeYCoil) > 0.015f,
         )
-
-        // Frozen dev-gallery intro preview (:curtain-ember at 0.24s) unfreezes cleanly on beam tap without replay dip jump
-        e.setIntroPreviewTime(0.24f)
-        assertTrue(e.freezePreview)
-        e.replayIntro()
-        assertFalse(e.freezePreview)
-        assertEquals(0f, e.replayDipRemaining, 0.0001f)
-        assertEquals(0.24f, e.introElapsed, 0.0001f)
     }
 
     @Test

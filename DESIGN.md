@@ -76,7 +76,8 @@ Eyes are **Dots**, **Cozy** (the same dot under an arched lid, lower on the outs
   and leans away from that side. A tap brings the next mood when it lifts. Holding still for `400 ms` pets: eyes shut, a
   small press, the hand followed, a cross Lumi calmed, Delight after. Three quick strokes bring the guide's *Giggle*. A
   pull stretches Lumi, less and less the further it goes. One touch has one meaning. One that starts early in the
-  entrance (Peek: before `0.74 s`; Flare: until just after the star lands) only squashes, lightly.
+  entrance (Peek: before `0.74 s`; Flare: until just after the star lands) only squashes, lightly. A tap beside or above
+  Lumi only draws its eyes: no touch ever starts the entrance over.
 - **The star** leans about the tip it rests on when the tuft moves. A tap throws it for one turn. Lumi watches with an open
   mouth, and is glad when it lands. In the Spiral it is always home before its loop.
 - **A long wait** (Flare and Peek): two glances up, a yawn, heavy lids, then a doze after about `16 s` of quiet. The next

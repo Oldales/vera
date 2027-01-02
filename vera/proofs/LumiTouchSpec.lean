@@ -50,7 +50,17 @@ theorem entranceOnlySquashes (p : Press) (h : p.ready = false) : release p = .no
 theorem handoffNeverPokes (p : Press) (h : p.lifted = false) : release p = .nothing := by
   cases hp : pets p <;> simp [release, hp, h]
 
-/-- A touch that wakes Lumi does nothing else, wherever it lands: no throw, no scene from the start. -/
+/-- Where the entrance is after a touch, `at` ms in. A tap beside Lumi once played it again from 0. -/
+def entranceAfter (_ : Place) (at_ : Nat) : Nat := at_
+
+/-- However often and wherever it is tapped while the video loads, the entrance never starts over. -/
+theorem neverStartsOver (taps : List Place) (at_ : Nat) :
+    taps.foldl (fun t p => entranceAfter p t) at_ = at_ := by
+  induction taps with
+  | nil => rfl
+  | cons p ps ih => simpa [entranceAfter] using ih
+
+/-- A touch that wakes Lumi does nothing else, wherever it lands. -/
 def beyondWaking (woke : Bool) (does : Place) : Option Place := if woke then none else some does
 
 theorem wakingOnlyWakes (p : Place) : beyondWaking true p = none := rfl

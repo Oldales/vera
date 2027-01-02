@@ -192,6 +192,7 @@ class ScreenTests : ScreenCase() {
         waitFor("Starting…")
         SystemClock.sleep(2_500)
         keep("streams-ticket")
+        besideLumi()
         back()
         waitFor("Any quality")
         tap("4K")
@@ -1041,6 +1042,19 @@ class ScreenTests : ScreenCase() {
         controls()
         SystemClock.sleep(500)
         keep(name)
+    }
+
+    /** Taps beside and above Lumi while the video loads: its entrance goes on, and never starts over */
+    private fun besideLumi() {
+        val lumi = VeraStarting.activeStage.value ?: throw AssertionError("no Lumi on the loading screen")
+        for ((x, y) in listOf(0.2f to 0.42f, 0.8f to 0.42f, 0.2f to 0.42f, 0.5f to 0.3f)) {
+            val before = lumi.introElapsed
+            device.click((device.displayWidth * x).toInt(), (device.displayHeight * y).toInt())
+            SystemClock.sleep(600)
+            val after = lumi.introElapsed
+            if (after <= before) throw AssertionError("a tap at $x, $y took Lumi's entrance from $before s back to $after s")
+        }
+        if (VeraStarting.activeStage.value !== lumi) throw AssertionError("the loading screen has another Lumi now")
     }
 
     private fun openFilm(fixture: String = "android") {
