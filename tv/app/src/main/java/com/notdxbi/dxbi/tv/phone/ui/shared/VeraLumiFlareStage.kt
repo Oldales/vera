@@ -496,8 +496,6 @@ fun VeraLumiFlareStage(
                         hit.rx = domeW * 0.5f
                         hit.ry = domeH
                         hit.unit = art.unit
-                        hit.replayTop = h * if (isLandscape) 0.34f else 0.25f
-                        hit.replayReach = w * 0.36f
                         val bodyLight = LumiBodyLight(flamePreset)
 
                     // 6 settled wavy side rays (rippling softly outward like warm light waves)

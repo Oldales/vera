@@ -172,7 +172,7 @@ class LumiMoodFaceTest {
             if (tap) stage.pokeDome() else stage.pointerActive = true
             run(260)
             assertEquals(1f, last, 0f)
-            // A beam tap replays the entrance, and a lifted finger hands back to it: both ease out.
+            // A replay starts the entrance over, and a lifted finger hands back to it: both ease out.
             if (tap) stage.replayIntro() else stage.pointerActive = false
             run(260)
             assertEquals(0f, last, 0f)

@@ -173,7 +173,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         else -> introElapsed > INTRO_DURATION_S
     }
 
-    /** The star is on the tuft, or was thrown from it: a tap there is meant for the star, and never starts the scene over. */
+    /** The star is on the tuft, or was thrown from it: a tap there is meant for the star. */
     internal val starThere: Boolean get() = when {
         spiralMode -> !LumiSpiralChoreo.starAway(introElapsed)
         flareMode -> introElapsed >= LumiFlarePose.LAND
@@ -181,7 +181,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
     }
 
     /** In the Spiral, not while the star is on its loop. */
-    internal val mayReplay: Boolean get() = !(spiralMode && LumiSpiralChoreo.starAway(introElapsed))
+    private val mayReplay: Boolean get() = !(spiralMode && LumiSpiralChoreo.starAway(introElapsed))
 
     /** A tap on the star throws it. In the Spiral it must be home again before the star's own loop (LumiTouchSpec). */
     internal val starReady: Boolean get() = replayDipRemaining <= 0f && when {
@@ -374,14 +374,11 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         lastFrameNs = 0L
     }
 
-    /** Smoothly dips Lumi down over 180ms before replaying Peek and Catch (no 1-frame teleport). */
+    /**
+     * Smoothly dips Lumi down over 180ms before replaying Peek and Catch (no 1-frame teleport). Only the customiser asks
+     * for it: while a video loads, no touch starts the entrance over.
+     */
     fun replayIntro() {
-        // In dev-gallery frozen intro previews (:curtain-ember / :curtain-ignite), tapping the beam resumes seamlessly in place (zero 1-frame jump).
-        if (freezePreview) {
-            freezePreview = false
-            lastFrameNs = 0L
-            return
-        }
         if (replayDipRemaining > 0f || introElapsed < 0.35f) return
         // Lumi spiral: wait for the star to come home so it never snaps back onto the tuft.
         if (!mayReplay) return
@@ -545,7 +542,7 @@ class LumiStagePhysics(val flareMode: Boolean = false, val spiralMode: Boolean =
         val dt = dtRaw.coerceIn(0.001f, 0.04f)
         clock += dt
 
-        // Smooth 180ms dip-down before restarting Beat 1 on beam-tap replay (exact t=0f continuity: zero pixel pop!)
+        // Smooth 180ms dip-down before restarting Beat 1 on a replay (exact t=0f continuity: zero pixel pop!)
         if (replayDipRemaining > 0f) {
             replayDipRemaining = (replayDipRemaining - dt).coerceAtLeast(0f)
             if (replayDipRemaining <= 0f) {
@@ -944,8 +941,6 @@ fun VeraLumiStage(
                     hit.rx = domeW * 0.5f
                     hit.ry = domeH
                     hit.unit = art.unit
-                    hit.replayTop = h * if (isLandscape) 0.34f else 0.25f
-                    hit.replayReach = w * 0.36f
 
                     val peek = LumiPeek(appearance.accessory, appearance.bodySize)
                     val spark = LumiPeekSpark(appearance)

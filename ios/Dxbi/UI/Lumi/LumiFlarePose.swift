@@ -414,7 +414,7 @@ final class LumiStagePhysics {
         return introElapsed >= LumiPeek.caughtS
     }
 
-    var mayReplay: Bool { !(spiralMode && LumiSpiralChoreo.starAway(introElapsed)) }
+    private var mayReplay: Bool { !(spiralMode && LumiSpiralChoreo.starAway(introElapsed)) }
 
     var starReady: Bool {
         guard replayDipRemaining <= 0 else { return false }
@@ -567,12 +567,8 @@ final class LumiStagePhysics {
         lastFrameNs = 0
     }
 
+    /** Only the customiser asks for this: while a video loads, no touch starts the entrance over. */
     func replayIntro() {
-        if freezePreview {
-            freezePreview = false
-            lastFrameNs = 0
-            return
-        }
         if replayDipRemaining > 0 || introElapsed < 0.35 { return }
         if !mayReplay { return }
         replayDipRemaining = Self.replayDipS

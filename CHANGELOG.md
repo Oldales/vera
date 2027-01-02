@@ -6,6 +6,9 @@ Vera's version is the dx.bi base it forks (`vera/UPSTREAM`, now `2.38.4`) plus V
 
 ## Unreleased
 
+- **Tapping beside Lumi no longer starts its entrance over (Android phone and tablet, iPhone and iPad):** while a video was loading, a tap in the space above Lumi, also well to the side, played the whole
+  entrance again. Now Lumi only looks at your finger there. Tapping Lumi and its star still do what they did, and the preview in *Customise Lumi* keeps its *Replay* button
+  (`LumiTouch.kt`, `LumiTouch.swift`, `LumiTouchSpec.lean`).
 - **Notices are easier to read (Android phone and tablet):** the short messages at the bottom ("Row hidden", "You have the latest") were see-through bars as wide as the screen, high enough over the tab bar to lie on
   the page's rows, so the words under them read through. They're solid now, only as wide as their words, and right over the tab bar. *Undo* is plain light text instead of a coloured button. *Check for updates* in Profile
   says in its own row how it goes, with a spinner and then a green tick, so nothing covers the row you tapped (`VeraSnackbar.kt`, `VeraUpdatePrompt.check`).

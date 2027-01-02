@@ -362,8 +362,7 @@ struct VeraLumiFlareStage: View {
                 LumiStageTouchOverlay(
                     physics: physics,
                     hit: hit,
-                    consumeDrag: consumeDrag,
-                    onResumeFromFreeze: { driver.wakeIfNeeded() }
+                    consumeDrag: consumeDrag
                 )
             }
         }
@@ -591,8 +590,6 @@ private struct LumiFlareCanvas: View {
             func mapY(_ dy: Float) -> Float { apexY + (dy - 267.55) * s }
 
             hit.unit = art.unit
-            hit.replayTop = h * (isLandscape ? 0.34 : 0.25)
-            hit.replayReach = w * 0.36
 
             let t = calm ? LumiStagePhysics.flareIntroDurationS + 1 : physics.introElapsed
             let f = 25 + (t - LumiStagePhysics.flareTF25) * LumiStagePhysics.flareFps

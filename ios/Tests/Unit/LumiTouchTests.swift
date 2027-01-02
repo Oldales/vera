@@ -560,14 +560,11 @@ final class LumiTouchTests: XCTestCase {
         let hit = LumiHit()
         hit.x = 200; hit.top = 600; hit.rx = 100; hit.ry = 120
         hit.starX = 210; hit.starY = 530; hit.starR = 45
-        hit.replayTop = 200; hit.replayReach = 140
 
         XCTAssertTrue(hit.onStar(CGPoint(x: 210, y: 530)))
         XCTAssertFalse(hit.onStar(CGPoint(x: 300, y: 530)))
         XCTAssertTrue(hit.onBody(CGPoint(x: 200, y: 660)))
         XCTAssertFalse(hit.onBody(CGPoint(x: 200, y: 500)))
-        XCTAssertTrue(hit.replays(CGPoint(x: 200, y: 400)))
-        XCTAssertFalse(hit.replays(CGPoint(x: 200, y: 150)))
         XCTAssertEqual(hit.across(CGPoint(x: 250, y: 660)), 0.5, accuracy: 0.001)
         XCTAssertEqual(hit.across(CGPoint(x: 500, y: 660)), 1.0, accuracy: 0.001)
 

@@ -533,8 +533,6 @@ fun VeraLumiSpiralStage(
                             hit.starX = starPxX
                             hit.starY = starPxY
                             hit.starR = if (!calm && physics.starThere) physics.star.reach * unitPx else 0f
-                            hit.replayTop = topLimit
-                            hit.replayReach = hit.rx * 1.6f
                             translate(left = pose.bodyDx * unitPx, top = pose.bodyDy * unitPx + duck) {
                                 rotate(degrees = pose.leanDeg, pivot = pivot) {
                                     scale(scaleX = sx, scaleY = sy, pivot = pivot) {
