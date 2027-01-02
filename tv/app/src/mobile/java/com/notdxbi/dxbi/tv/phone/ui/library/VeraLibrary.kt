@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraNoticeRoom
 import com.notdxbi.dxbi.tv.phone.ui.veraUniqueKeys
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -658,8 +659,7 @@ fun VeraLibrary(
         // (sideways there's no bar's room: clear of the bottom edge, where touches go nowhere, all the same)
         VeraSnackbarHost(
             snackbar,
-            Modifier.align(Alignment.BottomCenter)
-                .then(if (barSpace > 0.dp) Modifier.padding(bottom = barSpace) else Modifier.windowInsetsPadding(WindowInsets.navigationBars)),
+            Modifier.align(Alignment.BottomCenter).veraNoticeRoom(barSpace),
         )
     }
 

@@ -76,6 +76,7 @@ import com.notdxbi.dxbi.tv.phone.ui.shared.VeraSwitch
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTokens
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraTriBox
 import com.notdxbi.dxbi.tv.phone.ui.shared.veraColumns
+import com.notdxbi.dxbi.tv.phone.ui.shared.veraNoticeRoom
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -414,7 +415,7 @@ private fun DesignComponentsPreview() {
         }
         VeraSnackbarHost(
             compSnack,
-            Modifier.align(Alignment.BottomCenter).padding(horizontal = VeraSpace.sm, vertical = VeraSpace.md + LocalBarSpace.current),
+            Modifier.align(Alignment.BottomCenter).veraNoticeRoom(LocalBarSpace.current),
         )
     }
     if (compDialog) {

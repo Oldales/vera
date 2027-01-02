@@ -28,9 +28,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -70,11 +67,10 @@ import com.notdxbi.dxbi.tv.phone.ui.Dx
 
 /**
  * Shared Vera UI primitives matching the phone mockups (smaller Material-sized sheet handle,
- * consistent Vera toggle switch, dark-theme snackbar & dialog, tri-state filter row, hold menu parts).
+ * consistent Vera toggle switch, dark-theme dialog, tri-state filter row, hold menu parts).
  */
 
 private val VeraHandleShape = VeraRadius.Pill
-private val VeraSnackbarShape = RoundedCornerShape(VeraRadius.Sheet)
 private val VeraPillShape = VeraRadius.Pill
 private val VeraSheetShape = RoundedCornerShape(VeraRadius.Sheet)
 private val VeraFilterRowShape = RoundedCornerShape(VeraRadius.Poster)
@@ -214,55 +210,6 @@ internal val veraCinemaRimBrush: Brush = Brush.verticalGradient(
     0.35f to VeraTokens.CinemaRimMid,
     1f to VeraTokens.CinemaRimBottom,
 )
-
-@Composable
-fun VeraSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modifier) {
-    val view = LocalView.current
-    SnackbarHost(state, modifier) { data ->
-        val label = data.visuals.actionLabel
-        Snackbar(
-            modifier = Modifier
-                .shadow(14.dp, VeraSnackbarShape)
-                .border(1.dp, veraCinemaRimBrush, VeraSnackbarShape),
-            containerColor = VeraTokens.CinemaGlass,
-            contentColor = Dx.Text,
-            shape = VeraSnackbarShape,
-            action = {
-                if (label != null) {
-                    val actionInk = VeraTokens.wcagOnAccent(Dx.Accent)
-                    Box(
-                        Modifier
-                            .minimumInteractiveComponentSize()
-                            .veraPress(0.94f)
-                            .clickable(
-                                role = Role.Button,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                VeraHaptics.tick(view)
-                                data.performAction()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier
-                                .padding(end = VeraSpace.xs)
-                                .heightIn(min = 32.dp)
-                                .clip(VeraPillShape)
-                                .background(Dx.Accent)
-                                .padding(horizontal = VeraSpace.md, vertical = VeraSpace.sm),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(label, color = actionInk, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            },
-        ) {
-            Text(data.visuals.message, color = Dx.Text, fontWeight = FontWeight.Medium)
-        }
-    }
-}
 
 @Composable
 fun VeraDialog(

@@ -31,6 +31,27 @@ object VeraUpdatePrompt {
     private val _availableVersion = MutableStateFlow<String?>(null)
     val availableVersion: StateFlow<String?> = _availableVersion.asStateFlow()
 
+    /** What "Check for updates" on Profile is doing, or what it found: its own row says it, so no notice covers that row */
+    enum class CheckState { Looking, Latest, Failed }
+    data class Check(val state: CheckState, val words: String)
+    private val _check = MutableStateFlow<Check?>(null)
+    val check: StateFlow<Check?> = _check.asStateFlow()
+
+    fun checked(state: CheckState, words: String) { _check.value = Check(state, words) }
+
+    /** It's over with nothing for the row to say (an update was found, and its sheet is open) */
+    fun checkOver() { _check.update { it?.takeIf { c -> c.state != CheckState.Looking } } }
+
+    /** The page with the row is gone: an old answer isn't there when it comes back. A look still under way is */
+    fun checkSeen() { _check.update { it?.takeIf { c -> c.state == CheckState.Looking } } }
+
+    /** What the row shows of [check], in its line and its sign: "You have the latest" is over once an update is known */
+    fun checkShown(check: Check?, available: String?): Check? = check?.takeIf { available == null || it.state != CheckState.Latest }
+
+    /** The row's line: a known update stays there, unless a new look is under way or just failed */
+    fun checkNote(check: Check?, available: String?): String =
+        checkShown(check, available)?.words ?: available?.let { "Vera $it is ready — tap to update" } ?: "Look for a new Vera now"
+
     /** One-shot version string queued when Vera launches right after finishing an in-app update. */
     private val _justUpdatedVersion = MutableStateFlow<String?>(null)
     val justUpdatedVersion: StateFlow<String?> = _justUpdatedVersion.asStateFlow()

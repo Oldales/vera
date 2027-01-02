@@ -11,6 +11,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -1023,20 +1024,28 @@ object Updates {
     // always gets its own answer); an automatic look skips when one runs, and never offers again a version
     // already offered since the app started (two looks finishing apart offered the same update twice)
     private val veraLock = Object()
+    private const val LOOKING = "Looking for an update…"
     private var veraRunning = false
     @Volatile private var veraOffered: String? = null
     @Volatile private var lastApiCode: Int? = null
     @Volatile private var lastApiError: String? = null
 
-    fun checkApp(activity: MainActivity, veraAsked: Boolean = false) = thread(name = "dxbi-app-update") {
+    /** [inRow]: asked from Profile on the phone, whose row says how it goes ([VeraUpdatePrompt.check]) instead of a notice */
+    fun checkApp(activity: MainActivity, veraAsked: Boolean = false, inRow: Boolean = false) {
+        if (inRow) VeraUpdatePrompt.checked(VeraUpdatePrompt.CheckState.Looking, LOOKING)
+        thread(name = "dxbi-app-update") { veraCheckInTurn(activity, veraAsked, inRow) }
+    }
+
+    private fun veraCheckInTurn(activity: MainActivity, veraAsked: Boolean, inRow: Boolean) {
         synchronized(veraLock) {
-            if (veraRunning && !veraAsked) return@thread
+            if (veraRunning && !veraAsked) return
             while (veraRunning) veraLock.wait()
             veraRunning = true
         }
         try {
-            veraCheckApp(activity) { veraAsked }
+            veraCheckApp(activity, inRow) { veraAsked }
         } finally {
+            if (inRow) VeraUpdatePrompt.checkOver()
             synchronized(veraLock) {
                 veraRunning = false
                 veraLock.notifyAll()
@@ -1044,10 +1053,15 @@ object Updates {
         }
     }
 
-    private fun veraCheckApp(activity: MainActivity, asked: () -> Boolean) {
-        fun veraSay(text: String) {
-            if (asked()) activity.runOnUiThread { Phone.updateNotice(activity, text) }
+    private fun veraCheckApp(activity: MainActivity, inRow: Boolean, asked: () -> Boolean) {
+        fun veraSay(state: VeraUpdatePrompt.CheckState, text: String, row: String = text) {
+            if (inRow) VeraUpdatePrompt.checked(state, row)
+            else if (asked()) activity.runOnUiThread { Phone.updateNotice(activity, text) }
         }
+        fun veraFailed() = veraSay(
+            VeraUpdatePrompt.CheckState.Failed, "Couldn't check for updates right now. Try again in a moment.",
+            row = "Couldn't check right now. Tap to try again.",
+        )
         if (downloading.get()) {
             if (asked()) {
                 if (!Phone.reopenUpdate()) {
@@ -1067,7 +1081,7 @@ object Updates {
                 return
             }
         }
-        if (!ENABLED) { veraSay("This build doesn't update itself."); return }
+        if (!ENABLED) { veraSay(VeraUpdatePrompt.CheckState.Failed, "This build doesn't update itself."); return }
         val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         val isColdStart = lastCheck == 0L
@@ -1079,7 +1093,7 @@ object Updates {
             return
         }
         lastCheck = effectiveLastCheckMs(now, lastPersisted, ran = true)
-        veraSay("Looking for an update…")
+        veraSay(VeraUpdatePrompt.CheckState.Looking, LOOKING)
         if (veraToken == null) veraToken = readToken(activity)
         try {
             val current = BuildConfigVersion.name(activity)
@@ -1087,12 +1101,12 @@ object Updates {
             val live = try { fromApi() } catch (e: Exception) { synchronized(veraLock) { lastApiError = e.javaClass.simpleName }; null } ?: fromPage()
             if (live != null) prefs.edit().putLong("veraLastCheck", System.currentTimeMillis()).apply()
             val found = live ?: (if (asked()) cachedOffer else null)
-                ?: run { VeraCrashLog.record(activity, "update", "noRelease", lastApiError, lastApiCode); veraSay("Couldn't check for updates right now. Try again in a moment."); return }
+                ?: run { VeraCrashLog.record(activity, "update", "noRelease", lastApiError, lastApiCode); veraFailed(); return }
             val latest = found.version
             if (!isNewer(latest, current)) {
                 prefs.edit().remove(PREF_AVAILABLE_VERSION).apply()
                 Phone.setAvailableUpdate(null)
-                veraSay("You have the latest: Vera $current")
+                veraSay(VeraUpdatePrompt.CheckState.Latest, "You have the latest: Vera $current")
                 return
             }
             prefs.edit().putString(PREF_AVAILABLE_VERSION, latest).apply()
@@ -1118,7 +1132,7 @@ object Updates {
             }
         } catch (e: Exception) {
             VeraCrashLog.record(activity, "update", "check", e.javaClass.simpleName)
-            veraSay("Couldn't check for updates right now. Try again in a moment.")
+            veraFailed()
         }
     }
 

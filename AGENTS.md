@@ -240,6 +240,8 @@ Ordering, eligibility, parity and state-machine rules are specified in `vera/pro
   and as light as `StoryLook` says (`StoryColours.kt`, `StoryColoursTest`): use `ink` and `grounds()` there, not a colour of your own. A new slide needs its kind in `contract.js`, its words, its art and a step in `statsStory` of `ScreenTests.kt`. Lumi's outfit
   for a slide is `LumiPart.wear`; the last slide always has the viewer's own. The emulator's software graphics crash on it at tablet size: start
   that one with `-gpu host`.
+- **Notices** (`VeraSnackbar.kt`, looks in [DESIGN.md](DESIGN.md)): say one with `VeraNotice.say` or `offer`; a screen with a `SnackbarHostState` of its own draws it with
+  `VeraSnackbarHost` at `Modifier.veraNoticeRoom(LocalBarSpace.current)`, which has its own margins: add none. An answer a row has room for goes in the row (`Line(state = …)`, `VeraUpdatePrompt.check`).
 - **Split series:** some catalogs keep a whole franchise under one id while per-series ids are half empty. The pure
   merge rule is `main/.../ranking/VeraSeriesMerge.kt` (proved in `SeriesMergeSpec.lean`). A merged card still matches
   the typed words through `Title.searchName`. The watch diary has the same rule in

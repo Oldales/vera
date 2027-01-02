@@ -1303,7 +1303,7 @@ internal fun VeraFilmPage(
             }
         }
 
-        VeraSnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(bottom = VeraSpace.lg + bottom, start = VeraSpace.sm, end = VeraSpace.sm))
+        VeraSnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(bottom = VeraSpace.xs + bottom))
     }
 
     // More bottom sheet. Trailers stay in Trailers & Extras.

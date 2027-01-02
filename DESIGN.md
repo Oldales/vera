@@ -255,6 +255,12 @@ Unitless line-heights scale cleanly across Dynamic Type and Android font-size sc
   - Top-lit specular rim: `1px` vertical gradient from `rgba(255,255,255,0.20)` (top) → `rgba(255,255,255,0.08)` (mid) → `rgba(255,255,255,0.04)` (bottom)
   - Elevation shadow: soft vertical offset (`0 16px 40px rgba(0, 0, 0, 0.55)`), never a zero-offset colored glow.
 
+### Notices (Android phone and tablet)
+- **A solid pill, as wide as its words:** `--vera-raised` with the glass's top-lit rim and a soft shadow, never see-through: it lies over rows and posters, and what's under it must not read through. At least `48dp` tall with `24dp` corners, so more lines make a soft card; at most `480dp` wide, and `20dp` from the screen's sides. Body type at Medium weight, in the middle; with an action the words start at the left and the action (*Undo*) is Ivory text.
+- **In the middle, `12dp` over the tab bar** (or the cast's bar on top of it), else over the bottom edge.
+- **Motion:** it rises a third of its height while it fades in (`Ui 200`, `Move 320`) and fades out over `Exit 150`. One that takes another's place doesn't rise: the old one goes (`Press 100`), then the new one fades in. With *Remove animations* it's there at once.
+- **What a row does, the row says:** an answer to a tap on a row goes in that row, when it has a line for it, so that nothing covers what was tapped. *Check for updates* says *Looking for an update…*, *You have the latest* or *Couldn't check right now. Tap to try again.* in its own line, with a spinner or a green tick in the chevron's place.
+
 ### Corner Radius Scale (Uniform Across Clients)
 | Token | Value | Use |
 |---|---|---|

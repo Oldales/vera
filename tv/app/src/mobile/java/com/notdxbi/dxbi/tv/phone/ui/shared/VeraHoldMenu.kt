@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -722,7 +721,7 @@ fun BoxScope.VeraHomeHold(
     val scope = rememberCoroutineScope()
     val barSpace = LocalBarSpace.current
     // (sideways there's no bar's room: clear of the bottom edge all the same)
-    VeraSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).then(if (barSpace > 0.dp) Modifier.padding(bottom = barSpace) else Modifier.windowInsetsPadding(WindowInsets.navigationBars)))
+    VeraSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).veraNoticeRoom(barSpace))
     val h = held ?: return
     key(h) {
         val target = remember { VeraHold.take() }

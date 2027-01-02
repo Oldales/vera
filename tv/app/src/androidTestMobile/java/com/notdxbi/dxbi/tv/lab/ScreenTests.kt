@@ -17,6 +17,7 @@ import com.notdxbi.dxbi.tv.phone.ui.cast.CastScreens
 import com.notdxbi.dxbi.tv.phone.ui.settings.SECTIONS
 import com.notdxbi.dxbi.tv.phone.ui.settings.VeraWelcome
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraLook
+import com.notdxbi.dxbi.tv.phone.ui.shared.VeraNotice
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraStarting
 import com.notdxbi.dxbi.tv.phone.ui.shared.VeraUpdatePrompt
 import com.notdxbi.dxbi.tv.playback.VeraGestures
@@ -72,6 +73,24 @@ class ScreenTests : ScreenCase() {
         tap("Series")
         gone("Films")
         shot("home-series")
+    }
+
+    /** The app's short notices: as wide as their words, over the tab bar */
+    @Test
+    fun notices() {
+        open()
+        waitForHome()
+        fun say(words: String, name: String, show: () -> Unit) {
+            instrumentation.runOnMainSync(show)
+            // (what the test read of the screen before can stay as it was for the first notice: seen once, so it reads it anew)
+            if (!until(8_000) { instrumentation.uiAutomation.clearCache(); shows(words, 0) }) throw AssertionError("\"$words\" never showed. On screen: ${words()}")
+            SystemClock.sleep(400)
+            keep(name)
+        }
+        say("Learned speeds", "notice") { VeraNotice.say(app, "Learned speeds forgotten") }
+        // (with onGone they stay longer)
+        say("Popular films hidden", "notice-undo") { VeraNotice.offer(app, "Popular films hidden", "Undo", onGone = {}) {} }
+        say("still loading", "notice-long") { VeraNotice.say(app, "Your library is still loading. Try again in a moment.") }
     }
 
     @Test
@@ -386,6 +405,16 @@ class ScreenTests : ScreenCase() {
     fun profile() {
         openTab("Profile, Sam", "Your stats")
         pages("profile")
+        instrumentation.runOnMainSync { VeraUpdatePrompt.checked(VeraUpdatePrompt.CheckState.Looking, "Looking for an update…") }
+        waitFor("Looking for an update")
+        SystemClock.sleep(400)
+        keep("profile-looking")
+        instrumentation.runOnMainSync { VeraUpdatePrompt.checked(VeraUpdatePrompt.CheckState.Latest, "You have the latest: Vera 2.39.0") }
+        waitFor("You have the latest")
+        shot("profile-up-to-date")
+        instrumentation.runOnMainSync { VeraUpdatePrompt.checked(VeraUpdatePrompt.CheckState.Failed, "Couldn't check right now. Tap to try again.") }
+        waitFor("Tap to try again")
+        shot("profile-check-failed")
         tap("Report a problem")
         waitFor("What went wrong")
         shot("report")
